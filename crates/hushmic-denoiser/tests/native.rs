@@ -293,6 +293,44 @@ fn a_model_is_recognized_by_content_not_by_name() {
     std::fs::remove_dir_all(&tmp).unwrap();
 }
 
+/// Issue #36: the weights alone are enough, with the same sound as with the
+/// ONNX file beside them.
+#[test]
+fn the_native_engine_runs_without_the_onnx_file() {
+    if !cpu_has_native() {
+        return;
+    }
+    let tmp = scratch("alone");
+    let noisy = read_flac("noisy_public_48k.flac");
+    let clip = &noisy[..100 * HOP];
+    for model in MODELS {
+        let Some(mp) = assets(model) else { return };
+        let gone = tmp.join(format!("{model}.onnx"));
+        let e = Denoiser::native_from_file(&gone, Inference::Auto)
+            .err()
+            .unwrap();
+        assert!(e.to_string().contains("not installed"), "{e}");
+        let w = format!("{model}.weights.f32");
+        std::os::unix::fs::symlink(mp.with_file_name(&w), tmp.join(&w)).unwrap();
+        let mut alone = Denoiser::from_file_with(&gone, Inference::Auto).unwrap();
+        assert_eq!(alone.engine(), Engine::NativeInt8);
+        let mut both = Denoiser::from_file_with(&mp, Inference::Auto).unwrap();
+        assert_eq!(
+            bits(&stream(&mut alone, clip)),
+            bits(&stream(&mut both, clip))
+        );
+    }
+    // the light model's weights under the quality model's name: refused
+    let swapped = tmp.join(format!("{}.weights.f32", MODELS[0]));
+    std::fs::remove_file(&swapped).unwrap();
+    std::os::unix::fs::symlink(tmp.join(format!("{}.weights.f32", MODELS[1])), &swapped).unwrap();
+    assert!(
+        Denoiser::native_from_file(tmp.join(format!("{}.onnx", MODELS[0])), Inference::Auto)
+            .is_err()
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
 fn native_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("native")
 }

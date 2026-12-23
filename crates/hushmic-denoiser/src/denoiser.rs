@@ -60,8 +60,10 @@ impl Denoiser {
     /// falls back to ONNX; [`Denoiser::fallback_reason`] then says why.
     /// Errors are those of [`Denoiser::from_file`] (the ONNX path).
     ///
-    /// The native engine does not need ONNX Runtime, but the ONNX fallback
-    /// does, so the runtime handling is the same as in `from_file`.
+    /// The native engine needs neither ONNX Runtime nor the `.onnx` file:
+    /// without the file the model is recognized by its name
+    /// (`dpdfnet8_48khz_hr.onnx`, `dpdfnet2_48khz_hr.onnx`). ONNX Runtime is
+    /// looked for only when ONNX has to run, as in `from_file`.
     ///
     /// The native engine keeps kernel scratch on the stack: the thread that
     /// calls [`Denoiser::process_hop`] needs at least 1 MiB of it (Rust's
@@ -83,6 +85,20 @@ impl Denoiser {
                 Ok(d)
             }
         }
+    }
+
+    /// [`Denoiser::from_file_with`] without the ONNX fallback: the native
+    /// engine, or [`Error::Model`] with the reason it cannot run. It never
+    /// touches ONNX Runtime, for a caller that has to set the runtime up
+    /// itself before falling back (feature `native`).
+    #[cfg(feature = "native")]
+    pub fn native_from_file(
+        model_path: impl AsRef<Path>,
+        inference: crate::Inference,
+    ) -> Result<Denoiser, Error> {
+        crate::native::NativeModel::load(model_path.as_ref(), inference)
+            .map(|(m, init_state)| Denoiser::with_model(Model::native(m, init_state)))
+            .map_err(Error::Model)
     }
 
     /// The engine this instance runs on (feature `native`).

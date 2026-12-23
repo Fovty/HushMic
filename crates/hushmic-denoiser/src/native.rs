@@ -186,10 +186,11 @@ mod ffi {
     }
 }
 
-/// One compiled-in model: its runtime ID and the SHA-256 of the ONNX
-/// export the runtime was made from.
+/// One compiled-in model: its runtime ID, its name and the SHA-256 of the
+/// ONNX export the runtime was made from.
 struct Registered {
     id: ModelId,
+    name: &'static str,
     onnx_sha256: &'static str,
     has_avx_vnni: fn() -> bool,
 }
@@ -197,12 +198,14 @@ struct Registered {
 const REGISTRY: [Registered; 2] = [
     Registered {
         id: 8,
+        name: "dpdfnet8_48khz_hr",
         onnx_sha256: env!("HUSHMIC_NATIVE_ONNX_SHA256_dpdfnet8_48khz_hr"),
         // SAFETY: a CPU feature query without arguments.
         has_avx_vnni: || unsafe { ffi::dpdfnet8_private_has_avx_vnni() != 0 },
     },
     Registered {
         id: 2,
+        name: "dpdfnet2_48khz_hr",
         onnx_sha256: env!("HUSHMIC_NATIVE_ONNX_SHA256_dpdfnet2_48khz_hr"),
         // SAFETY: a CPU feature query without arguments.
         has_avx_vnni: || unsafe { ffi::dpdfnet2_private_has_avx_vnni() != 0 },
@@ -276,6 +279,27 @@ fn file_sha256(path: &Path) -> std::io::Result<String> {
         }
     }
     Ok(hex(&h.finalize()))
+}
+
+/// The compiled-in model in `onnx`: recognized by the file's content, or by
+/// its name when the file is not there. Its weights are checked against
+/// their own checksum either way, so the name alone cannot run the wrong
+/// model.
+fn registered(onnx: &Path) -> Result<&'static Registered, String> {
+    match file_sha256(onnx) {
+        Ok(sha) => REGISTRY
+            .iter()
+            .find(|r| r.onnx_sha256 == sha)
+            .ok_or_else(|| "no native build of this model file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let name = onnx.file_stem().and_then(|n| n.to_str());
+            REGISTRY
+                .iter()
+                .find(|r| name == Some(r.name))
+                .ok_or_else(|| format!("no such file and no native model ({})", onnx.display()))
+        }
+        Err(e) => Err(format!("{}: {e}", onnx.display())),
+    }
 }
 
 /// Where a model's packed weights live: `<model name>.weights.f32` next to
@@ -362,12 +386,8 @@ impl NativeModel {
             Inference::NativeFp32 => return Err("native fp32 is not in this runtime".into()),
             Inference::Onnx => return Err("ONNX requested".into()),
         }
-        let sha = file_sha256(onnx).map_err(|e| format!("{}: {e}", onnx.display()))?;
-        let registered = REGISTRY
-            .iter()
-            .find(|r| r.onnx_sha256 == sha)
-            .ok_or("no native build of this model file")?;
-        let api = Api::get(registered)?;
+        let model = registered(onnx)?;
+        let api = Api::get(model)?;
         let ok = match supported {
             Some(probe) => probe(),
             // SAFETY: pure capability query.
@@ -384,7 +404,7 @@ impl NativeModel {
         drop(weights);
         let ptr = NonNull::new(raw).ok_or("native model creation failed")?;
         // The same query creation just used to pick the kernels.
-        let vnni = (registered.has_avx_vnni)();
+        let vnni = (model.has_avx_vnni)();
         let model = NativeModel {
             api,
             ptr,
@@ -488,6 +508,7 @@ mod tests {
             assert_eq!(api.weights_sha256.len(), 64);
             assert!(api.state_size > 577 && api.weight_count > 0);
             assert_eq!(r.onnx_sha256.len(), 64);
+            assert_eq!(api.name, r.name);
             names.push(api.name);
         }
         assert_eq!(names, ["dpdfnet8_48khz_hr", "dpdfnet2_48khz_hr"]);
@@ -518,6 +539,17 @@ mod tests {
         let e = NativeModel::load(&onnx, Inference::Auto).err().unwrap();
         assert_eq!(e, "no native build of this model file");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn without_the_model_file_the_name_decides() {
+        let none = Path::new("/nonexistent");
+        for r in &REGISTRY {
+            let found = registered(&none.join(format!("{}.onnx", r.name))).unwrap();
+            assert_eq!(found.id, r.id);
+        }
+        let e = registered(&none.join("mine.onnx")).err().unwrap();
+        assert!(e.contains("no such file"), "{e}");
     }
 
     #[cfg(hushmic_native_runtime)]

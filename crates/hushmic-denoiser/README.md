@@ -95,10 +95,12 @@ println!("kernels: {:?}", denoiser.native_kernels()); // Some("avx2"), Some("avx
 The engine needs the model's packed weights, `<model>.weights.f32`, next
 to the `.onnx` file. Every HushMic release since 0.10.0 attaches them
 (listed in `sha256sums.txt`), and `scripts/setup-assets.sh` in the HushMic
-repository downloads and verifies them. The `.onnx` file is still needed:
-it identifies the model, and ONNX Runtime takes over whenever the native
-engine cannot run (no AVX2/FMA, missing or damaged weights, an
-unrecognized model file); `Denoiser::fallback_reason` says why. The thread
+repository downloads and verifies them. ONNX Runtime takes over whenever
+the native engine cannot run (no AVX2/FMA, missing or damaged weights, an
+unrecognized model file); `Denoiser::fallback_reason` says why. On CPUs
+that run the native engine, ONNX Runtime is never loaded and the `.onnx`
+file may be missing: the model is then recognized by the file's name.
+`Denoiser::native_from_file` is the same without the fallback. The thread
 that processes audio needs at least 1 MiB of stack (a spawned Rust thread
 has 2 MiB). `Inference::NativeInt8` asks for the native engine explicitly
 (the name is from the earlier INT8 runtime); `Inference::NativeFp32` is

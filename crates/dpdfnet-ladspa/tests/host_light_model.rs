@@ -31,6 +31,8 @@ fn main() {
         // One instance at 48 kHz: init_engine runs on this thread.
         let d = dpdfnet_ladspa::get_ladspa_descriptor(0).expect("descriptor 0");
         let plugin = (d.new)(&d, 48_000);
+        let maps = std::fs::read_to_string("/proc/self/maps").expect("maps");
+        eprintln!("runtime loaded: {}", maps.contains("libonnxruntime"));
         drop(plugin);
         return;
     }
@@ -79,6 +81,10 @@ fn main() {
             .map(|(k, v)| (k, v.to_owned()))
             .collect::<Vec<_>>()
     };
+
+    let native = case("which engine", &named(&[])).contains("inference: native");
+    let log = case("onnx asked for", &named(&[("HUSHMIC_INFERENCE", "onnx")]));
+    assert!(log.contains("runtime loaded: true"), "{log}");
 
     // Empty counts as unset.
     let log = case("empty name", &named(&[("HUSHMIC_FALLBACK_MODEL_PATH", "")]));
@@ -132,6 +138,51 @@ fn main() {
     assert!(!log.contains("(next to the main model)"), "{log}");
     assert_eq!(log.matches("inference: ").count(), 1, "{log}");
     cases += 8;
+
+    // Issue #36: on the native engine neither the ONNX files nor ONNX
+    // Runtime are needed, and a runtime that is there stays unloaded.
+    if native {
+        let log = case("native, all there", &named(&[]));
+        assert_eq!(log.matches("inference: native").count(), 2, "{log}");
+        assert!(log.contains("runtime loaded: false"), "{log}");
+
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        for m in [&quality, &light] {
+            let w = m.with_extension("weights.f32");
+            std::os::unix::fs::symlink(&w, dir.join(w.file_name().unwrap())).expect("symlink");
+        }
+        let alone = |extra: &[(&'static str, &str)]| {
+            let mut env = named(extra);
+            env[0].1 = utf8(&dir.join("dpdfnet8_48khz_hr.onnx"));
+            env[1].1 = "/nonexistent/libonnxruntime.so".into();
+            env
+        };
+        for word in ["auto", "native"] {
+            let log = case("weights alone", &alone(&[("HUSHMIC_INFERENCE", word)]));
+            assert_eq!(log.matches("inference: native").count(), 2, "{log}");
+            assert!(log.contains("(next to the main model)"), "{log}");
+            assert!(!log.contains("failed"), "{log}");
+        }
+        // ONNX asked for with nothing to run it: silent, and it says why.
+        let log = case(
+            "onnx, weights alone",
+            &alone(&[("HUSHMIC_INFERENCE", "onnx")]),
+        );
+        assert!(log.contains("engine init failed"), "{log}");
+        assert!(log.contains("/nonexistent/libonnxruntime.so"), "{log}");
+        // The same for a native engine that cannot start.
+        std::fs::remove_file(dir.join("dpdfnet8_48khz_hr.weights.f32")).expect("remove");
+        let log = case("nothing there", &alone(&[]));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            log.contains("native engine: native weights not installed"),
+            "{log}"
+        );
+        assert!(log.contains("ONNX: ONNX Runtime failed to load"), "{log}");
+        cases += 5;
+    } else {
+        println!("SKIP native-only cases: this CPU or build runs ONNX");
+    }
     println!("host_light_model: {cases} cases ok");
 }
 

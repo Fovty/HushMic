@@ -242,36 +242,58 @@ fn model_name(path: &std::path::Path) -> &str {
 /// Every native failure falls back to ONNX; one contract line per model
 /// says what runs and, for ONNX, why.
 #[cfg(feature = "native")]
-pub fn load_denoiser(path: &std::path::Path) -> Result<Denoiser, hushmic_denoiser::Error> {
+fn load_denoiser(path: &std::path::Path, runtime: &Runtime) -> Result<Denoiser, String> {
     let requested = inference_from(std::env::var("HUSHMIC_INFERENCE").ok().as_deref());
-    load_denoiser_with(path, requested)
+    load_with(path, requested, runtime)
 }
 
-/// `load_denoiser` with the request given (tests pick the engine here).
+/// Brings ONNX Runtime up; called before a model is loaded on ONNX, never
+/// for one that runs natively.
+type Runtime<'a> = dyn Fn() -> Result<(), String> + 'a;
+
+/// Load one model on the engine asked for, for tests and tools that brought
+/// ONNX Runtime up themselves.
 #[cfg(feature = "native")]
 pub fn load_denoiser_with(
     path: &std::path::Path,
     requested: Result<hushmic_denoiser::Inference, String>,
-) -> Result<Denoiser, hushmic_denoiser::Error> {
+) -> Result<Denoiser, String> {
+    load_with(path, requested, &|| Ok(()))
+}
+
+#[cfg(feature = "native")]
+fn load_with(
+    path: &std::path::Path,
+    requested: Result<hushmic_denoiser::Inference, String>,
+    runtime: &Runtime,
+) -> Result<Denoiser, String> {
     use hushmic_denoiser::Inference;
-    let (inference, note) = match requested {
-        Ok(i) => (i, None),
-        Err(why) => (Inference::Onnx, Some(why)),
+    let native = match requested {
+        Ok(Inference::Onnx) => Err("requested".to_owned()),
+        Ok(i) => Denoiser::native_from_file(path, i).map_err(|e| e.to_string()),
+        Err(why) => Err(why),
     };
-    let d = Denoiser::from_file_with(path, inference)?;
-    let reason = match (&note, d.fallback_reason(), inference) {
-        (Some(why), _, _) => Some(why.as_str()),
-        (None, Some(why), _) => Some(why),
-        (None, None, Inference::Onnx) => Some("requested"),
-        (None, None, _) => None,
+    let (d, reason) = match native {
+        Ok(d) => (d, None),
+        Err(why) => {
+            let d = runtime()
+                .and_then(|()| Denoiser::from_file(path).map_err(|e| e.to_string()))
+                .map_err(|e| format!("native engine: {why}; ONNX: {e}"))?;
+            (d, Some(why))
+        }
     };
-    log::contract_line(&inference_line(model_name(path), &engine_label(&d), reason));
+    log::contract_line(&inference_line(
+        model_name(path),
+        &engine_label(&d),
+        reason.as_deref(),
+    ));
     Ok(d)
 }
 
 #[cfg(not(feature = "native"))]
-pub fn load_denoiser(path: &std::path::Path) -> Result<Denoiser, hushmic_denoiser::Error> {
-    let d = Denoiser::from_file(path)?;
+fn load_denoiser(path: &std::path::Path, runtime: &Runtime) -> Result<Denoiser, String> {
+    runtime()?;
+    let d = Denoiser::from_file(path).map_err(|e| e.to_string())?;
     log::contract_line(&inference_line(
         model_name(path),
         "onnx",
@@ -352,12 +374,40 @@ fn runtime_note(ours: Option<&str>, requested: &str) -> Option<String> {
     }
 }
 
-/// Bring up the pinned bundled runtime and load the model(s). On any failure
-/// of the main model the plugin runs engine-less (working-but-silent node).
-/// The runtime commit is gated on OUR resolved path — a failed init must
-/// never fall through to a random system libonnxruntime replacing the pinned
-/// bundled one, so no `Denoiser` constructor (whose implicit resolution would
-/// try exactly that) is ever reached on the error path.
+/// Bring up the pinned bundled ONNX Runtime. The commit is gated on OUR
+/// resolved path: a failed init must never fall through to a random system
+/// libonnxruntime replacing the pinned bundled one, so no `Denoiser`
+/// constructor that needs the runtime (whose implicit resolution would try
+/// exactly that) is ever reached without this having succeeded.
+fn bring_up_runtime() -> Result<(), String> {
+    let dylib = std::env::var("ORT_DYLIB_PATH")
+        .ok()
+        .filter(|s| !s.is_empty()) // empty counts as unset, as in ort itself
+        .unwrap_or_else(|| DEFAULT_DYLIB.to_string());
+    match hushmic_denoiser::init_runtime(&dylib).map_err(|e| e.to_string())? {
+        RuntimeInit::AlreadyInitialized => {
+            if let Some(note) = runtime_note(OUR_RUNTIME.get().map(String::as_str), &dylib) {
+                eprintln!("[dpdfnet-ladspa] note: {note}");
+            }
+        }
+        RuntimeInit::Committed => {
+            let _ = OUR_RUNTIME.set(dylib);
+        }
+        // RuntimeInit is non_exhaustive: any future variant still means "a
+        // runtime is committed", so proceeding is the right default.
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Whether there is something to load for the model at `path`: its ONNX
+/// file, or the native engine's weights next to where that would be.
+fn model_present(path: &std::path::Path) -> bool {
+    path.exists() || (cfg!(feature = "native") && path.with_extension("weights.f32").exists())
+}
+
+/// Load the model(s). On any failure of the main model the plugin runs
+/// engine-less (working-but-silent node).
 ///
 /// The light model (see `light_model`) is the adaptive engine's fallback
 /// under CPU pressure (issue #14); without it overload goes straight to
@@ -367,36 +417,15 @@ fn runtime_note(ours: Option<&str>, requested: &str) -> Option<String> {
 /// load it. Both
 /// loads happen here, on the instantiate thread, before the worker exists,
 /// and both go through `load_denoiser`, so both tiers run on the selected
-/// engine. The runtime is committed even when both models end up native:
-/// any fallback to ONNX needs it.
+/// engine. ONNX Runtime is loaded only when a model needs it: with both on
+/// the native engine it may be missing, and so may the ONNX files (#36).
 fn init_engine() -> Option<AdaptiveEngine<Denoiser, Box<dyn Policy>>> {
-    let dylib = std::env::var("ORT_DYLIB_PATH")
-        .ok()
-        .filter(|s| !s.is_empty()) // empty counts as unset, as in ort itself
-        .unwrap_or_else(|| DEFAULT_DYLIB.to_string());
-    match hushmic_denoiser::init_runtime(&dylib) {
-        Err(e) => {
-            eprintln!("[dpdfnet-ladspa] {e}");
-            return None;
-        }
-        Ok(RuntimeInit::AlreadyInitialized) => {
-            if let Some(note) = runtime_note(OUR_RUNTIME.get().map(String::as_str), &dylib) {
-                eprintln!("[dpdfnet-ladspa] note: {note}");
-            }
-        }
-        Ok(RuntimeInit::Committed) => {
-            let _ = OUR_RUNTIME.set(dylib.clone());
-        }
-        // RuntimeInit is non_exhaustive: any future variant still means "a
-        // runtime is committed", so proceeding is the right default.
-        Ok(_) => {}
-    }
     let main_path = model_path();
     let hold = voice_hold_from(std::env::var("HUSHMIC_VOICE_HOLD").ok().as_deref());
     if hold {
         eprintln!("[dpdfnet-ladspa] voice hold: on");
     }
-    let main = match load_denoiser(&main_path) {
+    let main = match load_denoiser(&main_path, &bring_up_runtime) {
         Ok(mut d) => {
             d.set_voice_hold(hold);
             d
@@ -432,7 +461,7 @@ fn init_engine() -> Option<AdaptiveEngine<Denoiser, Box<dyn Policy>>> {
             );
             None
         }
-        LightModel::Sibling(p) if p.exists() => {
+        LightModel::Sibling(p) if model_present(&p) => {
             eprintln!(
                 "[dpdfnet-ladspa] light model: {} (next to the main model)",
                 p.display()
@@ -448,9 +477,8 @@ fn init_engine() -> Option<AdaptiveEngine<Denoiser, Box<dyn Policy>>> {
             None
         }
     };
-    let light = light_path
-        .filter(|p| !same_file(p))
-        .and_then(|p| match load_denoiser(&p) {
+    let light = light_path.filter(|p| !same_file(p)).and_then(|p| {
+        match load_denoiser(&p, &bring_up_runtime) {
             Ok(mut d) => {
                 d.set_voice_hold(hold);
                 Some(d)
@@ -459,7 +487,8 @@ fn init_engine() -> Option<AdaptiveEngine<Denoiser, Box<dyn Policy>>> {
                 eprintln!("[dpdfnet-ladspa] light model unavailable: {e}");
                 None
             }
-        });
+        }
+    });
     let (tiers, main_tier) = plan_tiers(&main_path, light.is_some());
     let (quality, light) = match main_tier {
         Tier::Light => (None, Some(main)),
