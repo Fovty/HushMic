@@ -130,6 +130,18 @@ exec sleep 60"#,
     };
     assert_eq!(c.apply_settings(&cfg2).unwrap(), Applied::Live);
     assert_eq!(plugin.attn_db(), Some(12.0));
+    // The noise gate goes the same way: on, moved, off.
+    let mut cfg3 = cfg2.clone();
+    for (on, db, file) in [
+        (true, -60.0, Some(-60.0)),
+        (true, -48.0, Some(-48.0)),
+        (false, -48.0, None),
+    ] {
+        (cfg3.noise_gate, cfg3.noise_gate_level) = (on, db);
+        assert_eq!(c.apply_settings(&cfg3).unwrap(), Applied::Live);
+        assert_eq!(plugin.gate_db(), Some(file));
+    }
+    assert_eq!(c.apply_settings(&cfg3).unwrap(), Applied::Unchanged);
     // Whatever PipeWire call they started still hangs: the writes did not
     // wait for one to give up (the cap only catches one that waits for
     // good; a loaded runner is slow, not stuck).

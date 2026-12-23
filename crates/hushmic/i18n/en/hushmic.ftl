@@ -806,6 +806,14 @@ set-model-cap = Light needs less of your processor. HushMic steps down to Light 
 # from farther away stay out even after the user has paused.
 set-voice-hold = Stay on my voice
 set-voice-hold-cap = Keeps voices farther from the microphone out, also while you pause. People beside you can sound quieter.
+# A switch. The next strings are shown while it is on: a slider over a bar
+# that shows how loud the sound is that is left after noise suppression.
+set-gate = Noise gate
+set-gate-cap = Makes your pauses completely silent. For faint sounds that stay even at Maximum, such as typing.
+set-gate-level = Silent below
+set-gate-level-cap = Type without speaking and move the knob just past the bar. Then speak quietly: the bar has to reach the knob.
+# The slider's value, a level: "−60 dB"
+set-gate-db = { $db } dB
 set-tray = Tray
 set-tray-show = Show tray icon
 set-tray-show-cap = Takes effect the next time HushMic starts.
@@ -817,9 +825,11 @@ set-tray-icon-mono = Monochrome
 set-no-tray-title = No tray on this desktop.
 set-no-tray-body = On GNOME, the AppIndicator and KStatusNotifierItem Support extension adds one. HushMic keeps running without it.
 set-mics = Microphones
-set-mics-cap = Each microphone keeps its own strength and model. The others share these.
+set-mics-cap = Each microphone keeps its own strength, model and noise gate. The others share these.
 # A microphone's own settings, e.g. "Maximum · Quality".
 set-mic-sound = { $strength } · { $model }
+# The same while the microphone's noise gate is on: "Maximum · Quality · Noise gate −60 dB"
+set-mic-sound-gate = { $sound } · Noise gate { $level }
 set-mic-custom = Custom
 # The microphone in use: its set-mic-sound, e.g. "Maximum · Quality · in use".
 set-mic-in-use = { $sound } · in use

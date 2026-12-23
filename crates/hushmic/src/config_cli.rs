@@ -12,6 +12,8 @@ pub enum Key {
     Mic,
     Model,
     AttnLimit,
+    NoiseGate,
+    NoiseGateLevel,
     SetDefault,
     Autostart,
     Tray,
@@ -41,11 +43,13 @@ const SPEAKERS_KEYS: usize = 3 * cfg!(feature = "speakers") as usize;
 
 /// The one key table: listing order (what a user asks about first,
 /// app-managed keys last), the file/CLI name, and whether `set` takes it.
-const KEYS: [(Key, &str, bool); 16 + SPEAKERS_KEYS] = [
+const KEYS: [(Key, &str, bool); 18 + SPEAKERS_KEYS] = [
     (Key::Enabled, "enabled", false),
     (Key::Mic, "mic", true),
     (Key::Model, "model", true),
     (Key::AttnLimit, "attn_limit", true),
+    (Key::NoiseGate, "noise_gate", true),
+    (Key::NoiseGateLevel, "noise_gate_level", true),
     (Key::SetDefault, "set_default", true),
     (Key::Autostart, "autostart", true),
     (Key::Tray, "tray", true),
@@ -106,6 +110,14 @@ impl Key {
             Key::Enabled | Key::ShortcutsSetup | Key::HiddenNotices | Key::CloseNoticeSent
         )
     }
+    /// Kept per microphone: `set` changes the settings in effect, or the
+    /// defaults with `--defaults`.
+    pub fn per_mic(self) -> bool {
+        matches!(
+            self,
+            Key::Model | Key::AttnLimit | Key::NoiseGate | Key::NoiseGateLevel
+        )
+    }
 }
 
 pub fn parse_key(s: &str) -> Result<Key, String> {
@@ -136,6 +148,8 @@ pub enum Value {
     Output(Option<String>),
     Model(String),
     Attn(f32),
+    /// The noise gate's threshold, dBFS.
+    Level(f32),
     Bool(bool),
     Icon(TrayIcon),
     Inference(Inference),
@@ -209,6 +223,16 @@ pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, Strin
             _ => Ok(Value::Output(Some(raw.to_string()))),
         },
         Key::AttnLimit => parse_attn(key, raw),
+        Key::NoiseGateLevel => {
+            use hushmic_shm::control::{GATE_MAX, GATE_MIN};
+            raw.parse()
+                .ok()
+                .filter(|v| (GATE_MIN..=GATE_MAX).contains(v))
+                .map(Value::Level)
+                .ok_or_else(|| {
+                    format!("noise_gate_level must be {GATE_MIN} to {GATE_MAX} (dBFS), not '{raw}'")
+                })
+        }
         #[cfg(feature = "speakers")]
         Key::SpeakersAttn => parse_attn(key, raw),
         Key::TrayIcon => TrayIcon::parse(&raw.to_ascii_lowercase())
@@ -235,9 +259,12 @@ pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, Strin
                     Appearance::VALUES.join(" or ")
                 )
             }),
-        Key::SetDefault | Key::Autostart | Key::Tray | Key::Notifications | Key::VoiceHold => {
-            parse_bool(key, raw)
-        }
+        Key::SetDefault
+        | Key::Autostart
+        | Key::Tray
+        | Key::Notifications
+        | Key::VoiceHold
+        | Key::NoiseGate => parse_bool(key, raw),
         #[cfg(feature = "speakers")]
         Key::SpeakersEnabled => parse_bool(key, raw),
         Key::Enabled
@@ -294,7 +321,7 @@ fn installed_models(model_dir: &Path) -> Vec<String> {
     v
 }
 
-/// Same rules as the tray commands: `model` and `attn_limit` change the
+/// Same rules as the tray commands: the per-microphone keys change the
 /// settings in effect for the device in use, `device` (see
 /// [`Config::edit_target`]).
 pub fn apply(cfg: &mut Config, key: Key, value: Value, device: Option<&str>) {
@@ -302,6 +329,8 @@ pub fn apply(cfg: &mut Config, key: Key, value: Value, device: Option<&str>) {
         (Key::Mic, Value::Mic(m)) => cfg.apply_mic_selection(m),
         (Key::Model, Value::Model(m)) => cfg.set_model_for(device, m),
         (Key::AttnLimit, Value::Attn(v)) => cfg.set_attn_for(device, v),
+        (Key::NoiseGate, Value::Bool(b)) => cfg.set_gate_for(device, b),
+        (Key::NoiseGateLevel, Value::Level(v)) => cfg.set_gate_level_for(device, v),
         (Key::SetDefault, Value::Bool(b)) => cfg.set_default = b,
         (Key::Autostart, Value::Bool(b)) => cfg.autostart = b,
         (Key::Tray, Value::Bool(b)) => cfg.tray = b,
@@ -328,13 +357,15 @@ fn attn_text(v: f32) -> String {
     }
 }
 
-/// The plain-text value of one key. `model` and `attn_limit` are the ones
+/// The plain-text value of one key. The per-microphone ones are those
 /// `device` runs with — what `set` on the same device changes.
 pub fn get(cfg: &Config, key: Key, device: Option<&str>) -> String {
     match key {
         Key::Mic => cfg.mic.clone().unwrap_or_else(|| "default".into()),
         Key::Model => cfg.profile_for(device).model,
         Key::AttnLimit => attn_text(cfg.profile_for(device).attn_limit),
+        Key::NoiseGate => cfg.profile_for(device).noise_gate.to_string(),
+        Key::NoiseGateLevel => attn_text(cfg.profile_for(device).noise_gate_level),
         Key::SetDefault => cfg.set_default.to_string(),
         Key::Autostart => cfg.autostart.to_string(),
         Key::Tray => cfg.tray.to_string(),
@@ -358,7 +389,13 @@ pub fn get(cfg: &Config, key: Key, device: Option<&str>) -> String {
             } else {
                 cfg.mic_prefs
                     .iter()
-                    .map(|(m, p)| format!("{m}: {} {} dB", p.model, attn_text(p.attn_limit)))
+                    .map(|(m, p)| {
+                        let gate = match p.noise_gate {
+                            true => format!(", noise gate {} dBFS", attn_text(p.noise_gate_level)),
+                            false => String::new(),
+                        };
+                        format!("{m}: {} {} dB{gate}", p.model, attn_text(p.attn_limit))
+                    })
                     .collect::<Vec<_>>()
                     .join("; ")
             }
@@ -392,6 +429,8 @@ fn json_value(cfg: &Config, key: Key, device: Option<&str>) -> serde_json::Value
         Key::Mic => json!(cfg.mic.as_deref().unwrap_or("default")),
         Key::Model => json!(cfg.profile_for(device).model),
         Key::AttnLimit => json!(cfg.profile_for(device).attn_limit),
+        Key::NoiseGate => json!(cfg.profile_for(device).noise_gate),
+        Key::NoiseGateLevel => json!(cfg.profile_for(device).noise_gate_level),
         Key::SetDefault => json!(cfg.set_default),
         Key::Autostart => json!(cfg.autostart),
         Key::Tray => json!(cfg.tray),
@@ -415,7 +454,12 @@ fn json_value(cfg: &Config, key: Key, device: Option<&str>) -> serde_json::Value
                 .map(|(m, p)| {
                     (
                         m.clone(),
-                        json!({"model": p.model, "attn_limit": p.attn_limit}),
+                        json!({
+                            "model": p.model,
+                            "attn_limit": p.attn_limit,
+                            "noise_gate": p.noise_gate,
+                            "noise_gate_level": p.noise_gate_level,
+                        }),
                     )
                 })
                 .collect(),
@@ -449,7 +493,7 @@ pub fn model_word(id: &str) -> &str {
 
 /// `config set`'s answer, before any qualifier: the key and its value in
 /// the words `set` takes ("model = light", not the model's id), and where
-/// `model`/`attn_limit` went: the microphone in use, or the defaults
+/// a per-microphone one went: the microphone in use, or the defaults
 /// (`defaults`: `config set --defaults`). F13.
 pub fn set_echo(cfg: &Config, k: Key, device: Option<&str>, defaults: bool) -> String {
     let at = if defaults { None } else { device };
@@ -458,10 +502,10 @@ pub fn set_echo(cfg: &Config, k: Key, device: Option<&str>, defaults: bool) -> S
         _ => get(cfg, k, device),
     };
     let place = match (k, cfg.edit_target(at)) {
-        (Key::Model | Key::AttnLimit, Some(d)) => {
+        (k, Some(d)) if k.per_mic() => {
             format!(" (saved for {d}; the defaults stay {})", value(None))
         }
-        (Key::Model | Key::AttnLimit, None) if !cfg.mic_prefs.is_empty() => {
+        (k, None) if k.per_mic() && !cfg.mic_prefs.is_empty() => {
             " (the defaults; microphones with their own settings keep theirs)".to_string()
         }
         _ => String::new(),
@@ -503,8 +547,9 @@ pub fn set_qualifier(key: Key, daemon_running: bool) -> &'static str {
 /// field, not just the ones `set` can touch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Diff {
-    /// enabled / mic / model / attn_limit / set_default / mic_prefs /
-    /// inference / voice_hold: the filter chain re-renders.
+    /// enabled / mic / model / attn_limit / noise_gate(_level) /
+    /// set_default / mic_prefs / inference / voice_hold: the filter chain
+    /// re-renders, or takes the change live.
     pub chain: bool,
     pub autostart: bool,
     pub notifications: bool,
@@ -516,6 +561,8 @@ pub fn diff(old: &Config, new: &Config) -> Diff {
             || old.mic != new.mic
             || old.model != new.model
             || old.attn_limit != new.attn_limit
+            || old.noise_gate != new.noise_gate
+            || old.noise_gate_level != new.noise_gate_level
             || old.set_default != new.set_default
             || old.mic_prefs != new.mic_prefs
             || old.inference != new.inference
@@ -683,13 +730,14 @@ mod tests {
         assert!(e.contains("hushmic mode"), "{e}");
         assert!(parse_settable_key("mic_prefs").is_err());
         assert!(parse_settable_key("shortcuts_setup").is_err());
-        assert_eq!(listed().count(), 16 + SPEAKERS_KEYS);
+        assert_eq!(listed().count(), 18 + SPEAKERS_KEYS);
         assert!(parse_settable_key("close_notice_sent").is_err());
         assert_eq!(
             listed().filter(|k| k.settable()).count(),
-            11 + SPEAKERS_KEYS
+            13 + SPEAKERS_KEYS
         );
         assert_eq!(parse_settable_key("voice_hold"), Ok(Key::VoiceHold));
+        assert_eq!(parse_settable_key("noise_gate"), Ok(Key::NoiseGate));
         assert_eq!(parse_settable_key("appearance"), Ok(Key::Appearance));
         assert!(parse_settable_key("hidden_notices").is_err());
         assert_eq!(parse_settable_key("inference"), Ok(Key::Inference));
@@ -939,13 +987,15 @@ mod tests {
             );
         }
         // the app's bookkeeping is out of the listing, and still read
-        assert_eq!(shown().count(), 12 + SPEAKERS_KEYS);
+        assert_eq!(shown().count(), 14 + SPEAKERS_KEYS);
         assert_eq!(get(&c, Key::CloseNoticeSent, None), "false");
         assert!(plain.contains("mic = default\n"), "{plain}");
         assert!(plain.contains("tray = true\n"), "{plain}");
         assert!(plain.contains("tray_icon = auto\n"), "{plain}");
         assert!(plain.contains("inference = auto\n"), "{plain}");
         assert!(plain.contains("voice_hold = false\n"), "{plain}");
+        assert!(plain.contains("noise_gate = false\n"), "{plain}");
+        assert!(plain.contains("noise_gate_level = -60\n"), "{plain}");
         assert!(plain.contains("attn_limit = 100\n"), "{plain}");
         assert!(plain.contains("mic_prefs = (none)\n"), "{plain}");
         let v: serde_json::Value = serde_json::from_str(&render_all_json(&c, None)).unwrap();
@@ -969,6 +1019,7 @@ mod tests {
             crate::config::MicPrefs {
                 model: "dpdfnet2_48khz_hr".into(),
                 attn_limit: 12.0,
+                ..Default::default()
             },
         );
         assert_eq!(get(&c2, Key::AttnLimit, None), "24.5");

@@ -673,15 +673,27 @@ pub fn apply(s: &mut AppState, action: &Action) -> bool {
         }
         Action::SetStrength(st) => {
             if let Some(v) = st.attn_limit() {
-                let model = s.sound.current.model_id.clone();
-                edit_sound(s, Sound::new(&model, v));
+                let c = &s.sound.current;
+                let new = Sound::new(&c.model_id, v).gate(c.noise_gate, c.noise_gate_level);
+                edit_sound(s, new);
             }
         }
         Action::SetModel(m) => {
-            let attn = s.sound.current.attn_limit;
-            edit_sound(s, Sound::new(m.id(), attn));
+            let c = &s.sound.current;
+            let new = Sound::new(m.id(), c.attn_limit).gate(c.noise_gate, c.noise_gate_level);
+            edit_sound(s, new);
             s.engine.configured_light = *m == Model::Light;
             s.engine.generation += 1;
+        }
+        Action::SetNoiseGate(b) => {
+            let c = s.sound.current.clone();
+            let level = c.noise_gate_level;
+            edit_sound(s, c.gate(*b, level));
+        }
+        Action::SetNoiseGateLevel(db) => {
+            let c = s.sound.current.clone();
+            let on = c.noise_gate;
+            edit_sound(s, c.gate(on, *db as f32));
         }
         Action::SetDefaultMic(b) => {
             s.apps.set_default = *b;

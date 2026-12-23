@@ -10,6 +10,7 @@ pub mod align;
 pub mod gate;
 pub mod ladder;
 pub mod log;
+pub mod noise_gate;
 pub mod rt;
 pub mod view;
 pub mod worker;
@@ -25,7 +26,9 @@ pub use view::{EngineView, TapSlot};
 pub use worker::{HopEngine, WorkerHandle, RING_CAPACITY, RUN_GUARD_AFTER, RUN_GUARD_MIN_PARK};
 
 use hushmic_denoiser::{Denoiser, Mode, RuntimeInit};
-use hushmic_shm::control::{ControlReader, LastValid, ATTN_MAX, ATTN_MIN};
+use hushmic_shm::control::{
+    gate_word, ControlReader, LastValid, ATTN_MAX, ATTN_MIN, GATE_MAX, GATE_MIN, GATE_OFF,
+};
 use ladspa::{DefaultValue, Plugin, PluginDescriptor, Port, PortConnection, PortDescriptor};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -285,6 +288,35 @@ fn voice_hold_from(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true" | "on"))
 }
 
+/// `HUSHMIC_NOISE_GATE`: the noise gate's threshold in dBFS (RMS, see
+/// noise_gate.rs) for an instance without a control file; unset, empty or
+/// `off` is off, and so is a value out of range (one log line). The
+/// HushMic app sets it for its setting and changes it later through the
+/// control file; another host (EasyEffects) can set it in its environment.
+fn noise_gate_from(value: Option<&str>) -> Result<Option<f32>, String> {
+    let v = match value.map(str::trim) {
+        None | Some("" | "off") => return Ok(None),
+        Some(v) => v,
+    };
+    v.parse::<f32>()
+        .ok()
+        .filter(|db| (GATE_MIN..=GATE_MAX).contains(db))
+        .map(Some)
+        .ok_or_else(|| {
+            format!("HUSHMIC_NOISE_GATE={v} ignored (off, or {GATE_MIN} to {GATE_MAX} dBFS)")
+        })
+}
+
+/// The gate word an instance starts with, from its environment.
+fn initial_gate_word() -> u32 {
+    let v = std::env::var("HUSHMIC_NOISE_GATE").ok();
+    let db = noise_gate_from(v.as_deref()).unwrap_or_else(|why| {
+        eprintln!("[dpdfnet-ladspa] {why}");
+        None
+    });
+    gate_word(db).unwrap_or(GATE_OFF)
+}
+
 fn build_policy(tiers: &[Tier]) -> Box<dyn Policy> {
     let pin = std::env::var("HUSHMIC_DSP_TIER").ok();
     if let Some(t) = pinned_tier(pin.as_deref(), tiers) {
@@ -456,6 +488,9 @@ struct DpdfnetPlugin {
     /// Attenuation Limit ports when HushMic's chain named one.
     control: Option<&'static ControlReader>,
     last: LastValid,
+    /// The noise gate's word: the environment's, or the control file's
+    /// newest valid one once there is a file. The worker applies it.
+    gate_word: u32,
     /// Mute on this thread: cut within the cycle, reopen only on audio
     /// captured after an unmute (see gate.rs).
     gate: gate::MuteGate,
@@ -464,6 +499,19 @@ struct DpdfnetPlugin {
 }
 
 impl DpdfnetPlugin {
+    /// Hand the worker the noise gate the control file names, if there is
+    /// one. RT-safe: a relaxed load and an atomic store.
+    fn read_gate(&mut self) {
+        if let Some(c) = self.control {
+            if let Some(word) = self.last.gate_db(c.gate_db()).and_then(gate_word) {
+                self.gate_word = word;
+            }
+        }
+        if let Some(w) = &self.worker {
+            w.set_gate_word(self.gate_word);
+        }
+    }
+
     fn new(sample_rate: u64) -> Self {
         // The DSP constants (N_FFT/HOP) and the DPDFNet models are 48 kHz-only.
         // LADSPA instantiate cannot cleanly reject, so a mismatched host gets the
@@ -490,6 +538,7 @@ impl DpdfnetPlugin {
             // Mapped here, at instantiate, never in run().
             control: control(),
             last: LastValid::default(),
+            gate_word: initial_gate_word(),
             gate: gate::MuteGate::new(),
             frames: 0,
         }
@@ -515,6 +564,7 @@ impl Plugin for DpdfnetPlugin {
         self.last_mode_bits = f32::NAN.to_bits(); // force a set on first run()
         self.gate = gate::MuteGate::new();
         self.frames = 0;
+        self.read_gate(); // the reset starts the gate closed or open by it
         self.active = match self.worker.as_mut() {
             Some(w) => {
                 let ok = w.request_reset_and_wait(Duration::from_secs(2));
@@ -535,11 +585,12 @@ impl Plugin for DpdfnetPlugin {
         let (db, mode_ctl) = {
             let (db, mode) = (*ports[2].unwrap_control(), *ports[3].unwrap_control());
             match self.control {
-                // Two relaxed loads from a page faulted in at instantiate.
+                // Relaxed loads from a page faulted in at instantiate.
                 Some(c) => file_controls(&mut self.last, c.attn_db(), c.mode(), db, mode),
                 None => (db, mode),
             }
         };
+        self.read_gate();
         let at = self.frames;
         self.frames = self.frames.wrapping_add(sample_count as u64);
         self.gate
@@ -790,6 +841,18 @@ mod tests {
         assert_eq!(light_model(None, q, Some("light")), sibling);
         assert_eq!(light_model(None, q, Some("passthrough")), sibling);
         assert_eq!(light_model(None, l, Some("quality")), LightModel::None);
+    }
+
+    #[test]
+    fn the_noise_gate_variable_is_a_threshold_or_off() {
+        assert_eq!(noise_gate_from(Some("-60")), Ok(Some(-60.0)));
+        assert_eq!(noise_gate_from(Some(" -52.5 ")), Ok(Some(-52.5)));
+        for off in [None, Some(""), Some("off")] {
+            assert_eq!(noise_gate_from(off), Ok(None), "{off:?}");
+        }
+        for bad in ["on", "60", "-90", "-20", "nan", "-inf"] {
+            assert!(noise_gate_from(Some(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

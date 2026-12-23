@@ -10,6 +10,7 @@ pub mod rail;
 pub mod scroll;
 pub mod select;
 pub mod switch;
+pub mod threshold;
 
 pub use button::{Button, ButtonSize, ButtonVariant};
 pub use cards::{
@@ -21,6 +22,7 @@ pub use choice::{Segmented, Strength};
 pub use rail::{Page, Rail, RailItem, RailResponse};
 pub use select::{menu, select, MenuItem, SelectItem};
 pub use switch::Switch;
+pub use threshold::threshold;
 
 use eframe::egui::{self, Color32, Id, Painter, Rect, Response, Stroke, StrokeKind, Ui};
 

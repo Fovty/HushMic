@@ -1,6 +1,6 @@
 //! Settings, one scrolling page in groups: General (autostart,
-//! notifications, hidden notices, appearance), Noise removal (the model of
-//! the microphone in use), Tray (the icon and its style), Microphones
+//! notifications, hidden notices, appearance), Noise suppression (the model
+//! and the noise gate of the microphone in use, Stay on my voice), Tray (the icon and its style), Microphones
 //! (each one's own strength and model, with Reset), Files (where Save puts
 //! cleaned files), Advanced (the model engine, the docs) and About
 //! (version, Copy diagnostics, links, credits, licences).
@@ -8,9 +8,10 @@
 use eframe::egui::{self, pos2, vec2, Align, Rect, Ui};
 
 use super::util::{self, child, rect, text_as, text_at, Speak};
-use super::Cx;
-use crate::appstate::{Action, AppState, Model, Sound, Strength, TrayHost};
+use super::{Cx, Feed};
+use crate::appstate::{Action, AppState, Mode, Model, Phase, Sound, Strength, TrayHost};
 use crate::config::{Appearance, Inference, TrayIcon};
+use crate::miccheck::source::KeepAlive;
 use crate::tr;
 use crate::ui::fonts::Type;
 use crate::ui::icons::Icon;
@@ -18,6 +19,7 @@ use crate::ui::paint::mark::{paint_logo, MarkState};
 use crate::ui::text;
 use crate::ui::tokens::Palette;
 use crate::ui::widgets::{self, Button, GroupUi, NoteKind, Segmented, Switch};
+use hushmic_shm::meter::MeterReader;
 
 pub(super) const SECTION_GAP: f32 = 28.0;
 
@@ -28,6 +30,7 @@ pub struct SettingsPage {
     to_files: bool,
     licenses: Licenses,
     place: FilesPlace,
+    gate: GateLevel,
 }
 
 /// Settings › Files while a change is under way: the folder chooser is
@@ -104,7 +107,130 @@ struct Licenses {
     refocus: bool,
 }
 
+/// How long the keyboard rests on a threshold before it is sent, so a held
+/// arrow key is one change.
+const GATE_RESTS: f64 = 0.3;
+/// How fast the level bar falls back, dB per second.
+const GATE_FALLS: f32 = 60.0;
+/// The mock window's level: typing, just under the default threshold.
+const GATE_DEMO: f32 = -66.0;
+
+/// Settings › Noise gate's threshold: the value on its way to the daemon,
+/// and the level it is set by.
+#[derive(Default)]
+struct GateLevel {
+    feed: Feed,
+    /// Moved here and not in the daemon's state yet, and when it last moved.
+    want: Option<(i32, f64)>,
+    /// `want` went out.
+    sent: bool,
+    /// Records HushMic while the control is in view, so there is a level to
+    /// show with no app using it (as Live does).
+    listen: Option<KeepAlive>,
+    meter: Option<(String, MeterReader)>,
+    /// The first hop not looked at yet.
+    next: u64,
+    /// The bar, dBFS, and when it was last moved.
+    shown: Option<(f32, f64)>,
+}
+
+impl GateLevel {
+    /// The threshold to show: the one asked for until the daemon's state
+    /// has it (or it refused it), else the state's.
+    fn value(&mut self, state: f32, now: f64) -> i32 {
+        let state = state.round() as i32;
+        match self.want {
+            Some((w, at)) if self.sent && (w == state || now - at > PLACE_SETTLES) => {
+                self.want = None;
+                state
+            }
+            Some((w, _)) => w,
+            None => state,
+        }
+    }
+
+    fn send(&mut self, link: &crate::window::Link, now: f64) {
+        if let Some((w, at)) = self.want.as_mut().filter(|_| !self.sent) {
+            *at = now;
+            self.sent = true;
+            link.send(Action::SetNoiseGateLevel(*w));
+        }
+    }
+
+    /// The level before the gate, for the bar: up at once, down slowly.
+    /// None while nothing is filtered.
+    fn level(&mut self, s: &AppState, now: f64) -> Option<f32> {
+        if self.feed == Feed::Demo {
+            return Some(GATE_DEMO);
+        }
+        if s.mode == Mode::Off {
+            self.rest();
+            return None;
+        }
+        let clock = std::time::Instant::now();
+        if let Some(k) = self.listen.as_mut() {
+            // through a restart of the chain too (see KeepAlive)
+            k.poll(clock);
+        }
+        let on = s.mode == Mode::Suppress && s.engine.phase == Phase::Ready;
+        let Some(path) = s.engine.meter.as_ref().filter(|_| on) else {
+            self.meter = None;
+            self.shown = None;
+            return None;
+        };
+        self.listen.get_or_insert_with(|| KeepAlive::start(clock));
+        if self
+            .meter
+            .as_ref()
+            .is_none_or(|(p, r)| p != path || !r.valid())
+        {
+            self.meter = MeterReader::open(std::path::Path::new(path))
+                .ok()
+                .map(|r| (path.clone(), r));
+            self.next = self.meter.as_ref().map_or(0, |(_, r)| r.published());
+        }
+        let (_, r) = self.meter.as_ref()?;
+        let head = r.published();
+        let loudest = r
+            .loudest_before_gate(self.next.min(head))
+            .filter(|ms| *ms > 0.0)
+            .map(|ms| 10.0 * ms.log10());
+        self.next = head;
+        let fallen = self.shown.map(|(l, at)| l - GATE_FALLS * (now - at) as f32);
+        let l = loudest.into_iter().chain(fallen).reduce(f32::max)?;
+        self.shown = Some((l, now));
+        Some(l)
+    }
+
+    /// Out of view: let go of the microphone.
+    fn rest(&mut self) {
+        self.meter = None;
+        self.shown = None;
+        if let Some(k) = self.listen.take() {
+            // it waits for the recorder to end, the window must not
+            std::thread::spawn(move || drop(k));
+        }
+    }
+}
+
 impl SettingsPage {
+    pub fn new(feed: Feed) -> SettingsPage {
+        SettingsPage {
+            gate: GateLevel {
+                feed,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Another page took over, or the window was minimised.
+    pub fn hide(&mut self, link: &crate::window::Link) {
+        // a threshold the keyboard just set is not lost
+        self.gate.send(link, 0.0);
+        self.gate.rest();
+    }
+
     /// Open on About (the tray's and the CLI's "about").
     pub fn scroll_to_about(&mut self) {
         self.to_about = true;
@@ -184,8 +310,9 @@ impl SettingsPage {
                 Some(Align::Min),
             );
         }
+        let gate = &mut self.gate;
         y = section(ui, x, y, w, &tr!("set-sound"), None, &pal, "sound", |g| {
-            sound(g, cx)
+            sound(g, cx, gate)
         });
         // F5: where Save puts files, in view without scrolling past every
         // microphone
@@ -449,8 +576,9 @@ fn general(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, _pal: &Palette) {
     }
 }
 
-/// The model, for the microphone in use (each microphone keeps its own).
-fn sound(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
+/// The model and the noise gate, for the microphone in use (each keeps its
+/// own), and "Stay on my voice".
+fn sound(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, gate: &mut GateLevel) {
     let (q, l) = (tr!("model-quality"), tr!("model-light"));
     let opts = [(Model::Quality, q.as_str()), (Model::Light, l.as_str())];
     let mut v = cx.state.sound.current.model;
@@ -472,6 +600,76 @@ fn sound(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
         &tr!("set-voice-hold-cap"),
         cx.state.prefs.voice_hold,
         |v| cx.send(Action::SetVoiceHold(v)),
+    );
+    let on = cx.state.sound.current.noise_gate;
+    switch_row(g, &tr!("set-gate"), &tr!("set-gate-cap"), on, |v| {
+        cx.send(Action::SetNoiseGate(v))
+    });
+    if on {
+        gate_level(g, cx, gate);
+    } else {
+        gate.rest();
+    }
+}
+
+/// A level in words: "−60 dB".
+fn level_words(db: i32) -> String {
+    let db = if db < 0 {
+        format!("\u{2212}{}", -db)
+    } else {
+        db.to_string()
+    };
+    tr!("set-gate-db", db = db)
+}
+
+/// The noise gate's threshold, set by ear and by eye: the bar is how loud
+/// what is left after the suppression is right now.
+fn gate_level(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, gate: &mut GateLevel) {
+    use hushmic_shm::control::{GATE_MAX, GATE_MIN};
+    const W: f32 = 300.0;
+    const VALUE_W: f32 = 64.0;
+    let mut v = gate.value(cx.state.sound.current.noise_gate_level, cx.now);
+    let name = tr!("set-gate-level");
+    srow(
+        g,
+        &name,
+        &tr!("set-gate-level-cap"),
+        true,
+        W,
+        widgets::threshold::HEIGHT,
+        |ui| {
+            let r = ui.max_rect();
+            let level = if ui.is_rect_visible(r) {
+                // the bar's clock, Live's
+                crate::ui::motion::repaint_in(ui.ctx(), std::time::Duration::from_millis(50));
+                gate.level(cx.state, cx.now)
+            } else {
+                gate.rest();
+                None
+            };
+            let mut c = child(ui, rect(r.left(), r.top(), W - VALUE_W, r.height()), "gate");
+            let range = (GATE_MIN as i32, GATE_MAX as i32);
+            let (_, moved) = widgets::threshold(&mut c, &name, &mut v, range, level, level_words);
+            if moved.changed {
+                gate.want = Some((v, cx.now));
+                gate.sent = false;
+            }
+            // at once when the pointer lets go, after a rest from the keys
+            if let Some((_, at)) = gate.want.filter(|_| !gate.sent && !moved.held) {
+                let left = GATE_RESTS - (cx.now - at);
+                if c.input(|i| i.pointer.any_released()) || left <= 0.0 {
+                    gate.send(cx.link, cx.now);
+                }
+            }
+            let ctx = ui.ctx().clone();
+            let pal = crate::ui::kit(&ctx).pal;
+            let words = text::layout(&ctx, &level_words(v), Type::OPTION, pal.ink, VALUE_W);
+            let at = pos2(
+                r.right() - words.size().x,
+                r.center().y - words.size().y / 2.0,
+            );
+            util::paint_at(ui, words, at);
+        },
     );
 }
 
@@ -536,7 +734,13 @@ pub fn sound_words(sound: &Sound) -> String {
         Model::Quality => tr!("model-quality"),
         Model::Light => tr!("model-light"),
     };
-    tr!("set-mic-sound", strength = strength, model = model)
+    let words = tr!("set-mic-sound", strength = strength, model = model);
+    if sound.noise_gate {
+        let level = level_words(sound.noise_gate_level.round() as i32);
+        tr!("set-mic-sound-gate", sound = words, level = level)
+    } else {
+        words
+    }
 }
 
 fn mics(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
@@ -1154,6 +1358,8 @@ mod tests {
         w.harness.run_steps(2);
         w.harness.get_by_label("Stay on my voice").click();
         w.harness.run_steps(2);
+        w.harness.get_by_label("Noise gate").click();
+        w.harness.run_steps(2);
         w.harness.get_by_label("Show tray icon").click();
         w.harness.run_steps(2);
         w.harness.get_by_label("Monochrome").click();
@@ -1168,10 +1374,78 @@ mod tests {
                 Action::SetAppearance(Appearance::Light),
                 Action::SetModel(Model::Light),
                 Action::SetVoiceHold(true),
+                Action::SetNoiseGate(true),
                 Action::SetTray(false),
                 Action::SetTrayIcon(TrayIcon::Symbolic),
                 Action::SetInference(Inference::Onnx),
             ]
+        );
+    }
+
+    fn gate_window(on: bool) -> testing::Window {
+        let mut s = state(Scenario::OnInCall);
+        s.sound.current.noise_gate = on;
+        testing::window(s, Page::Settings, egui::vec2(960.0, 2000.0))
+    }
+
+    #[test]
+    fn the_gates_threshold_shows_only_while_it_is_on() {
+        let w = gate_window(false);
+        assert!(w.harness.query_by_label("Silent below").is_none());
+        let w = gate_window(true);
+        let n = w.harness.get_by_label("Silent below");
+        let n = n.accesskit_node();
+        assert_eq!(n.role(), testing::Role::Slider);
+        assert_eq!(n.numeric_value(), Some(-60.0));
+        assert_eq!(n.value().as_deref(), Some("\u{2212}60 dB"));
+    }
+
+    #[test]
+    fn a_drag_sends_the_threshold_once_when_it_ends() {
+        let mut w = gate_window(true);
+        let r = w.harness.get_by_label("Silent below").rect();
+        // from the left end past the right one
+        w.harness.drag_at(r.left_center() + egui::vec2(10.0, 0.0));
+        w.harness.run_steps(2);
+        w.harness.hover_at(r.right_center() + egui::vec2(40.0, 0.0));
+        w.harness.run_steps(20);
+        assert!(w.link.sent().is_empty(), "still held");
+        w.harness.drop_at(r.right_center() + egui::vec2(40.0, 0.0));
+        w.harness.run_steps(2);
+        assert_eq!(w.link.sent(), vec![Action::SetNoiseGateLevel(-30)]);
+        // shown until the daemon answers, not back at the old one
+        let n = w.harness.get_by_label("Silent below");
+        assert_eq!(n.accesskit_node().numeric_value(), Some(-30.0));
+    }
+
+    #[test]
+    fn arrow_keys_on_the_threshold_are_one_change_once_they_rest() {
+        let mut w = gate_window(true);
+        w.harness.get_by_label("Silent below").focus();
+        w.harness.run_steps(2);
+        for k in [egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::PageUp] {
+            w.harness.key_press(k);
+            w.harness.run_steps(1);
+        }
+        assert!(w.link.sent().is_empty(), "not on every key");
+        w.harness.run_steps(40);
+        assert_eq!(w.link.sent(), vec![Action::SetNoiseGateLevel(-53)]);
+        assert!(w.harness.get_by_label("Silent below").is_focused());
+        // leaving the page does not lose the last one
+        w.harness.key_press(egui::Key::Home);
+        w.harness.run_steps(1);
+        *w.page.borrow_mut() = Page::Live;
+        w.harness.run_steps(2);
+        assert_eq!(w.link.sent().last(), Some(&Action::SetNoiseGateLevel(-80)));
+    }
+
+    #[test]
+    fn a_microphones_row_says_its_gate() {
+        let sound = Sound::new(crate::appstate::QUALITY_MODEL, 100.0);
+        assert_eq!(sound_words(&sound), "Maximum · Quality");
+        assert_eq!(
+            sound_words(&sound.gate(true, -55.0)),
+            "Maximum · Quality · Noise gate \u{2212}55 dB"
         );
     }
 

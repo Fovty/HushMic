@@ -744,6 +744,11 @@ pub fn voice_hold_env(on: bool) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// The variable that carries the noise gate's threshold (dBFS) to a plugin
+/// without a control file; not set while the gate is off, as
+/// [`VOICE_HOLD_ENV`].
+pub const NOISE_GATE_ENV: &str = "HUSHMIC_NOISE_GATE";
+
 /// What the chain's `HUSHMIC_INFERENCE` should be set to for the
 /// configured engine choice (issue #18): only `onnx` needs saying, since
 /// the plugin's default is auto. A value already in our own environment is
@@ -769,6 +774,8 @@ pub struct Rendered {
     /// The effective model and strength for the device in use.
     pub model: String,
     pub attn: f32,
+    /// The noise gate's threshold (dBFS), none: off.
+    pub gate: Option<f32>,
     pub set_default: bool,
     pub inference: crate::config::Inference,
     /// The plugin's voice hold: read when it is instantiated.
@@ -782,6 +789,7 @@ impl Rendered {
     pub fn of(cfg: &Config, profile_device: Option<&str>) -> Rendered {
         let profile = cfg.profile_for(profile_device);
         Rendered {
+            gate: profile.gate_db(),
             mic_pref: cfg.mic.clone(),
             model: profile.model,
             attn: profile.attn_limit,
@@ -798,9 +806,13 @@ impl Rendered {
 pub enum ChainDelta {
     /// Nothing the child was rendered with changed.
     Unchanged,
-    /// Only the strength moved: a control-port write on the running node
-    /// (the plugin reads it every cycle).
-    Attn(f32),
+    /// Only the strength (`attn`) or the noise gate (`gate`: its new
+    /// threshold, or none for off) moved: a write to the running chain
+    /// (the plugin reads both every cycle).
+    Live {
+        attn: Option<f32>,
+        gate: Option<Option<f32>>,
+    },
     /// Something baked into the conf or the spawn changed (mic, model,
     /// which loads at instantiate, default takeover, engine), or there is
     /// no running child at all.
@@ -821,8 +833,11 @@ impl ChainDelta {
             || r.voice_hold != wanted.voice_hold
         {
             ChainDelta::Restart
-        } else if r.attn != wanted.attn {
-            ChainDelta::Attn(wanted.attn)
+        } else if r.attn != wanted.attn || r.gate != wanted.gate {
+            ChainDelta::Live {
+                attn: (r.attn != wanted.attn).then_some(wanted.attn),
+                gate: (r.gate != wanted.gate).then_some(wanted.gate),
+            }
         } else {
             ChainDelta::Unchanged
         }
@@ -901,6 +916,8 @@ pub struct SpawnSpec<'a> {
     pub inference: crate::config::Inference,
     pub mode: u32,
     pub attn_db: f32,
+    /// The noise gate's threshold (dBFS), none: off.
+    pub gate_db: Option<f32>,
     pub env: &'a [(&'a str, &'a str)],
 }
 
@@ -936,6 +953,9 @@ pub fn spawn_chain(paths: &Paths, spec: &SpawnSpec) -> std::io::Result<SpawnedCh
     for (k, v) in spec.env {
         command.env(k, v);
     }
+    if let Some(db) = spec.gate_db {
+        command.env(NOISE_GATE_ENV, db.to_string());
+    }
     let inherited = std::env::var_os("HUSHMIC_INFERENCE").is_some_and(|v| !v.is_empty());
     if let Some(word) = plugin_inference(spec.inference, inherited) {
         command.env("HUSHMIC_INFERENCE", word);
@@ -967,7 +987,12 @@ pub fn spawn_chain(paths: &Paths, spec: &SpawnSpec) -> std::io::Result<SpawnedCh
         let path = crate::meter::control_path_for(m.parent()?, spec.chain, generation);
         let attn = pipewire::attn_sanitized(spec.attn_db);
         match ControlWriter::create(&path, spec.mode, attn) {
-            Ok(writer) => Some(ChainControl { path, writer }),
+            Ok(writer) => {
+                // In range since the config was read or set.
+                let stored = writer.set_gate_db(spec.gate_db);
+                debug_assert!(stored);
+                Some(ChainControl { path, writer })
+            }
             Err(e) => {
                 eprintln!(
                     "[hushmic] no control file for this chain ({e}); mode and strength go \
@@ -1322,6 +1347,17 @@ impl Controller {
         true
     }
 
+    /// The noise gate's threshold (none: off) for the running chain. Its
+    /// control file is the only live way in (the plugin has no port for
+    /// it): false without one, and the caller restarts the chain.
+    fn write_gate_live(&mut self, db: Option<f32>) -> bool {
+        self.is_running()
+            && self
+                .control
+                .as_ref()
+                .is_some_and(|c| c.writer.set_gate_db(db))
+    }
+
     /// Queue the running chain's current mode and strength for its ports
     /// again (after a write that failed while the chain was starting).
     pub fn rewrite_ports(&mut self) {
@@ -1433,15 +1469,22 @@ impl Controller {
     }
 
     /// Bring the running chain to `cfg` with the smallest change: nothing
-    /// when it already matches; a live strength write when only the
-    /// strength moved (control file at once, port off the loop; a restart
-    /// when no chain runs); a restart for everything else. Main thread
+    /// when it already matches; a live write when only the strength or the
+    /// noise gate moved (control file at once, the strength's port off the
+    /// loop; a restart when no chain runs); a restart for everything else.
+    /// Main thread
     /// only, like [`Self::enable`].
     pub fn apply_settings(&mut self, cfg: &Config) -> std::io::Result<Applied> {
         match self.delta(cfg) {
             ChainDelta::Unchanged => Ok(Applied::Unchanged),
-            ChainDelta::Attn(db) => {
-                if self.write_attn_live(db) {
+            ChainDelta::Live { attn, gate } => {
+                if gate.is_some_and(|g| !self.write_gate_live(g))
+                    || attn.is_some_and(|db| !self.write_attn_live(db))
+                {
+                    self.enable(cfg)?;
+                    return Ok(Applied::Restarted);
+                }
+                if let Some(db) = attn {
                     if let Some(r) = &mut self.rendered {
                         r.attn = db;
                     }
@@ -1452,11 +1495,21 @@ impl Controller {
                         "[hushmic] strength set to {} dB on the running chain",
                         pipewire::attn_value(db)
                     );
-                    Ok(Applied::Live)
-                } else {
-                    self.enable(cfg)?;
-                    Ok(Applied::Restarted)
                 }
+                if let Some(gate) = gate {
+                    if let Some(r) = &mut self.rendered {
+                        r.gate = gate;
+                    }
+                    if let Some(p) = &mut self.active_profile {
+                        p.noise_gate = gate.is_some();
+                        p.noise_gate_level = gate.unwrap_or(p.noise_gate_level);
+                    }
+                    match gate {
+                        Some(db) => eprintln!("[hushmic] noise gate set to {db} dBFS"),
+                        None => eprintln!("[hushmic] noise gate off"),
+                    }
+                }
+                Ok(Applied::Live)
             }
             ChainDelta::Restart => {
                 self.enable(cfg)?;
@@ -1765,6 +1818,7 @@ impl Controller {
             .as_deref()
             .and_then(|d| self.mic_name(cfg, &real, d));
         let (eff_model, eff_attn) = (profile.model.clone(), profile.attn_limit);
+        let eff_gate = profile.gate_db();
 
         // Preflight the assets. A missing plugin/model/runtime otherwise fails
         // INSIDE the child where `flags = [ nofail ]` hides it completely: the
@@ -1829,6 +1883,7 @@ impl Controller {
                 inference: adjusted.inference,
                 mode: self.mode.control_value() as u32,
                 attn_db: adjusted.attn_limit,
+                gate_db: eff_gate,
                 env: voice_hold_env(adjusted.voice_hold),
             },
         )?;
@@ -2438,13 +2493,53 @@ mod tests {
         let running = rendered(&a, None);
         assert_eq!(
             ChainDelta::of(Some(&running), &rendered(&b, None)),
-            ChainDelta::Attn(24.0)
+            attn_only(24.0)
         );
         assert_eq!(
             ChainDelta::of(Some(&running), &rendered(&a, None)),
             ChainDelta::Unchanged
         );
-        assert!(!ChainDelta::Attn(24.0).restarts());
+        assert!(!attn_only(24.0).restarts());
+    }
+
+    fn attn_only(db: f32) -> ChainDelta {
+        ChainDelta::Live {
+            attn: Some(db),
+            gate: None,
+        }
+    }
+
+    #[test]
+    fn a_noise_gate_change_is_a_live_write() {
+        let mut c = Config::default();
+        let running = rendered(&c, None);
+        assert_eq!(running.gate, None, "off");
+        // the level alone, while the gate is off, reaches nobody
+        c.noise_gate_level = -50.0;
+        assert_eq!(
+            ChainDelta::of(Some(&running), &rendered(&c, None)),
+            ChainDelta::Unchanged
+        );
+        c.noise_gate = true;
+        c.attn_limit = 24.0;
+        let on = rendered(&c, None);
+        let delta = ChainDelta::of(Some(&running), &on);
+        assert_eq!(
+            delta,
+            ChainDelta::Live {
+                attn: Some(24.0),
+                gate: Some(Some(-50.0))
+            }
+        );
+        assert!(!delta.restarts());
+        c.noise_gate = false;
+        assert_eq!(
+            ChainDelta::of(Some(&on), &rendered(&c, None)),
+            ChainDelta::Live {
+                attn: None,
+                gate: Some(None)
+            }
+        );
     }
 
     #[test]
@@ -2505,7 +2600,7 @@ mod tests {
         b.set_attn_for(Some("rode"), 6.0);
         assert_eq!(
             ChainDelta::of(Some(&running), &rendered(&b, Some("rode"))),
-            ChainDelta::Attn(6.0)
+            attn_only(6.0)
         );
         // Only the defaults move: the chain on the profile is unchanged.
         let c = Config {
@@ -2523,6 +2618,7 @@ mod tests {
             crate::config::MicPrefs {
                 model: HQ.into(),
                 attn_limit: 24.0,
+                ..Default::default()
             },
         );
         assert_eq!(
@@ -2530,7 +2626,7 @@ mod tests {
                 Some(&rendered(&Config::default(), Some("webcam"))),
                 &rendered(&d, Some("webcam"))
             ),
-            ChainDelta::Attn(24.0)
+            attn_only(24.0)
         );
     }
 

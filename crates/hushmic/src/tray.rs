@@ -1032,6 +1032,8 @@ mod tests {
             saved: true,
             model: "dpdfnet8_48khz_hr".into(),
             attn_limit: 100.0,
+            noise_gate: false,
+            noise_gate_level: -60.0,
         };
         let menu = tray.menu();
         let g = submenu(&menu, "Strength");

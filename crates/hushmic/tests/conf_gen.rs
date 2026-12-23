@@ -440,6 +440,7 @@ fn per_mic_profile_drives_the_rendered_conf() {
         MicPrefs {
             model: "dpdfnet2_48khz_hr".into(),
             attn_limit: 24.0,
+            ..Default::default()
         },
     );
     let p = cfg.active_profile(cfg.mic.as_deref(), None);

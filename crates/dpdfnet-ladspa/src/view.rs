@@ -177,8 +177,14 @@ impl EngineView {
         })
     }
 
+    /// Worker side: the level (mean square) of the hop about to be
+    /// published, before the noise gate.
+    pub fn gate_level(&self, ms: f32) {
+        self.meter.gate_level(ms);
+    }
+
     /// Worker side, once per hop: `input` the engine just consumed,
-    /// `output` what it produced from it.
+    /// `output` what apps get for it (after the noise gate).
     pub fn publish(&mut self, input: &[f32], output: &[f32], mode: u32) {
         self.meter.publish(input, output, mode);
         let (cursor, seen) = (&mut self.cursor, &mut self.cursor_generation);

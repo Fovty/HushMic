@@ -352,17 +352,20 @@ pub fn build(f: &Facts) -> AppState {
             silent: f.mic_silent,
         },
         sound: SoundState {
-            current: Sound::new(&f.profile.model, f.profile.attn_limit),
+            current: Sound::new(&f.profile.model, f.profile.attn_limit)
+                .gate(f.profile.noise_gate, f.profile.noise_gate_level),
             owner: f.profile.device.clone(),
             saved: f.profile.saved,
-            defaults: Sound::new(&cfg.model, cfg.attn_limit),
+            defaults: Sound::new(&cfg.model, cfg.attn_limit)
+                .gate(cfg.noise_gate, cfg.noise_gate_level),
             profiles: cfg
                 .mic_prefs
                 .iter()
                 .map(|(device, p)| MicProfile {
                     device: device.clone(),
                     description: name_of(device),
-                    sound: Sound::new(&p.model, p.attn_limit),
+                    sound: Sound::new(&p.model, p.attn_limit)
+                        .gate(p.noise_gate, p.noise_gate_level),
                 })
                 .collect(),
         },
@@ -904,6 +907,7 @@ mod tests {
             crate::config::MicPrefs {
                 model: cfg.model.clone(),
                 attn_limit: 18.0,
+                ..Default::default()
             },
         );
         let profile = cfg.profile_for(Some("usb-rode-b"));

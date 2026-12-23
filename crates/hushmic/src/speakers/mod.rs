@@ -1720,6 +1720,7 @@ impl Speakers {
                 inference,
                 mode: if self.bypass { 1 } else { 0 },
                 attn_db: attn,
+                gate_db: None,
                 env: &[("HUSHMIC_WORKER_RT_BELOW", RT_BELOW)],
             },
         )?;

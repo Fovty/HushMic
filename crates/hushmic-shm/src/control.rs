@@ -1,6 +1,7 @@
-//! The chain control file: the mode and the strength the app wants, which
-//! the plugin of HushMic's own chain takes every cycle in place of its
-//! Mode and Attenuation Limit ports.
+//! The chain control file: the mode, the strength and the noise gate the
+//! app wants, which the plugin of HushMic's own chain takes every cycle,
+//! the first two in place of its Mode and Attenuation Limit ports (the
+//! gate has none).
 //!
 //! The ports are written through PipeWire (`pw-cli set-param`), and every
 //! pw-cli command waits for the session manager: while WirePlumber does
@@ -18,7 +19,13 @@
 //! | 16 | mode u32 | app | [`MODE_PROCESS`], [`MODE_BYPASS`], [`MODE_MUTE`] (the meter's codes) |
 //! | 20 | attn_db u32 | app | f32 bits: the Attenuation Limit (dB), finite, [`ATTN_MIN`]..=[`ATTN_MAX`] |
 //! | 24 | reader u32 | plugin | 0 until a plugin maps the file and will honour it, then the version it read |
-//! | 28 | reserved | | zero; a later version appends fields and bumps `version` |
+//! | 28 | gate u32 | app | the noise gate: [`GATE_OFF`], or f32 bits of its threshold (dBFS RMS), [`GATE_MIN`]..=[`GATE_MAX`] |
+//! | 32 | reserved | | zero |
+//!
+//! A field may be appended without a new version when zero means "as
+//! before it existed" and nothing breaks if the other side ignores it, as
+//! with `gate`: an app updated under a running daemon meets a file without
+//! it and reads "off". Anything else bumps `version`.
 //!
 //! Lifecycle: the app creates the file before it starts the chain (with
 //! the values the chain's conf carries) and never resizes or replaces it
@@ -29,15 +36,15 @@
 //! the file's version never sets `reader`, so the app knows it is ignored
 //! and keeps writing the ports too.
 //!
-//! Values: only the three modes and a finite strength within the port's
-//! range are valid. The writer refuses anything else; a reader reads an
+//! Values: only the three modes, a finite strength within the port's
+//! range and a gate that is off or within its range are valid. The writer refuses anything else; a reader reads an
 //! invalid value as none, and the plugin then keeps the last valid value
 //! it took from the file ([`LastValid`]), or its port while it has none.
 //! An invalid word must never read as "process": if mute was meant, that
 //! would open the microphone.
 //!
 //! The app's stores are single aligned words: a reader sees the old value
-//! or the new one, never a mix. Reading is two relaxed loads, no system
+//! or the new one, never a mix. Reading is three relaxed loads, no system
 //! call, from a page faulted in when it was mapped.
 
 use crate::region::{Region, PAGE};
@@ -51,6 +58,11 @@ pub const MAGIC: u64 = u64::from_le_bytes(*b"HMCTRL\0\0");
 /// The Attenuation Limit port's range (dB).
 pub const ATTN_MIN: f32 = 0.0;
 pub const ATTN_MAX: f32 = 100.0;
+/// The noise gate's threshold range, dBFS RMS.
+pub const GATE_MIN: f32 = -80.0;
+pub const GATE_MAX: f32 = -30.0;
+/// The `gate` word of a gate that is off.
+pub const GATE_OFF: u32 = 0;
 pub const VERSION: u32 = 1;
 /// The control file is exactly one page.
 pub const SIZE: usize = PAGE;
@@ -61,6 +73,7 @@ const OFF_SIZE: usize = 12;
 const OFF_MODE: usize = 16;
 const OFF_ATTN: usize = 20;
 const OFF_READER: usize = 24;
+const OFF_GATE: usize = 28;
 
 fn valid_mode(mode: u32) -> Option<u32> {
     matches!(mode, MODE_PROCESS | MODE_BYPASS | MODE_MUTE).then_some(mode)
@@ -68,6 +81,24 @@ fn valid_mode(mode: u32) -> Option<u32> {
 
 fn valid_attn(db: f32) -> Option<f32> {
     (db.is_finite() && (ATTN_MIN..=ATTN_MAX).contains(&db)).then_some(db)
+}
+
+/// The `gate` word for a threshold (none: off); None for one out of range.
+pub fn gate_word(db: Option<f32>) -> Option<u32> {
+    match db {
+        None => Some(GATE_OFF),
+        Some(db) => (GATE_MIN..=GATE_MAX).contains(&db).then(|| db.to_bits()),
+    }
+}
+
+/// What a `gate` word says: off (`Some(None)`), a threshold, or nothing
+/// valid (None).
+pub fn gate_of(word: u32) -> Option<Option<f32>> {
+    if word == GATE_OFF {
+        return Some(None);
+    }
+    let db = f32::from_bits(word);
+    (GATE_MIN..=GATE_MAX).contains(&db).then_some(Some(db))
 }
 
 fn invalid(what: &str) -> io::Error {
@@ -115,6 +146,16 @@ impl ControlWriter {
         self.region
             .u32(OFF_ATTN)
             .store(db.to_bits(), Ordering::Release);
+        true
+    }
+
+    /// The noise gate's threshold (dBFS RMS), none to turn it off. False
+    /// (and nothing written) for a value outside [`GATE_MIN`]..=[`GATE_MAX`].
+    pub fn set_gate_db(&self, db: Option<f32>) -> bool {
+        let Some(word) = gate_word(db) else {
+            return false;
+        };
+        self.region.u32(OFF_GATE).store(word, Ordering::Release);
         true
     }
 
@@ -198,6 +239,12 @@ impl ControlReader {
             self.region.u32(OFF_ATTN).load(Ordering::Relaxed),
         ))
     }
+
+    /// The noise gate: off (`Some(None)`), its threshold, or None if the
+    /// word is not valid.
+    pub fn gate_db(&self) -> Option<Option<f32>> {
+        gate_of(self.region.u32(OFF_GATE).load(Ordering::Relaxed))
+    }
 }
 
 /// What the plugin applies from the file: the newest valid value, else the
@@ -207,6 +254,7 @@ impl ControlReader {
 pub struct LastValid {
     mode: Option<u32>,
     attn_db: Option<f32>,
+    gate_db: Option<Option<f32>>,
 }
 
 impl LastValid {
@@ -225,6 +273,14 @@ impl LastValid {
             self.attn_db = file;
         }
         self.attn_db
+    }
+
+    /// The noise gate counterpart of [`LastValid::mode`].
+    pub fn gate_db(&mut self, file: Option<Option<f32>>) -> Option<Option<f32>> {
+        if file.is_some() {
+            self.gate_db = file;
+        }
+        self.gate_db
     }
 }
 
@@ -343,10 +399,39 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_is_off_until_it_is_set_and_a_garbled_word_changes_nothing() {
+        let d = testdir::new("control-gate");
+        let p = d.join("control-1");
+        let w = ControlWriter::create(&p, MODE_PROCESS, 100.0).unwrap();
+        let r = ControlReader::open(&p).unwrap();
+        // as in a file from an app that does not know the gate
+        assert_eq!(r.gate_db(), Some(None), "off");
+        for db in [GATE_MIN, -60.0, GATE_MAX] {
+            assert!(w.set_gate_db(Some(db)));
+            assert_eq!(r.gate_db(), Some(Some(db)));
+        }
+        for bad in [f32::NAN, f32::NEG_INFINITY, -80.5, -29.0, 0.0] {
+            assert!(!w.set_gate_db(Some(bad)), "{bad}");
+        }
+        assert_eq!(r.gate_db(), Some(Some(GATE_MAX)), "nothing written");
+        let mut last = LastValid::default();
+        assert_eq!(last.gate_db(None), None);
+        assert_eq!(last.gate_db(r.gate_db()), Some(Some(GATE_MAX)));
+        for garbled in [1, f32::NAN.to_bits(), 5f32.to_bits(), (-0.0f32).to_bits()] {
+            w.region.u32(OFF_GATE).store(garbled, Ordering::Relaxed);
+            assert_eq!(r.gate_db(), None, "{garbled:#x}");
+            assert_eq!(last.gate_db(r.gate_db()), Some(Some(GATE_MAX)));
+        }
+        assert!(w.set_gate_db(None));
+        assert_eq!(last.gate_db(r.gate_db()), Some(None));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn the_layout_is_pinned() {
         let d = testdir::new("control-layout");
         let p = d.join("control-1");
-        let _w = ControlWriter::create(&p, MODE_MUTE, 37.5).unwrap();
+        let w = ControlWriter::create(&p, MODE_MUTE, 37.5).unwrap();
         let raw = std::fs::read(&p).unwrap();
         assert_eq!(raw.len(), 4096);
         assert_eq!(&raw[0..8], b"HMCTRL\0\0");
@@ -356,6 +441,10 @@ mod tests {
         assert_eq!(raw[20..24], 37.5f32.to_bits().to_le_bytes());
         assert_eq!(raw[24..28], 0u32.to_le_bytes());
         assert!(raw[28..].iter().all(|&b| b == 0));
+        assert!(w.set_gate_db(Some(-55.0)));
+        let raw = std::fs::read(&p).unwrap();
+        assert_eq!(raw[28..32], (-55.0f32).to_bits().to_le_bytes());
+        assert!(raw[32..].iter().all(|&b| b == 0));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -319,6 +319,48 @@ fn tap_pairs_are_exact_across_wraps_a_reset_and_mode_switches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Window and apps get the same thing: with the noise gate closed the
+/// meter's out side, the tap's clean side and the output ring are exact
+/// zeros, while the level before the gate still says what it hides.
+#[test]
+fn the_noise_gate_silences_filtered_hops_only_and_says_what_it_hid() {
+    use hushmic_shm::control::gate_word;
+    let dir = scratch("gate");
+    let meter = dir.join("meter-1");
+    // v() rises with the sample count: about -50 dBFS around sample 6000
+    // at this gain
+    let mut d = Driver::new(EngineView::create(&meter).unwrap(), 0.5);
+    let mut r = MeterReader::open(&meter).unwrap();
+    d.w.set_gate_word(gate_word(Some(-30.0)).unwrap());
+    d.activate(); // starts closed: no hold is owed
+    d.feed(20 * HOP, HOP);
+    let hops = read_meter(&mut r);
+    assert!(hops.iter().all(|h| h.out_peak == 0.0 && h.out_ms == 0.0));
+    let hidden = r.loudest_before_gate(0).expect("a level");
+    assert!(hidden > 1e-7 && hidden < 1e-3, "{hidden}");
+    assert!(d.emitted.iter().all(|s| s.to_bits() == 0), "exact zeros");
+
+    // Bypass is not the gate's business.
+    d.set_mode(1.0);
+    d.feed(10 * HOP, HOP);
+    let hops = read_meter(&mut r);
+    assert!(hops.iter().skip(2).all(|h| h.out_peak > 0.0));
+    d.set_mode(0.0);
+    d.feed(10 * HOP, HOP);
+    let hops = read_meter(&mut r);
+    assert!(hops.iter().skip(6).all(|h| h.out_peak == 0.0), "faded out");
+
+    // Under its threshold now: it opens and changes nothing.
+    d.w.set_gate_word(gate_word(Some(-70.0)).unwrap());
+    d.feed(10 * HOP, HOP);
+    let hops = read_meter(&mut r);
+    for h in hops.iter().skip(2) {
+        assert!((h.out_peak - 0.5 * h.in_peak).abs() < 1e-9, "{h:?}");
+    }
+    drop(d);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn read_meter(r: &mut MeterReader) -> Vec<Hop> {
     let mut out = Vec::new();
     let rep = r.read(&mut out);

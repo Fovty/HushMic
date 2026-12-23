@@ -124,7 +124,7 @@ impl Pages {
             files: files::FilesPage::new(feed),
             #[cfg(feature = "speakers")]
             speakers: speakers::SpeakersPage::default(),
-            settings: settings::SettingsPage::default(),
+            settings: settings::SettingsPage::new(feed),
             first_run: firstrun::FirstRunPage::new(feed),
             frame: frame::Frame::default(),
             look: look::Look::default(),
@@ -234,6 +234,7 @@ impl Pages {
             #[cfg(feature = "speakers")]
             self.speakers.hide(link);
             self.first_run.let_go();
+            self.settings.hide(link);
             self.files.background(&state, link, ctx.input(|i| i.time));
             crate::ui::motion::repaint_in(ctx, std::time::Duration::from_secs(1));
             return;
@@ -325,13 +326,9 @@ impl Pages {
     }
 
     /// A page was left: Live lets go of the microphone, first run drops
-    /// its level probe, Speakers ends a hold.
-    fn leave(
-        &mut self,
-        from: Option<Page>,
-        to: Page,
-        #[cfg_attr(not(feature = "speakers"), allow(unused_variables))] link: &Link,
-    ) {
+    /// its level probe, Speakers ends a hold, Settings lets go of the
+    /// microphone it shows the level of.
+    fn leave(&mut self, from: Option<Page>, to: Page, link: &Link) {
         #[cfg(feature = "speakers")]
         if from == Some(Page::Speakers) && to != Page::Speakers {
             self.speakers.hide(link);
@@ -344,6 +341,10 @@ impl Pages {
         }
         if from == Some(Page::Files) && to != Page::Files {
             self.files.hide();
+        }
+        let settings = |p| matches!(p, Page::Settings | Page::About | Page::Shortcuts);
+        if from.is_some_and(settings) && !settings(to) {
+            self.settings.hide(link);
         }
     }
 }

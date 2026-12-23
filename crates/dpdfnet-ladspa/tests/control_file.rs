@@ -98,6 +98,8 @@ struct Host {
     speech: std::rc::Rc<Vec<f32>>,
     /// Feed steady white noise instead of speech.
     noise: bool,
+    /// What the noise is turned down by.
+    level: f32,
     n: usize,
 }
 
@@ -113,6 +115,7 @@ impl Host {
             plugin,
             speech: std::rc::Rc::new(speech()),
             noise: false,
+            level: 1.0,
             n: 0,
         }
     }
@@ -126,7 +129,7 @@ impl Host {
                 if self.noise {
                     // A fixed hash per sample: deterministic white noise.
                     let h = (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
-                    NOISE * (h as f32 / (1u64 << 24) as f32 * 2.0 - 1.0)
+                    self.level * NOISE * (h as f32 / (1u64 << 24) as f32 * 2.0 - 1.0)
                 } else {
                     self.speech[i % len]
                 }
@@ -342,6 +345,33 @@ fn file_case(dir: &Path) {
                 hops.len()
             );
         }
+        hops.clear();
+    }
+    // The noise gate, from the file alone: noise at full level (strength 0)
+    // is silenced once the threshold is over it, and comes back when the
+    // gate goes off. Judged on filtered hops: the gate leaves the
+    // passthrough tier alone.
+    assert!(w.set_attn_db(0.0));
+    let noise_db = 20.0 * noise_rms.log10();
+    // the test's noise is above every threshold: turned down under -30
+    h.level = 10f32.powf((-50.0 - noise_db) / 20.0);
+    for (gate, silent) in [(Some(-40.0), true), (None, false), (Some(-60.0), false)] {
+        assert!(w.set_gate_db(gate));
+        for _ in 0..80 {
+            h.cycle(100.0, PROCESS); // the strength, the hold and the fade
+        }
+        meter.read(&mut hops);
+        hops.clear();
+        for _ in 0..30 {
+            h.cycle(100.0, PROCESS);
+        }
+        meter.read(&mut hops);
+        let judged = hops.iter().filter(|h| h.mode == MODE_PROCESS);
+        let quiet: Vec<bool> = judged.map(|h| h.out_peak == 0.0).collect();
+        assert!(
+            quiet.iter().all(|q| *q == silent),
+            "gate {gate:?}: {quiet:?}"
+        );
         hops.clear();
     }
     assert_eq!(RUN_ALLOCS.load(Ordering::Relaxed), 0, "run() allocated");

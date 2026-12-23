@@ -605,6 +605,8 @@ pub struct Status {
     /// `Config::active_profile`), not necessarily the defaults below.
     pub model: String,
     pub attn_limit: f32,
+    /// The noise gate's threshold in effect (dBFS), none: off.
+    pub noise_gate: Option<f32>,
     /// The device whose saved profile is in effect (node.name, and its
     /// display name); None = the defaults apply.
     pub profile: Option<String>,
@@ -797,12 +799,14 @@ pub fn render_status_human(s: &Status) -> String {
         _ => String::new(),
     };
     let out = format!(
-        "hushmic {} — mode: {}\nmic: {}\nmodel: {}  strength: {} dB ({})\n{}latency: {} ms added\ntray: {}\nchain: {}\napps: {}\n",
+        "hushmic {} — mode: {}\nmic: {}\nmodel: {}  strength: {} dB{} ({})\n{}latency: {} ms added\ntray: {}\nchain: {}\napps: {}\n",
         s.version,
         mode,
         mic,
         s.model,
         s.attn_limit,
+        s.noise_gate
+            .map_or(String::new(), |db| format!("  noise gate: {db} dBFS")),
         match &s.profile {
             Some(p) => format!("{} profile", s.profile_name.as_deref().unwrap_or(p)),
             None => "defaults".to_string(),
@@ -845,6 +849,8 @@ pub fn render_status_json(s: &Status) -> String {
         },
         "model": s.model,
         "attn_limit": s.attn_limit,
+        // the threshold in dBFS; null: off
+        "noise_gate": s.noise_gate,
         "profile": s.profile,
         "defaults": {
             "model": s.defaults_model,
@@ -2084,6 +2090,7 @@ mod tests {
             fallback_active: false,
             model: "dpdfnet8_48khz_hr".into(),
             attn_limit: 100.0,
+            noise_gate: None,
             profile: Some("alsa_input.rode".into()),
             profile_name: Some("RODE NT-USB".into()),
             defaults_model: "dpdfnet2_48khz_hr".into(),

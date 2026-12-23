@@ -113,9 +113,10 @@ const COMMANDS: &[Command] = &[
             "config path",
         ],
         about: "The settings. Applied at once while HushMic runs, else saved to\n\
-                the file for its next start. model and attn_limit are those of\n\
-                the microphone in use, and set saves them for it; --defaults\n\
-                sets them for every microphone without its own.",
+                the file for its next start. model, attn_limit, noise_gate and\n\
+                noise_gate_level are those of the microphone in use, and set\n\
+                saves them for it; --defaults sets them for every microphone\n\
+                without its own.",
         codes: Codes::Local,
     },
     #[cfg(not(feature = "speakers"))]
@@ -174,6 +175,12 @@ const KEYS: &[(&str, &str, &str)] = &[
         "0 to 100 (dB), or maximum, strong, medium, gentle",
         "100",
     ),
+    (
+        "noise_gate",
+        "true or false: silence between words, below noise_gate_level",
+        "false",
+    ),
+    ("noise_gate_level", "-80 to -30 (dBFS)", "-60"),
     (
         "set_default",
         "true or false: HushMic is the system's default input",
@@ -305,7 +312,7 @@ mod tests {
         #[cfg(feature = "speakers")]
         assert!(c.contains("  speakers.output      a name from"), "{c}");
         #[cfg(not(feature = "speakers"))]
-        assert!(c.contains("  attn_limit     0 to 100 (dB)"), "{c}");
+        assert!(c.contains("  attn_limit        0 to 100 (dB)"), "{c}");
         #[cfg(not(feature = "speakers"))]
         assert!(!c.contains("speakers") && help("speakers").is_none(), "{c}");
     }

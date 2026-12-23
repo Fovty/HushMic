@@ -8,6 +8,7 @@
 //! [`Aligner`](crate::Aligner) turns into substituted silence instead of
 //! host-inserted dropouts.
 
+use crate::noise_gate::NoiseGate;
 use crate::view::EngineView;
 use hushmic_denoiser::{Denoiser, Mode, HOP};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -176,6 +177,9 @@ impl HopEngine for Denoiser {
 struct Shared {
     attn_bits: AtomicU32,
     mode_bits: AtomicU32,
+    /// The noise gate, as the control file words it
+    /// (`hushmic_shm::control::gate_word`).
+    gate_word: AtomicU32,
     /// Bumped by `request_reset_and_wait`; the worker drains its input,
     /// resets the engine, and echoes the epoch into `ack_epoch`.
     reset_epoch: AtomicU32,
@@ -203,6 +207,7 @@ impl Shared {
         Self {
             attn_bits: AtomicU32::new(f32::NAN.to_bits()),
             mode_bits: AtomicU32::new(f32::NAN.to_bits()),
+            gate_word: AtomicU32::new(hushmic_shm::control::GATE_OFF),
             reset_epoch: AtomicU32::new(0),
             ack_epoch: AtomicU32::new(0),
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -362,6 +367,12 @@ impl WorkerHandle {
     /// exactly like the inline path did).
     pub fn set_mode_control(&self, v: f32) {
         self.shared.mode_bits.store(v.to_bits(), Ordering::Release);
+    }
+
+    /// RT-safe: the noise gate's word (see [`hushmic_shm::control::gate_word`])
+    /// for the worker to apply from its next hop on.
+    pub fn set_gate_word(&self, word: u32) {
+        self.shared.gate_word.store(word, Ordering::Release);
     }
 
     /// RT-safe: record the host's cycle size (samples per `run()`).
@@ -558,6 +569,8 @@ fn worker_loop(
     // between spawn and the first loop iteration would be swallowed.
     let mut attn_cache = f32::NAN.to_bits();
     let mut mode_cache = f32::NAN.to_bits();
+    let mut gate_cache = hushmic_shm::control::GATE_OFF;
+    let mut gate = NoiseGate::new();
     // The meter's code for the mode the engine runs in (process until the
     // first control arrives, as the engine itself).
     let mut view_mode = crate::view::mode_code(Mode::Process);
@@ -586,11 +599,20 @@ fn worker_loop(
             eprintln!("[dpdfnet-ladspa] input ring overflow; restarting the stream");
             overflow_logged = true;
         }
+        // Before the reset, which starts the gate closed or open by it.
+        let word = shared.gate_word.load(Ordering::Acquire);
+        if word != gate_cache {
+            if let Some(db) = hushmic_shm::control::gate_of(word) {
+                gate.set_threshold_db(db);
+            }
+            gate_cache = word;
+        }
         let epoch = shared.reset_epoch.load(Ordering::Acquire);
         if epoch != seen_epoch {
             while input.pop().is_ok() {}
             lag_window.0.clear();
             engine.reset();
+            gate.reset();
             if let Some(v) = view.as_mut() {
                 v.discontinuity();
             }
@@ -660,10 +682,16 @@ fn worker_loop(
                 return;
             }
         }
-        // The meter and the tap see exactly this call's input and output
-        // (wait-free; see view.rs).
+        let code = crate::view::hop_mode(view_mode, engine.unfiltered());
+        let filtered = !matches!(
+            code,
+            hushmic_shm::meter::MODE_BYPASS | hushmic_shm::meter::MODE_PASSTHROUGH
+        );
+        let level = gate.process(&mut hop_out, filtered);
+        // The meter and the tap see exactly this call's input and what
+        // apps get for it (wait-free; see view.rs).
         if let Some(v) = view.as_mut() {
-            let code = crate::view::hop_mode(view_mode, engine.unfiltered());
+            v.gate_level(level);
             v.publish(&hop_in, &hop_out, code);
         }
         let mut pushed = 0;

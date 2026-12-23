@@ -20,6 +20,7 @@
 //! | 40 | hops u64 | hops published so far; hop `i` lives in slot `i % slots` |
 //! | 48 | epoch u32 | +1 on every engine reset (stream restart) and after every idle gap of more than [`RUN_GAP_MS`]: one epoch is one unbroken run |
 //! | 56 | last_ms u64 | CLOCK_MONOTONIC ms of the newest hop (0: none yet), so a reader that just opened knows whether audio flows |
+//! | 64 | gate levels | [`GATE_LEVELS`] x f32 bits: hop `i`'s mean square before the noise gate, at `i % GATE_LEVELS` (zero from a plugin without the gate) |
 //! | 4096 | slots | `slots` x 32 bytes, see below |
 //!
 //! Slot: `seq u64` (hop index + 1; 0 while the writer is in it), then f32
@@ -56,6 +57,8 @@ pub const SLOT_BYTES: usize = 32;
 pub const HEADER_BYTES: usize = 64;
 pub const HOP_FRAMES: u32 = 480;
 pub const RATE: u32 = 48_000;
+/// Hops whose level before the noise gate is kept (5 s).
+pub const GATE_LEVELS: usize = 512;
 /// The ring starts on the second page.
 const RING: usize = PAGE;
 /// The meter file: the header page and the ring (33 pages).
@@ -118,6 +121,9 @@ const OFF_HOPS: usize = 40;
 const OFF_EPOCH: usize = 48;
 const OFF_LAST_MS: usize = 56;
 
+/// Between the header and the ring, layout v2 only.
+const OFF_GATE_LEVELS: usize = HEADER_BYTES;
+
 const S_SEQ: usize = 0;
 const S_IN_PEAK: usize = 8;
 const S_OUT_PEAK: usize = 12;
@@ -127,7 +133,12 @@ const S_MODE: usize = 24;
 const S_EPOCH: usize = 28;
 
 const _: () = assert!(HEADER_BYTES <= RING && SLOTS.is_power_of_two());
+const _: () = assert!(OFF_GATE_LEVELS + GATE_LEVELS * 4 <= RING);
 const _: () = assert!(V1.ring + V1.slots as usize * SLOT_BYTES <= V1.size);
+
+fn gate_level_at(i: u64) -> usize {
+    OFF_GATE_LEVELS + (i % GATE_LEVELS as u64) as usize * 4
+}
 
 /// Peak magnitude and mean square of a block. Non-finite samples count as
 /// silence, so one bad sample cannot poison a column.
@@ -199,6 +210,9 @@ impl MeterWriter {
         for i in 0..SLOTS as u64 {
             region.u64(V2.slot(i) + S_SEQ).store(0, Ordering::Relaxed);
         }
+        for i in 0..GATE_LEVELS as u64 {
+            region.u32(gate_level_at(i)).store(0, Ordering::Relaxed);
+        }
         region.u64(OFF_INSTANCE).store(instance, Ordering::Release);
         region.u64(OFF_MAGIC).store(MAGIC, Ordering::Release);
         Ok(MeterWriter {
@@ -210,6 +224,15 @@ impl MeterWriter {
             lag_hops,
             lag_pos: 0,
         })
+    }
+
+    /// The next hop's mean square before the noise gate (its slot's
+    /// `out_ms` is the one after it), for the window's gate control. Call
+    /// it before [`MeterWriter::publish`], which makes the hop visible.
+    pub fn gate_level(&self, ms: f32) {
+        self.region
+            .u32(gate_level_at(self.hops))
+            .store(ms.to_bits(), Ordering::Relaxed);
     }
 
     /// Publish one hop: `input` is the raw block the engine just consumed,
@@ -383,6 +406,27 @@ impl MeterReader {
         self.region.u64(OFF_HOPS).load(Ordering::Acquire)
     }
 
+    /// The loudest hop before the noise gate (mean square) among those
+    /// published since hop `since`, the last second of them at most; None
+    /// when there are none, or in a layout without the levels.
+    pub fn loudest_before_gate(&self, since: u64) -> Option<f32> {
+        if self.layout.version < 2 {
+            return None;
+        }
+        let head = self.published();
+        let from = since.max(head.saturating_sub(u64::from(RATE / HOP_FRAMES)));
+        (from..head)
+            .map(|i| {
+                let ms = f32::from_bits(self.region.u32(gate_level_at(i)).load(Ordering::Relaxed));
+                if ms.is_finite() {
+                    ms.max(0.0)
+                } else {
+                    0.0
+                }
+            })
+            .reduce(f32::max)
+    }
+
     /// When the newest hop was published (CLOCK_MONOTONIC ms, compare with
     /// [`crate::monotonic_ms`]); 0 before the first.
     pub fn last_publish_ms(&self) -> u64 {
@@ -485,6 +529,32 @@ mod tests {
         h[17] = v;
         h[18] = -v;
         h
+    }
+
+    #[test]
+    fn the_level_before_the_gate_is_the_loudest_since_the_last_look() {
+        let d = testdir::new("meter-gate");
+        let p = d.join("meter");
+        let mut w = MeterWriter::create(&p, 1, 5).unwrap();
+        let r = MeterReader::open(&p).unwrap();
+        assert_eq!(r.loudest_before_gate(0), None, "no hop yet");
+        // the gate is closed: the slot says silence, the level what it hid
+        for ms in [1e-6, 4e-6, 2e-6] {
+            w.gate_level(ms);
+            w.publish(&hop_of(0.1), &[0.0; 480], MODE_PROCESS);
+        }
+        assert_eq!(r.loudest_before_gate(0), Some(4e-6));
+        assert_eq!(r.loudest_before_gate(2), Some(2e-6));
+        assert_eq!(r.loudest_before_gate(3), None, "nothing new");
+        // a look after a long while: the last second, not the whole ring
+        w.gate_level(0.5);
+        w.publish(&hop_of(0.1), &[0.0; 480], MODE_PROCESS);
+        for i in 0..700 {
+            w.gate_level(if i == 650 { f32::NAN } else { 1e-7 });
+            w.publish(&hop_of(0.1), &[0.0; 480], MODE_PROCESS);
+        }
+        assert_eq!(r.loudest_before_gate(3), Some(1e-7));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

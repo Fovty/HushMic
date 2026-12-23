@@ -104,6 +104,11 @@ fn scenario(a: &SceneArgs, page: Page) -> (AppState, Option<Preset>) {
         let model = s.sound.current.model_id.clone();
         s.sound.current = crate::appstate::Sound::new(&model, st.1);
     }
+    // gate=DB: the noise gate is on at this threshold (Settings)
+    if a.get("gate").is_some() {
+        let current = s.sound.current.clone();
+        s.sound.current = current.gate(true, a.num("gate", -60.0));
+    }
     // the speakers cleaner's state (the Speakers page)
     #[cfg(feature = "speakers")]
     if let Some(sc) = a.get("speakers").and_then(mock::SpeakersScene::parse) {

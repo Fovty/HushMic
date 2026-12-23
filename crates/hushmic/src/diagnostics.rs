@@ -38,6 +38,8 @@ pub struct Report {
     /// is, by display name; None = the defaults apply.
     pub model: String,
     pub attn_limit: f32,
+    /// The noise gate's threshold (dBFS), none: off.
+    pub noise_gate: Option<f32>,
     pub profile: Option<String>,
     pub set_default: bool,
     /// Saved per-mic profiles (config `mic_prefs` entries).
@@ -215,6 +217,7 @@ pub fn collect() -> Report {
         in_use,
         model: profile.model.clone(),
         attn_limit: profile.attn_limit,
+        noise_gate: profile.gate_db(),
         profile: profile_name,
         set_default: cfg.set_default,
         mic_profiles: cfg.mic_prefs.len(),
@@ -409,6 +412,13 @@ pub fn render(r: &Report) -> (String, usize) {
         false,
         format!("  attenuation limit: {} dB", r.attn_limit),
     );
+    if let Some(db) = r.noise_gate {
+        line(
+            &mut out,
+            false,
+            format!("  noise gate: on, silent below {db} dBFS"),
+        );
+    }
     line(
         &mut out,
         false,
@@ -1419,6 +1429,7 @@ mod tests {
             in_use: Some("RODE NT-USB".into()),
             model: "dpdfnet8_48khz_hr".into(),
             attn_limit: 100.0,
+            noise_gate: None,
             profile: Some("RODE NT-USB".into()),
             set_default: true,
             mic_profiles: 1,

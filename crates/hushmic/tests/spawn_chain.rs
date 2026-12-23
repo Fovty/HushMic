@@ -9,6 +9,7 @@
 use hushmic::config::Inference;
 use hushmic::controller::{spawn_chain, Paths, RunMode, SpawnSpec};
 use hushmic::diagnostics::{engine_generation_of, Chain};
+use hushmic_shm::control::ControlReader;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -77,6 +78,7 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
     std::env::set_var("XDG_STATE_HOME", &state);
     std::env::remove_var("HUSHMIC_INFERENCE");
     std::env::remove_var("HUSHMIC_VOICE_HOLD");
+    std::env::remove_var("HUSHMIC_NOISE_GATE");
     let paths = Paths {
         plugin_so: root.join("libdpdfnet_ladspa.so"),
         model_dir: models.clone(),
@@ -97,6 +99,7 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
             inference: Inference::Auto,
             mode: RunMode::Mute.control_value() as u32,
             attn_db: 24.0,
+            gate_db: Some(-55.0),
             // "Stay on my voice" is on
             env: hushmic::controller::voice_hold_env(true),
         },
@@ -124,6 +127,10 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
     );
     assert_eq!(env.get("HUSHMIC_VOICE_HOLD").map(String::as_str), Some("1"));
     assert_eq!(
+        env.get("HUSHMIC_NOISE_GATE").map(String::as_str),
+        Some("-55")
+    );
+    assert_eq!(
         env.get("ORT_DYLIB_PATH"),
         Some(&paths.dylib.display().to_string())
     );
@@ -135,6 +142,8 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
     assert!(!env.contains_key("HUSHMIC_WORKER_RT_BELOW"), "{env:?}");
     // muted from its first sample: the plugin reads 2, never 0
     assert_eq!(mode_in(&control), (Some(2), Some(24.0)));
+    let gate_in = |p: &Path| ControlReader::open(p).unwrap().gate_db();
+    assert_eq!(gate_in(&control), Some(Some(-55.0)));
 
     // the speakers cleaner: its own names, generation and environment
     let spk_conf = root.join("filter-chain-speakers.conf");
@@ -148,6 +157,7 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
             inference: Inference::Onnx,
             mode: 0,
             attn_db: 12.0,
+            gate_db: None,
             env: &[("HUSHMIC_WORKER_RT_BELOW", "1")],
         },
     )
@@ -166,9 +176,10 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
         Some("1")
     );
     assert!(
-        !env.contains_key("HUSHMIC_VOICE_HOLD"),
+        !env.contains_key("HUSHMIC_VOICE_HOLD") && !env.contains_key("HUSHMIC_NOISE_GATE"),
         "the microphone's alone"
     );
+    assert_eq!(gate_in(&control), Some(None));
     assert_eq!(
         env.get("HUSHMIC_INFERENCE").map(String::as_str),
         Some("onnx")

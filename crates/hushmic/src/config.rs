@@ -160,6 +160,39 @@ pub struct HiddenNotice {
 pub struct MicPrefs {
     pub model: String,
     pub attn_limit: f32,
+    /// See [`Config::noise_gate`]. Skipped at their defaults, and absent
+    /// from entries older than the gate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub noise_gate: bool,
+    #[serde(
+        default = "default_gate_level",
+        skip_serializing_if = "is_default_gate_level"
+    )]
+    pub noise_gate_level: f32,
+}
+
+impl Default for MicPrefs {
+    fn default() -> Self {
+        let c = Config::default();
+        MicPrefs {
+            model: c.model,
+            attn_limit: c.attn_limit,
+            noise_gate: c.noise_gate,
+            noise_gate_level: c.noise_gate_level,
+        }
+    }
+}
+
+/// The noise gate's threshold until the user moves it, dBFS RMS: over what
+/// the models leave of typing (measured: up to -64), far under speech.
+pub const NOISE_GATE_LEVEL: f32 = -60.0;
+
+fn default_gate_level() -> f32 {
+    NOISE_GATE_LEVEL
+}
+
+fn is_default_gate_level(v: &f32) -> bool {
+    *v == NOISE_GATE_LEVEL
 }
 
 /// Whose model and strength are in effect: the device they belong to and
@@ -174,9 +207,16 @@ pub struct ActiveProfile {
     pub saved: bool,
     pub model: String,
     pub attn_limit: f32,
+    pub noise_gate: bool,
+    pub noise_gate_level: f32,
 }
 
 impl ActiveProfile {
+    /// The noise gate's threshold (dBFS RMS), none while it is off.
+    pub fn gate_db(&self) -> Option<f32> {
+        self.noise_gate.then_some(self.noise_gate_level)
+    }
+
     /// The log's description, e.g. `RODE NT-USB profile
     /// (dpdfnet8, 100 dB)`; `name` is the device's display name.
     pub fn describe(&self, name: Option<&str>) -> String {
@@ -186,7 +226,10 @@ impl ActiveProfile {
             (Some(n), false) => format!("defaults for {n}"),
             (None, _) => "defaults".to_string(),
         };
-        format!("{whose} ({short}, {} dB)", self.attn_limit)
+        let gate = self
+            .gate_db()
+            .map_or(String::new(), |db| format!(", noise gate {db} dBFS"));
+        format!("{whose} ({short}, {} dB{gate})", self.attn_limit)
     }
 }
 
@@ -216,8 +259,17 @@ pub struct Config {
     pub mic: Option<String>, // real source node.name; None = use system default
     pub model: String,       // model file stem under /usr/share/hushmic/models
     pub attn_limit: f32,     // dB cap for the plugin control port
-    pub set_default: bool,   // make hushmic the default input on enable
-    pub autostart: bool,     // launch on login
+    /// Silence what is left after the suppression while it stays below
+    /// `noise_gate_level` (issue #42). With the level, kept per microphone
+    /// like the strength. Skipped while off so existing files stay
+    /// byte-identical.
+    #[serde(skip_serializing_if = "is_false")]
+    pub noise_gate: bool,
+    /// The gate's threshold, dBFS (RMS); kept while the gate is off.
+    #[serde(skip_serializing_if = "is_default_gate_level")]
+    pub noise_gate_level: f32,
+    pub set_default: bool, // make hushmic the default input on enable
+    pub autostart: bool,   // launch on login
     /// Per-microphone settings, keyed by node.name. Never serialized while
     /// empty, so configs that predate (or never use) the feature stay
     /// byte-identical.
@@ -337,6 +389,8 @@ impl Default for Config {
             mic: None,
             model: "dpdfnet8_48khz_hr".into(),
             attn_limit: 100.0,
+            noise_gate: false,
+            noise_gate_level: NOISE_GATE_LEVEL,
             // Opt-in, matching the documented flow: creating the virtual mic is
             // additive, but repointing the SYSTEM default input is invasive and
             // must be the user's explicit choice ("Use as default microphone").
@@ -357,6 +411,14 @@ impl Default for Config {
             speakers: None,
         }
     }
+}
+
+/// One microphone's settings, or the defaults, to change.
+struct SettingsMut<'a> {
+    model: &'a mut String,
+    attn_limit: &'a mut f32,
+    noise_gate: &'a mut bool,
+    noise_gate_level: &'a mut f32,
 }
 
 impl Config {
@@ -402,12 +464,22 @@ impl Config {
                 100.0
             }
         };
+        let gate = |v: f32| {
+            use hushmic_shm::control::{GATE_MAX, GATE_MIN};
+            if v.is_finite() {
+                v.clamp(GATE_MIN, GATE_MAX)
+            } else {
+                NOISE_GATE_LEVEL
+            }
+        };
         self.attn_limit = clamp(self.attn_limit);
+        self.noise_gate_level = gate(self.noise_gate_level);
         // Per-mic entries are just as hand-editable as the globals. A typo'd
         // model id is left alone deliberately — enable()'s asset preflight
         // reports it with the missing .onnx path, same as the global one.
         for p in self.mic_prefs.values_mut() {
             p.attn_limit = clamp(p.attn_limit);
+            p.noise_gate_level = gate(p.noise_gate_level);
         }
         #[cfg(feature = "speakers")]
         if let Some(s) = &mut self.speakers {
@@ -449,12 +521,16 @@ impl Config {
                 saved: true,
                 model: p.model.clone(),
                 attn_limit: p.attn_limit,
+                noise_gate: p.noise_gate,
+                noise_gate_level: p.noise_gate_level,
             },
             None => ActiveProfile {
                 device: device.map(str::to_string),
                 saved: false,
                 model: self.model.clone(),
                 attn_limit: self.attn_limit,
+                noise_gate: self.noise_gate,
+                noise_gate_level: self.noise_gate_level,
             },
         }
     }
@@ -484,25 +560,47 @@ impl Config {
     /// A model change from the tray or `config set`, for the device in
     /// use; see [`Self::edit_target`].
     pub fn set_model_for(&mut self, device: Option<&str>, model: String) {
-        *self.settings_mut(device).0 = model;
+        *self.settings_mut(device).model = model;
     }
 
     /// A strength change; same routing as [`Self::set_model_for`].
     pub fn set_attn_for(&mut self, device: Option<&str>, attn_limit: f32) {
-        *self.settings_mut(device).1 = attn_limit;
+        *self.settings_mut(device).attn_limit = attn_limit;
     }
 
-    fn settings_mut(&mut self, device: Option<&str>) -> (&mut String, &mut f32) {
+    /// The noise gate on or off; same routing as [`Self::set_model_for`].
+    pub fn set_gate_for(&mut self, device: Option<&str>, on: bool) {
+        *self.settings_mut(device).noise_gate = on;
+    }
+
+    /// The gate's threshold; same routing as [`Self::set_model_for`].
+    pub fn set_gate_level_for(&mut self, device: Option<&str>, db: f32) {
+        *self.settings_mut(device).noise_gate_level = db;
+    }
+
+    fn settings_mut(&mut self, device: Option<&str>) -> SettingsMut<'_> {
         match self.edit_target(device) {
             Some(d) => {
                 let seed = MicPrefs {
                     model: self.model.clone(),
                     attn_limit: self.attn_limit,
+                    noise_gate: self.noise_gate,
+                    noise_gate_level: self.noise_gate_level,
                 };
                 let p = self.mic_prefs.entry(d.to_string()).or_insert(seed);
-                (&mut p.model, &mut p.attn_limit)
+                SettingsMut {
+                    model: &mut p.model,
+                    attn_limit: &mut p.attn_limit,
+                    noise_gate: &mut p.noise_gate,
+                    noise_gate_level: &mut p.noise_gate_level,
+                }
             }
-            None => (&mut self.model, &mut self.attn_limit),
+            None => SettingsMut {
+                model: &mut self.model,
+                attn_limit: &mut self.attn_limit,
+                noise_gate: &mut self.noise_gate,
+                noise_gate_level: &mut self.noise_gate_level,
+            },
         }
     }
 
@@ -823,6 +921,7 @@ mod tests {
             MicPrefs {
                 model: model.into(),
                 attn_limit: attn,
+                ..Default::default()
             },
         );
         c
@@ -942,6 +1041,45 @@ mod tests {
     }
 
     #[test]
+    fn the_noise_gate_is_kept_per_microphone_and_absent_until_it_is_used() {
+        let mut c = Config::default();
+        assert_eq!(c.profile_for(Some("rode")).gate_db(), None);
+        c.set_attn_for(Some("rode"), 24.0);
+        assert!(!toml::to_string_pretty(&c).unwrap().contains("noise_gate"));
+        // an entry from before the gate
+        let old: Config =
+            toml::from_str("[mic_prefs.rode]\nmodel = \"dpdfnet8_48khz_hr\"\nattn_limit = 24.0\n")
+                .unwrap();
+        assert_eq!(old.mic_prefs, c.mic_prefs);
+
+        c.set_gate_for(Some("rode"), true);
+        assert_eq!(c.profile_for(Some("rode")).gate_db(), Some(-60.0));
+        c.set_gate_level_for(Some("rode"), -52.0);
+        assert_eq!(c.profile_for(Some("webcam")).gate_db(), None);
+        let p = c.profile_for(Some("rode"));
+        assert_eq!(p.gate_db(), Some(-52.0));
+        assert!(p.describe(None).ends_with("24 dB, noise gate -52 dBFS)"));
+        let s = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(toml::from_str::<Config>(&s).unwrap().mic_prefs, c.mic_prefs);
+        // switched off, the level stays for the next time
+        c.set_gate_for(Some("rode"), false);
+        assert_eq!(c.profile_for(Some("rode")).gate_db(), None);
+        assert_eq!(c.profile_for(Some("rode")).noise_gate_level, -52.0);
+        // the defaults seed a new entry
+        c.set_gate_for(None, true);
+        c.set_model_for(Some("webcam"), "dpdfnet2_48khz_hr".into());
+        assert!(c.mic_prefs["webcam"].noise_gate);
+        // a hand-edited level is brought into range
+        for (typed, used) in [(-300.0, -80.0), (0.0, -30.0), (f32::NAN, -60.0)] {
+            c.noise_gate_level = typed;
+            c.mic_prefs.get_mut("rode").unwrap().noise_gate_level = typed;
+            c.sanitize();
+            assert_eq!(c.noise_gate_level, used);
+            assert_eq!(c.mic_prefs["rode"].noise_gate_level, used);
+        }
+    }
+
+    #[test]
     fn voice_hold_defaults_to_off_and_stays_absent_until_on() {
         let d = Config::default();
         assert!(!d.voice_hold);
@@ -1055,6 +1193,7 @@ mod tests {
             MicPrefs {
                 model: "dpdfnet8_48khz_hr".into(),
                 attn_limit: f32::NAN,
+                ..Default::default()
             },
         );
         c.sanitize();
@@ -1087,6 +1226,7 @@ mod tests {
             MicPrefs {
                 model: "dpdfnet2_48khz_hr".into(),
                 attn_limit: 24.0,
+                ..Default::default()
             },
         );
         c.model = "dpdfnet2_48khz_hr".into();
@@ -1165,7 +1305,8 @@ mod tests {
             c.mic_prefs["webcam"],
             MicPrefs {
                 model: "dpdfnet2_48khz_hr".into(),
-                attn_limit: 6.0
+                attn_limit: 6.0,
+                ..Default::default()
             }
         );
         assert_eq!(c.attn_limit, 24.0);

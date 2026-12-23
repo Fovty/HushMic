@@ -1735,8 +1735,8 @@ settings (applied live while running, saved to the file otherwise):
        hushmic config path
        hushmic devices [--json]          microphones usable as `mic`
        hushmic service install|uninstall systemd user unit for this install
-  keys: mic model attn_limit set_default autostart tray tray_icon notifications inference
-        voice_hold appearance
+  keys: mic model attn_limit noise_gate noise_gate_level set_default autostart tray
+        tray_icon notifications inference voice_hold appearance
 
 exit codes: 0 ok, 1 usage error or failed, 2 not running (control commands),
             3 already running (--tray, --headless, --enable-once; 0 under systemd)
@@ -3039,6 +3039,7 @@ fn main() {
                             ),
                             model: profile.model.clone(),
                             attn_limit: profile.attn_limit,
+                            noise_gate: profile.gate_db(),
                             profile_name: saved
                                 .as_deref()
                                 .and_then(|d| controller.mic_name(&cfg, &known_mics, d)),
@@ -3123,10 +3124,9 @@ fn main() {
                                 continue;
                             }
                         };
-                        // model/attn_limit land where the tray's edits do:
+                        // a per-microphone key lands where the tray's edits do:
                         // the device in use (see Config::set_model_for).
-                        let settled = matches!(k, cc::Key::Model | cc::Key::AttnLimit)
-                            && controller.settle_in_use(&cfg);
+                        let settled = k.per_mic() && controller.settle_in_use(&cfg);
                         // (`--defaults`: the defaults, every microphone
                         // without its own)
                         let device = settings_device(&cfg, &controller, &mut target_cache)
@@ -4897,7 +4897,11 @@ fn main() {
                 let observed = dump.as_ref().and(controller.in_use()).map(str::to_string);
                 let want = observed.as_deref().map(|o| cfg.profile_for(Some(o)));
                 let same_settings = match (&want, &running) {
-                    (Some(w), Some(r)) => w.model == r.model && w.attn_limit == r.attn_limit,
+                    (Some(w), Some(r)) => {
+                        w.model == r.model
+                            && w.attn_limit == r.attn_limit
+                            && w.gate_db() == r.gate_db()
+                    }
                     _ => false,
                 };
                 // the microphone in use moved under System default while an
@@ -5264,7 +5268,7 @@ mod tests {
         let attn = if cfg!(feature = "speakers") {
             "  attn_limit           0 to 100 (dB)"
         } else {
-            "  attn_limit     0 to 100 (dB)"
+            "  attn_limit        0 to 100 (dB)"
         };
         assert!(t.contains(attn) && !t.contains("hushmic status"), "{t}");
         assert!(!t.contains("already running"), "{t}");

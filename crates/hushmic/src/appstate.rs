@@ -264,6 +264,9 @@ pub struct Sound {
     /// The model file stem, as configured (a hand-edited id that is neither
     /// model shows as Quality here and fails at start).
     pub model_id: String,
+    /// The noise gate, and its threshold (dBFS, kept while it is off).
+    pub noise_gate: bool,
+    pub noise_gate_level: f32,
 }
 
 impl Sound {
@@ -273,7 +276,16 @@ impl Sound {
             attn_limit,
             model: Model::from_id(model_id),
             model_id: model_id.to_string(),
+            noise_gate: false,
+            noise_gate_level: crate::config::NOISE_GATE_LEVEL,
         }
+    }
+
+    /// With the noise gate's switch and threshold.
+    pub fn gate(mut self, on: bool, level: f32) -> Self {
+        self.noise_gate = on;
+        self.noise_gate_level = level;
+        self
     }
 }
 
@@ -975,6 +987,10 @@ pub enum Action {
     /// A preset (Custom is not settable from the window).
     SetStrength(Strength),
     SetModel(Model),
+    /// The noise gate, for the microphone in use.
+    SetNoiseGate(bool),
+    /// Its threshold, whole dBFS.
+    SetNoiseGateLevel(i32),
     SetDefaultMic(bool),
     SetAutostart(bool),
     SetNotifications(bool),
@@ -1103,6 +1119,8 @@ impl Action {
                 None => "config set attn_limit custom".into(),
             },
             Action::SetModel(m) => format!("config set model {}", m.id()),
+            Action::SetNoiseGate(b) => format!("config set noise_gate {}", on(*b)),
+            Action::SetNoiseGateLevel(db) => format!("config set noise_gate_level {db}"),
             Action::SetDefaultMic(b) => format!("config set set_default {}", on(*b)),
             Action::SetAutostart(b) => format!("config set autostart {}", on(*b)),
             Action::SetNotifications(b) => format!("config set notifications {}", on(*b)),
@@ -1384,6 +1402,8 @@ mod tests {
             Action::SelectMic(Some("alsa_input.usb-RODE".into())),
             Action::SetStrength(Strength::Gentle),
             Action::SetModel(Model::Light),
+            Action::SetNoiseGate(true),
+            Action::SetNoiseGateLevel(-55),
             Action::SetDefaultMic(true),
             Action::SetAutostart(false),
             Action::SetNotifications(true),
