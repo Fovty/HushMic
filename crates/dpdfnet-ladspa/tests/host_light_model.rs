@@ -82,7 +82,10 @@ fn main() {
             .collect::<Vec<_>>()
     };
 
-    let native = case("which engine", &named(&[])).contains("inference: native");
+    // Where the native engine can run, it has to.
+    let native = native_expected(&[&quality, &light]);
+    let log = case("which engine", &named(&[]));
+    assert_eq!(log.contains("inference: native"), native, "{log}");
     let log = case("onnx asked for", &named(&[("HUSHMIC_INFERENCE", "onnx")]));
     assert!(log.contains("runtime loaded: true"), "{log}");
 
@@ -170,6 +173,26 @@ fn main() {
         );
         assert!(log.contains("engine init failed"), "{log}");
         assert!(log.contains("/nonexistent/libonnxruntime.so"), "{log}");
+        assert!(!log.contains("native engine:"), "{log}");
+        // A light model that would need ONNX, which cannot start: the main
+        // one runs without it.
+        std::fs::remove_file(dir.join("dpdfnet2_48khz_hr.weights.f32")).expect("remove");
+        std::os::unix::fs::symlink(&light, dir.join("dpdfnet2_48khz_hr.onnx")).expect("symlink");
+        let log = case("light on onnx, no runtime", &alone(&[]));
+        assert_eq!(log.matches("inference: native").count(), 1, "{log}");
+        assert!(log.contains("light model unavailable"), "{log}");
+        assert!(!log.contains("engine init failed"), "{log}");
+        assert!(log.contains("runtime loaded: false"), "{log}");
+        // Weights do not count for a light model when ONNX is asked for.
+        let half = dir.join("half");
+        std::fs::create_dir_all(&half).expect("temp dir");
+        std::os::unix::fs::symlink(&quality, half.join("dpdfnet8_48khz_hr.onnx")).expect("symlink");
+        let w = light.with_extension("weights.f32");
+        std::os::unix::fs::symlink(&w, half.join(w.file_name().unwrap())).expect("symlink");
+        let mut env = named(&[("HUSHMIC_INFERENCE", "onnx")]);
+        env[0].1 = utf8(&half.join("dpdfnet8_48khz_hr.onnx"));
+        let log = case("onnx, light weights only", &env);
+        assert!(log.contains("no light model at"), "{log}");
         // The same for a native engine that cannot start.
         std::fs::remove_file(dir.join("dpdfnet8_48khz_hr.weights.f32")).expect("remove");
         let log = case("nothing there", &alone(&[]));
@@ -179,11 +202,23 @@ fn main() {
             "{log}"
         );
         assert!(log.contains("ONNX: ONNX Runtime failed to load"), "{log}");
-        cases += 5;
+        cases += 7;
     } else {
         println!("SKIP native-only cases: this CPU or build runs ONNX");
     }
     println!("host_light_model: {cases} cases ok");
+}
+
+/// Whether this build and CPU run these models natively.
+fn native_expected(models: &[&std::path::PathBuf]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let cpu = std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
+    #[cfg(not(target_arch = "x86_64"))]
+    let cpu = false;
+    cpu && cfg!(feature = "native")
+        && models
+            .iter()
+            .all(|m| m.with_extension("weights.f32").exists())
 }
 
 /// Run one instantiation in a child and return its stderr.

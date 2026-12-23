@@ -268,6 +268,7 @@ fn load_with(
     runtime: &Runtime,
 ) -> Result<Denoiser, String> {
     use hushmic_denoiser::Inference;
+    let asked_onnx = matches!(requested, Ok(Inference::Onnx));
     let native = match requested {
         Ok(Inference::Onnx) => Err("requested".to_owned()),
         Ok(i) => Denoiser::native_from_file(path, i).map_err(|e| e.to_string()),
@@ -278,7 +279,10 @@ fn load_with(
         Err(why) => {
             let d = runtime()
                 .and_then(|()| Denoiser::from_file(path).map_err(|e| e.to_string()))
-                .map_err(|e| format!("native engine: {why}; ONNX: {e}"))?;
+                .map_err(|e| match asked_onnx {
+                    true => format!("ONNX: {e}"),
+                    false => format!("native engine: {why}; ONNX: {e}"),
+                })?;
             (d, Some(why))
         }
     };
@@ -401,9 +405,18 @@ fn bring_up_runtime() -> Result<(), String> {
 }
 
 /// Whether there is something to load for the model at `path`: its ONNX
-/// file, or the native engine's weights next to where that would be.
+/// file, or the native engine's weights next to where that would be, unless
+/// ONNX is asked for.
 fn model_present(path: &std::path::Path) -> bool {
-    path.exists() || (cfg!(feature = "native") && path.with_extension("weights.f32").exists())
+    #[cfg(feature = "native")]
+    let weights = {
+        let asked = inference_from(std::env::var("HUSHMIC_INFERENCE").ok().as_deref());
+        asked != Ok(hushmic_denoiser::Inference::Onnx)
+            && path.with_extension("weights.f32").exists()
+    };
+    #[cfg(not(feature = "native"))]
+    let weights = false;
+    path.exists() || weights
 }
 
 /// Load the model(s). On any failure of the main model the plugin runs

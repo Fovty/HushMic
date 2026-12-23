@@ -58,7 +58,8 @@ impl Denoiser {
     /// before use. Every native failure — a model file without a native
     /// build, missing or damaged weights, a CPU without AVX2/FMA —
     /// falls back to ONNX; [`Denoiser::fallback_reason`] then says why.
-    /// Errors are those of [`Denoiser::from_file`] (the ONNX path).
+    /// When ONNX cannot run either, the error is that of
+    /// [`Denoiser::from_file`] with the native engine's reason before it.
     ///
     /// The native engine needs neither ONNX Runtime nor the `.onnx` file:
     /// without the file the model is recognized by its name
@@ -80,7 +81,14 @@ impl Denoiser {
         match crate::native::NativeModel::load(model_path, inference) {
             Ok((m, init_state)) => Ok(Denoiser::with_model(Model::native(m, init_state))),
             Err(why) => {
-                let mut d = Denoiser::from_file(model_path)?;
+                let mut d = Denoiser::from_file(model_path).map_err(|e| {
+                    let both = |e: String| format!("native engine: {why}; ONNX: {e}");
+                    match e {
+                        Error::Runtime(m) => Error::Runtime(both(m)),
+                        Error::Model(m) => Error::Model(both(m)),
+                        Error::Inference(m) => Error::Inference(both(m)),
+                    }
+                })?;
                 d.fallback_reason = Some(why);
                 Ok(d)
             }
