@@ -23,7 +23,7 @@ pub const LICENSES: &[License] = &[
         text: concat!(
             "The noise models (dpdfnet8_48khz_hr, dpdfnet2_48khz_hr) come from \
              https://huggingface.co/Ceva-IP/DPDFNet, the native runtime from \
-             https://github.com/ceva-ip/DPDFNet (commit afa8292).\n\n",
+             https://github.com/ceva-ip/DPDFNet (commit 8f26a6e).\n\n",
             include_str!("../../../hushmic-denoiser/native/LICENSE")
         ),
     },

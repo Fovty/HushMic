@@ -210,11 +210,18 @@ mod native {
                     .define("DPDF_QASM64", None)
                     .define("DPDF_QFUSED64", None)
                     .define("DPDF_QPAIR_FIXED", None)
+                    .flag("-fno-math-errno")
                     .flag("-include")
                     .flag(namespace.to_str().unwrap());
                 if size == 2 {
                     b.define("DPDF_QFUSED256", None)
                         .define("DPDF_QPAIR_FUSED64", None);
+                } else {
+                    // Upstream measured a gain from the alignment on this
+                    // model only. An assembler without the option builds
+                    // the same instructions unaligned.
+                    b.define("DPDF_QBATCH_FUSED64_AVX2", None)
+                        .flag_if_supported("-Wa,-mbranches-within-32B-boundaries");
                 }
                 if vnni {
                     b.define("DPDF_HAS_AVX_VNNI", None);
@@ -237,9 +244,14 @@ mod native {
                 backend(base_c(&root), &["-mavx2", "-mfma", "-mf16c"]),
                 common(&["fp16.c"]),
             );
+            // Upstream takes the branch alignment back on the VNNI files.
+            let unaligned = |mut b: cc::Build| {
+                b.flag_if_supported("-Wa,-malign-branch-boundary=0");
+                b
+            };
             if vnni {
                 compile(
-                    backend(base_c(&root), &["-mavx2", "-mfma", "-mavxvnni"]),
+                    unaligned(backend(base_c(&root), &["-mavx2", "-mfma", "-mavxvnni"])),
                     common(&["int8_vnni.c"]),
                 );
             }
@@ -248,21 +260,27 @@ mod native {
             if size == 2 {
                 kernels.extend(["qaffine256_fused", "qaffine4pair64_fused"]);
             }
-            let mut isas = vec!["avx2"];
-            if vnni {
-                isas.push("vnni");
-            }
-            let mut asm = Vec::new();
-            for isa in isas {
-                asm.extend(common(&[
+            let asm = |isa: &str| {
+                let mut files = common(&[
                     &format!("qdot64_fixed_{isa}.S"),
                     &format!("qdot4pair_fixed_{isa}.S"),
-                ]));
-                for k in &kernels {
-                    asm.push(model_dir.join(format!("{k}_{isa}.S")));
-                }
+                ]);
+                files.extend(
+                    kernels
+                        .iter()
+                        .map(|k| model_dir.join(format!("{k}_{isa}.S"))),
+                );
+                files
+            };
+            let mut avx2 = asm("avx2");
+            if size == 8 {
+                // The model-2 kernel, under this model's namespace.
+                avx2.push(root.join("src/models/dpdfnet2_48khz_hr/qaffine4pair64_fused_avx2.S"));
             }
-            compile(backend(base(&root), &[]), asm);
+            compile(backend(base(&root), &[]), avx2);
+            if vnni {
+                compile(unaligned(backend(base(&root), &[])), asm("vnni"));
+            }
         }
         compile(base_c(&root), vec![root.join("src/runtime.c")]);
 

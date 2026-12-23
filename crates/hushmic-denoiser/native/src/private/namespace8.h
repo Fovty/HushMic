@@ -55,6 +55,7 @@
 #define dpdf_process_layout dpdfnet8_private_process_layout
 #define dpdf_qaffine dpdfnet8_private_qaffine
 #define dpdf_qaffine64_fused_avx2 dpdfnet8_private_qaffine64_fused_avx2
+#define dpdf_qaffine4pair64_fused_avx2 dpdfnet8_private_qaffine4pair64_fused_avx2
 #define dpdf_qaffine_pair dpdfnet8_private_qaffine_pair
 #define dpdf_qbytes dpdfnet8_private_qbytes
 #define dpdf_qcreate dpdfnet8_private_qcreate
@@ -85,3 +86,7 @@
 #define dpdf_qaffine64_fused_vnni dpdfnet8_private_qaffine64_fused_vnni
 #define dpdf_qaffine256_fused_vnni dpdfnet8_private_qaffine256_fused_vnni
 #define dpdf_qaffine4pair64_fused_vnni dpdfnet8_private_qaffine4pair64_fused_vnni
+
+#define dpdf_qaffine_cm64 dpdfnet8_private_qaffine_cm64
+#define dpdf_qaffine_cm64_vnni dpdfnet8_private_qaffine_cm64_vnni
+#define dpdf_dense_run_cm64 dpdfnet8_private_dense_run_cm64

@@ -229,7 +229,7 @@ modules:
     build-commands:
       - install -Dm644 dpdfnet8_48khz_hr.onnx /app/share/hushmic/models/dpdfnet8_48khz_hr.onnx
       - install -Dm644 dpdfnet2_48khz_hr.onnx /app/share/hushmic/models/dpdfnet2_48khz_hr.onnx
-      # native engine weights, from the DPDFNet commit the C runtime is vendored from
+      # native engine weights, from the DPDFNet repository
       - install -Dm644 dpdfnet8_48khz_hr.weights.f32 /app/share/hushmic/models/dpdfnet8_48khz_hr.weights.f32
       - install -Dm644 dpdfnet2_48khz_hr.weights.f32 /app/share/hushmic/models/dpdfnet2_48khz_hr.weights.f32
     sources:

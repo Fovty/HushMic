@@ -4,7 +4,7 @@ Unmodified copies of the DPDFNet authors' optimized C runtime for
 `dpdfnet8_48khz_hr` and `dpdfnet2_48khz_hr` (W7A8: 7-bit weights, 8-bit
 activations, AVX2 assembly kernels with AVX-VNNI variants), taken from
 <https://github.com/ceva-ip/DPDFNet> at commit
-`afa8292f3b8083c3daadd06dbcfe4ff877dd3172`, directory `optimized_inference/`.
+`8f26a6edbd0199778c19af83ac91672b4ed48ed6`, directory `optimized_inference/`.
 The layout here is the same as there:
 
 | here | upstream `optimized_inference/` |
@@ -19,10 +19,10 @@ Left out: benchmarks, docs, examples, tests, tools and validation data.
 `UPSTREAM.sha256` lists every vendored file with its SHA-256, taken from the
 upstream checkout (`sha256sum -c UPSTREAM.sha256` there passes); the
 crate's test suite checks the files here against it. The weight blobs are
-not in this repository: `scripts/setup-assets.sh` downloads them from the
-same commit and verifies the checksums in `models/SHA256SUMS`, and the Rust
-side verifies them again against the runtime's metadata before loading.
-They are byte-identical to the weights of the earlier vendored runtime.
+not in this repository: `scripts/setup-assets.sh` downloads them from an
+earlier commit (afa8292, byte-identical there) and verifies the checksums
+in `models/SHA256SUMS`, and the Rust side verifies them again against the
+runtime's metadata before loading.
 
 `build.rs` compiles these files with the flags of upstream's
 `CMakeLists.txt` (Release, without the optional model-8 compiler profile).
@@ -51,7 +51,8 @@ To update: copy the same file set from a newer upstream commit, keep the
 files unmodified, regenerate `UPSTREAM.sha256` (`find . -type f ! -name
 README.md ! -name UPSTREAM.sha256 | sed 's|^\./||' | sort | xargs
 sha256sum`), check build.rs against the new `CMakeLists.txt`, and update
-the commit here plus the checksums and weight URLs in
+the commit here and in `crates/hushmic/src/ui/licenses.rs`; when the
+weights changed, also the checksums and weight URLs in
 `scripts/setup-assets.sh`.
 
 Licensed under the Apache License, Version 2.0 (`LICENSE`, upstream's

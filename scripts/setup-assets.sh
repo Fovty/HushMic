@@ -36,8 +36,8 @@ declare -A MODEL_SHA256=(
 )
 
 # Packed FP32 weights for the native engine, from the DPDFNet repository at
-# the commit whose C sources are vendored in crates/hushmic-denoiser/native/
-# (keep the two in step). The sums are upstream's models/SHA256SUMS; the
+# a fixed commit. The C sources vendored in crates/hushmic-denoiser/native/
+# are newer; the weights are byte-identical there. The sums are upstream's models/SHA256SUMS; the
 # runtime checks them again before loading.
 DPDFNET_NATIVE_COMMIT="afa8292f3b8083c3daadd06dbcfe4ff877dd3172"
 DPDFNET_NATIVE_URL="https://raw.githubusercontent.com/ceva-ip/DPDFNet/${DPDFNET_NATIVE_COMMIT}/optimized_inference/models"
