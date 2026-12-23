@@ -68,6 +68,16 @@
   </screenshots>
 
   <releases>
+    <release version="1.1.0" date="2026-12-23">
+      <description>
+        <p>
+          A new switch in Settings, Noise gate, makes your pauses completely
+          silent, for faint sounds that stay even at Maximum, such as
+          typing. The noise suppression needs a little less of your
+          processor, and the window speaks Swedish.
+        </p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-11-26">
       <description>
         <p>
