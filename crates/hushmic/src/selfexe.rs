@@ -82,7 +82,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let sh = dir.join("sh");
-        std::fs::copy("/bin/sh", &sh).unwrap();
+        // Copied by another process: a file this one had open for writing
+        // can still be so in a child another test just forked, and starting
+        // it then fails as busy.
+        let cp = Command::new("cp").arg("/bin/sh").arg(&sh).status().unwrap();
+        assert!(cp.success());
         let out = Command::new(&sh)
             .args(["-c", "rm \"$0\" && exec /proc/self/exe -c 'echo started'"])
             .output()
