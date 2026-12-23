@@ -407,8 +407,10 @@ impl MeterReader {
     }
 
     /// The loudest hop before the noise gate (mean square) among those
-    /// published since hop `since`, the last second of them at most; None
-    /// when there are none, or in a layout without the levels.
+    /// published since hop `since`, the last second of them at most. Only
+    /// filtered hops count: what passes through unfiltered is not what the
+    /// gate judges. None when there are none, or in a layout without the
+    /// levels.
     pub fn loudest_before_gate(&self, since: u64) -> Option<f32> {
         if self.layout.version < 2 {
             return None;
@@ -416,6 +418,10 @@ impl MeterReader {
         let head = self.published();
         let from = since.max(head.saturating_sub(u64::from(RATE / HOP_FRAMES)));
         (from..head)
+            .filter(|&i| {
+                let mode = self.region.u32(self.layout.slot(i) + S_MODE);
+                mode.load(Ordering::Relaxed) == MODE_PROCESS
+            })
             .map(|i| {
                 let ms = f32::from_bits(self.region.u32(gate_level_at(i)).load(Ordering::Relaxed));
                 if ms.is_finite() {
@@ -554,6 +560,11 @@ mod tests {
             w.publish(&hop_of(0.1), &[0.0; 480], MODE_PROCESS);
         }
         assert_eq!(r.loudest_before_gate(3), Some(1e-7));
+        // the raw microphone while the engine is overloaded
+        let head = r.published();
+        w.gate_level(0.5);
+        w.publish(&hop_of(0.1), &hop_of(0.1), MODE_PASSTHROUGH);
+        assert_eq!(r.loudest_before_gate(head), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

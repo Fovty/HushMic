@@ -16,7 +16,7 @@ use hushmic_shm::tap::{self, TapRing, TapState};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -108,6 +108,74 @@ impl Drop for KeepAlive {
     fn drop(&mut self) {
         if let Some(mut c) = self.child.take() {
             proc::stop_child(&mut c);
+        }
+    }
+}
+
+/// A [`KeepAlive`] that ends by itself once nobody looks: for a page that
+/// shows a level without a backend of its own. A minimised window draws no
+/// frames on Wayland and is told nothing, so its last frame cannot let go;
+/// after [`super::LOOK_TIMEOUT`] without a [`Listening::look`] the recorder
+/// stops, as Live's does. Dropping it stops the recorder without waiting.
+pub struct Listening {
+    looked_ms: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    /// Starts, watches and ends the recorder (which dies with its thread).
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Default for Listening {
+    fn default() -> Self {
+        Listening::start()
+    }
+}
+
+impl Listening {
+    pub fn start() -> Listening {
+        Listening::until_unseen(super::LOOK_TIMEOUT)
+    }
+
+    fn until_unseen(timeout: Duration) -> Listening {
+        let looked_ms = Arc::new(AtomicU64::new(hushmic_shm::monotonic_ms()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (l, s) = (Arc::clone(&looked_ms), Arc::clone(&stop));
+        let thread = std::thread::Builder::new()
+            .name("hushmic-listen".into())
+            .spawn(move || {
+                let mut k = KeepAlive::start(Instant::now());
+                let limit = timeout.as_millis() as u64;
+                loop {
+                    std::thread::park_timeout(timeout / 4);
+                    let unseen =
+                        hushmic_shm::monotonic_ms().saturating_sub(l.load(Ordering::Acquire));
+                    if s.load(Ordering::Acquire) || unseen > limit {
+                        return;
+                    }
+                    k.poll(Instant::now());
+                }
+            })
+            .ok();
+        Listening {
+            looked_ms,
+            stop,
+            thread,
+        }
+    }
+
+    /// Call it from every frame that shows the level. False once it ended
+    /// for want of looks: start a new one.
+    pub fn look(&self) -> bool {
+        self.looked_ms
+            .store(hushmic_shm::monotonic_ms(), Ordering::Release);
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
         }
     }
 }

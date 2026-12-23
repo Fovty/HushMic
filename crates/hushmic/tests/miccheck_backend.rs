@@ -395,6 +395,45 @@ fn a_page_that_stops_reading_lets_go_and_comes_back() {
     let _ = std::fs::remove_file(&meter);
 }
 
+/// Settings' level bar (the noise gate's) has no backend: its recorder
+/// ends once no frame has looked for LOOK_TIMEOUT, as in a window that is
+/// minimised on Wayland, and not while frames look.
+#[test]
+fn a_level_nobody_looks_at_lets_go_of_the_microphone() {
+    let _serial = serial("hold");
+    let listen = hushmic::miccheck::source::Listening::start();
+    wait_until("the recorder", WAIT, || {
+        listen.look();
+        !recorders().is_empty()
+    });
+    // A runner that holds this thread up past LOOK_TIMEOUT makes a page
+    // that stopped looking: only steady looks are judged.
+    let (mut worst, mut last) = (Duration::ZERO, Instant::now());
+    let until = Instant::now() + LOOK_TIMEOUT * 2;
+    let mut kept = true;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        worst = worst.max(last.elapsed());
+        kept &= listen.look();
+        last = Instant::now();
+    }
+    if worst < LOOK_TIMEOUT / 2 {
+        assert!(kept, "ended while looked at every {worst:?} at most");
+        assert!(!recorders().is_empty());
+    }
+    wait_until("the recorder's end", WAIT, || recorders().is_empty());
+    assert!(last.elapsed() >= LOOK_TIMEOUT || worst >= LOOK_TIMEOUT / 2);
+    wait_until("the end to show", WAIT, || !listen.look());
+    // Leaving the page ends it at once.
+    let listen = hushmic::miccheck::source::Listening::start();
+    wait_until("the recorder again", WAIT, || {
+        listen.look();
+        !recorders().is_empty()
+    });
+    drop(listen);
+    wait_until("the recorder's end", WAIT, || recorders().is_empty());
+}
+
 #[test]
 fn a_tap_that_never_moves_does_not_listen_forever() {
     let _serial = serial("exit");

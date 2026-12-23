@@ -1349,13 +1349,18 @@ impl Controller {
 
     /// The noise gate's threshold (none: off) for the running chain. Its
     /// control file is the only live way in (the plugin has no port for
-    /// it): false without one, and the caller restarts the chain.
+    /// it): false without one or when the plugin does not follow it, and
+    /// the caller restarts the chain. One that just started has not said
+    /// yet whether it does; it reads what is written now.
     fn write_gate_live(&mut self, db: Option<f32>) -> bool {
+        let starting = self
+            .spawned_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10));
         self.is_running()
             && self
                 .control
                 .as_ref()
-                .is_some_and(|c| c.writer.set_gate_db(db))
+                .is_some_and(|c| c.writer.set_gate_db(db) && (starting || c.writer.honoured()))
     }
 
     /// Queue the running chain's current mode and strength for its ports

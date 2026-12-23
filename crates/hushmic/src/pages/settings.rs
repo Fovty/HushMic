@@ -11,7 +11,7 @@ use super::util::{self, child, rect, text_as, text_at, Speak};
 use super::{Cx, Feed};
 use crate::appstate::{Action, AppState, Mode, Model, Phase, Sound, Strength, TrayHost};
 use crate::config::{Appearance, Inference, TrayIcon};
-use crate::miccheck::source::KeepAlive;
+use crate::miccheck::source::Listening;
 use crate::tr;
 use crate::ui::fonts::Type;
 use crate::ui::icons::Icon;
@@ -120,13 +120,15 @@ const GATE_DEMO: f32 = -66.0;
 #[derive(Default)]
 struct GateLevel {
     feed: Feed,
-    /// Moved here and not in the daemon's state yet, and when it last moved.
-    want: Option<(i32, f64)>,
+    /// Moved here and not in the daemon's state yet, when it last moved,
+    /// and the microphone it was set for (none: the defaults).
+    want: Option<(i32, f64, Option<String>)>,
     /// `want` went out.
     sent: bool,
     /// Records HushMic while the control is in view, so there is a level to
-    /// show with no app using it (as Live does).
-    listen: Option<KeepAlive>,
+    /// show with no app using it (as Live does). It ends by itself when
+    /// the window stops drawing.
+    listen: Option<Listening>,
     meter: Option<(String, MeterReader)>,
     /// The first hop not looked at yet.
     next: u64,
@@ -136,21 +138,19 @@ struct GateLevel {
 
 impl GateLevel {
     /// The threshold to show: the one asked for until the daemon's state
-    /// has it (or it refused it), else the state's.
-    fn value(&mut self, state: f32, now: f64) -> i32 {
-        let state = state.round() as i32;
-        match self.want {
-            Some((w, at)) if self.sent && (w == state || now - at > PLACE_SETTLES) => {
-                self.want = None;
-                state
-            }
-            Some((w, _)) => w,
-            None => state,
-        }
+    /// has it (or it refused it), else the state's. One set for another
+    /// microphone than the one now in use is dropped.
+    fn value(&mut self, s: &AppState, now: f64) -> i32 {
+        let state = s.sound.current.noise_gate_level.round() as i32;
+        let sent = self.sent;
+        self.want.take_if(|(w, at, owner)| {
+            *owner != s.sound.owner || sent && (*w == state || now - *at > PLACE_SETTLES)
+        });
+        self.want.as_ref().map_or(state, |(w, ..)| *w)
     }
 
     fn send(&mut self, link: &crate::window::Link, now: f64) {
-        if let Some((w, at)) = self.want.as_mut().filter(|_| !self.sent) {
+        if let Some((w, at, _)) = self.want.as_mut().filter(|_| !self.sent) {
             *at = now;
             self.sent = true;
             link.send(Action::SetNoiseGateLevel(*w));
@@ -163,22 +163,20 @@ impl GateLevel {
         if self.feed == Feed::Demo {
             return Some(GATE_DEMO);
         }
-        if s.mode == Mode::Off {
+        if s.mode != Mode::Suppress {
             self.rest();
+            self.listen = None;
             return None;
         }
-        let clock = std::time::Instant::now();
-        if let Some(k) = self.listen.as_mut() {
-            // through a restart of the chain too (see KeepAlive)
-            k.poll(clock);
-        }
-        let on = s.mode == Mode::Suppress && s.engine.phase == Phase::Ready;
+        // through a restart of the chain too (see KeepAlive)
+        self.listen.take_if(|l| !l.look());
+        let on = s.engine.phase == Phase::Ready;
         let Some(path) = s.engine.meter.as_ref().filter(|_| on) else {
             self.meter = None;
             self.shown = None;
             return None;
         };
-        self.listen.get_or_insert_with(|| KeepAlive::start(clock));
+        self.listen.get_or_insert_with(Listening::start);
         if self
             .meter
             .as_ref()
@@ -202,14 +200,17 @@ impl GateLevel {
         Some(l)
     }
 
-    /// Out of view: let go of the microphone.
+    /// Whether the bar moves, or a threshold waits for the keys to rest:
+    /// what asks for frames.
+    fn moving(&self) -> bool {
+        self.feed == Feed::Demo || self.listen.is_some() || self.want.is_some() && !self.sent
+    }
+
+    /// Out of view. The recorder ends by itself a little later: scrolling
+    /// back and forth does not start one each time.
     fn rest(&mut self) {
         self.meter = None;
         self.shown = None;
-        if let Some(k) = self.listen.take() {
-            // it waits for the recorder to end, the window must not
-            std::thread::spawn(move || drop(k));
-        }
     }
 }
 
@@ -226,9 +227,14 @@ impl SettingsPage {
 
     /// Another page took over, or the window was minimised.
     pub fn hide(&mut self, link: &crate::window::Link) {
-        // a threshold the keyboard just set is not lost
-        self.gate.send(link, 0.0);
+        self.flush(link);
         self.gate.rest();
+        self.gate.listen = None;
+    }
+
+    /// The window closes: a threshold the keyboard just set is not lost.
+    pub fn flush(&mut self, link: &crate::window::Link) {
+        self.gate.send(link, 0.0);
     }
 
     /// Open on About (the tray's and the CLI's "about").
@@ -609,6 +615,9 @@ fn sound(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, gate: &mut GateLevel) {
         gate_level(g, cx, gate);
     } else {
         gate.rest();
+        // turned off within a key's rest: the level is kept all the same
+        gate.value(cx.state, cx.now);
+        gate.send(cx.link, cx.now);
     }
 }
 
@@ -628,7 +637,7 @@ fn gate_level(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, gate: &mut GateLevel) {
     use hushmic_shm::control::{GATE_MAX, GATE_MIN};
     const W: f32 = 300.0;
     const VALUE_W: f32 = 64.0;
-    let mut v = gate.value(cx.state.sound.current.noise_gate_level, cx.now);
+    let mut v = gate.value(cx.state, cx.now);
     let name = tr!("set-gate-level");
     srow(
         g,
@@ -640,8 +649,6 @@ fn gate_level(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, gate: &mut GateLevel) {
         |ui| {
             let r = ui.max_rect();
             let level = if ui.is_rect_visible(r) {
-                // the bar's clock, Live's
-                crate::ui::motion::repaint_in(ui.ctx(), std::time::Duration::from_millis(50));
                 gate.level(cx.state, cx.now)
             } else {
                 gate.rest();
@@ -651,17 +658,22 @@ fn gate_level(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, gate: &mut GateLevel) {
             let range = (GATE_MIN as i32, GATE_MAX as i32);
             let (_, moved) = widgets::threshold(&mut c, &name, &mut v, range, level, level_words);
             if moved.changed {
-                gate.want = Some((v, cx.now));
+                gate.want = Some((v, cx.now, cx.state.sound.owner.clone()));
                 gate.sent = false;
             }
             // at once when the pointer lets go, after a rest from the keys
-            if let Some((_, at)) = gate.want.filter(|_| !gate.sent && !moved.held) {
+            let due = gate.want.as_ref().map(|w| w.1);
+            if let Some(at) = due.filter(|_| !gate.sent && !moved.held) {
                 let left = GATE_RESTS - (cx.now - at);
                 if c.input(|i| i.pointer.any_released()) || left <= 0.0 {
                     gate.send(cx.link, cx.now);
                 }
             }
             let ctx = ui.ctx().clone();
+            if gate.moving() {
+                // the bar's clock, Live's
+                crate::ui::motion::repaint_in(&ctx, std::time::Duration::from_millis(50));
+            }
             let pal = crate::ui::kit(&ctx).pal;
             let words = text::layout(&ctx, &level_words(v), Type::OPTION, pal.ink, VALUE_W);
             let at = pos2(
@@ -1437,6 +1449,60 @@ mod tests {
         *w.page.borrow_mut() = Page::Live;
         w.harness.run_steps(2);
         assert_eq!(w.link.sent().last(), Some(&Action::SetNoiseGateLevel(-80)));
+    }
+
+    #[test]
+    fn closing_the_window_right_after_a_key_keeps_the_threshold() {
+        let mut w = gate_window(true);
+        w.harness.get_by_label("Silent below").focus();
+        w.harness.run_steps(2);
+        w.harness.key_press(egui::Key::End);
+        w.harness.run_steps(1);
+        assert!(w.link.sent().is_empty());
+        let input = w.harness.input_mut();
+        let window = input.viewports.entry(input.viewport_id).or_default();
+        window.events.push(egui::ViewportEvent::Close);
+        w.harness.run_steps(1);
+        assert_eq!(w.link.sent(), vec![Action::SetNoiseGateLevel(-30)]);
+    }
+
+    /// A level still on its way was meant for the microphone it was set on.
+    #[test]
+    fn a_threshold_is_not_saved_for_another_microphone() {
+        let mut s = state(Scenario::OnInCall);
+        let mut gate = GateLevel {
+            want: Some((-40, 1.0, s.sound.owner.clone())),
+            ..Default::default()
+        };
+        assert_eq!(gate.value(&s, 1.1), -40);
+        s.sound.owner = Some("another one".into());
+        assert_eq!(gate.value(&s, 1.2), -60);
+        assert_eq!(gate.want, None);
+    }
+
+    #[test]
+    fn a_screen_reader_moves_the_threshold() {
+        use egui::accesskit::{Action as Ask, ActionData, ActionRequest};
+        let mut w = gate_window(true);
+        for (action, data, want) in [
+            (Ask::Increment, None, -59),
+            (Ask::SetValue, Some(ActionData::NumericValue(-41.6)), -42),
+            // from the state's -60 again: nothing here answers the last one
+            (Ask::Decrement, None, -61),
+            (Ask::SetValue, Some(ActionData::NumericValue(5.0)), -30),
+        ] {
+            let n = w.harness.get_by_label("Silent below");
+            assert!(n.accesskit_node().data().supports_action(action));
+            let target = n.accesskit_node().id();
+            w.harness
+                .event(egui::Event::AccessKitActionRequest(ActionRequest {
+                    action,
+                    target,
+                    data,
+                }));
+            w.harness.run_steps(40);
+            assert_eq!(w.link.sent().last(), Some(&Action::SetNoiseGateLevel(want)));
+        }
     }
 
     #[test]

@@ -224,6 +224,9 @@ impl Analyzer {
         // z = r + i·c: R[k] = (Z[k] + Z*[N-k]) / 2, C[k] = (Z[k] - Z*[N-k]) / 2i,
         // so with p = Z[k]·Z[N-k]:
         // |R|², |C|² = (|Z[k]|² + |Z[N-k]|² ± 2·Re p) / 4, Re(R·C*) = Im p / 2
+        // One transform for both sides leaves the raw one's rounding in the
+        // clean one: exact silence there stays exact (see [`Frozen::column`]).
+        let silent = clean.iter().all(|&s| s == 0.0);
         for (band, cell) in self.bands.iter().zip(out.iter_mut()) {
             let mut sum = Cell::default();
             let weights = &self.weights[band.at..band.at + band.len];
@@ -235,6 +238,9 @@ impl Analyzer {
                 sum.raw += w * (both + 2.0 * p.re) / 4.0;
                 sum.clean += w * (both - 2.0 * p.re) / 4.0;
                 sum.cross += w * p.im / 2.0;
+            }
+            if silent {
+                (sum.clean, sum.cross) = (0.0, 0.0);
             }
             *cell = sum;
         }
@@ -647,12 +653,18 @@ impl Frozen {
         }
     }
 
-    /// One column's levels and look as the take is drawn now.
+    /// One column's levels and look as the take is drawn now. A clean side
+    /// that was recorded exactly silent stays so at any strength, as in the
+    /// audio: the noise gate made it.
     pub fn column(&self, col: usize, out: &mut [u8; COLUMN_BYTES]) -> Look {
         let i = col / HOPS_PER_COLUMN;
         let mode = self.modes.get(i).copied().unwrap_or(Engine::Filtering);
-        let k = self.k.get(i).copied().unwrap_or(1.0);
-        levels(self.cells(col), k, mode, out)
+        let cells = self.cells(col);
+        let k = match cells.iter().all(|c| c.clean == 0.0) {
+            true => 1.0,
+            false => self.k.get(i).copied().unwrap_or(1.0),
+        };
+        levels(cells, k, mode, out)
     }
 
     /// The take's columns as it is drawn now, oldest first.

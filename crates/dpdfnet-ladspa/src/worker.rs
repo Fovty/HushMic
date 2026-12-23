@@ -599,7 +599,9 @@ fn worker_loop(
             eprintln!("[dpdfnet-ladspa] input ring overflow; restarting the stream");
             overflow_logged = true;
         }
-        // Before the reset, which starts the gate closed or open by it.
+        // The gate's word after the epoch it was stored before, and applied
+        // before the reset, which starts the gate closed or open by it.
+        let epoch = shared.reset_epoch.load(Ordering::Acquire);
         let word = shared.gate_word.load(Ordering::Acquire);
         if word != gate_cache {
             if let Some(db) = hushmic_shm::control::gate_of(word) {
@@ -607,7 +609,6 @@ fn worker_loop(
             }
             gate_cache = word;
         }
-        let epoch = shared.reset_epoch.load(Ordering::Acquire);
         if epoch != seen_epoch {
             while input.pop().is_ok() {}
             lag_window.0.clear();

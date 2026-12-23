@@ -220,6 +220,9 @@ impl Pages {
             self.live.running_again(ctx.input(|i| i.time));
         }
         self.recovered = Some(recovered);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.settings.flush(link);
+        }
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
             // Minimised (X11 says so; on Wayland the frames stop by
             // themselves): nothing shows, so nothing paints, reads the

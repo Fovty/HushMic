@@ -361,6 +361,31 @@ fn the_noise_gate_silences_filtered_hops_only_and_says_what_it_hid() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Under overload apps get the raw microphone, and the gate's level was
+/// not chosen for it: nothing is cut there.
+#[test]
+fn the_noise_gate_leaves_the_passthrough_tier_alone() {
+    use hushmic_shm::control::gate_word;
+    let dir = scratch("gate-raw");
+    let meter = dir.join("meter-1");
+    let engine = DelayEngine {
+        raw: true,
+        ..DelayEngine::new(0.5)
+    };
+    let mut d = Driver::with_engine(EngineView::create(&meter).unwrap(), engine);
+    let mut r = MeterReader::open(&meter).unwrap();
+    d.w.set_gate_word(gate_word(Some(-30.0)).unwrap());
+    d.activate();
+    d.feed(20 * HOP, HOP);
+    let hops = read_meter(&mut r);
+    for h in hops.iter().skip(4) {
+        assert!((h.out_peak - 0.5 * h.in_peak).abs() < 1e-9, "{h:?}");
+    }
+    assert!(hops.len() >= 18);
+    drop(d);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn read_meter(r: &mut MeterReader) -> Vec<Hop> {
     let mut out = Vec::new();
     let rep = r.read(&mut out);

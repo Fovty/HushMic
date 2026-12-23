@@ -4,6 +4,7 @@
 //! A slider to the keyboard and to screen readers: the arrows move it by a
 //! step, Page Up and Down by five, Home and End to its ends.
 
+use eframe::egui::accesskit::{Action, ActionData};
 use eframe::egui::{
     self, pos2, vec2, Key, Rect, Response, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType,
 };
@@ -73,6 +74,17 @@ pub fn threshold(
             }
         });
     }
+    // what a screen reader asks for, focused or not
+    ui.ctx().input(|i| {
+        let n = |a| i.num_accesskit_action_requests(resp.id, a) as i32;
+        *value += n(Action::Increment) - n(Action::Decrement);
+        for r in i.accesskit_action_requests(resp.id, Action::SetValue) {
+            if let Some(ActionData::NumericValue(v)) = r.data {
+                *value = v.round() as i32;
+            }
+        }
+        *value = (*value).clamp(lo, hi);
+    });
 
     let v = *value;
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Slider, true, name));
@@ -82,6 +94,9 @@ pub fn threshold(
         n.set_min_numeric_value(f64::from(lo));
         n.set_max_numeric_value(f64::from(hi));
         n.set_numeric_value_step(1.0);
+        for a in [Action::SetValue, Action::Increment, Action::Decrement] {
+            n.add_action(a);
+        }
     });
     if ui.is_rect_visible(rect) {
         let p = ui.painter();

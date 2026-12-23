@@ -372,8 +372,11 @@ impl FrozenTake {
     /// is a blend after the model, `out = a * in + (1 - a) * model`, so
     /// `out' = in + (1 - a') / (1 - a) * (out - in)` (exact: pinned against
     /// the engine in hushmic-denoiser's tests/strength.rs). Columns not
-    /// filtered (bypass, muted) stay as they were. None when nothing would
-    /// change, or the strengths or modes are unknown.
+    /// filtered (bypass, muted) stay as they were, and so do samples that
+    /// are exactly zero: the noise gate silenced them, after the blend.
+    /// (Its 50 ms fades are re-blended as if it were open, and it does not
+    /// judge the new strength again.) None when nothing would change, or
+    /// the strengths or modes are unknown.
     pub fn at_strength(&self, db: f32) -> Option<FrozenTake> {
         let n = self.columns.len();
         if self.modes.len() != n || self.strengths.len() != n {
@@ -388,7 +391,9 @@ impl FrozenTake {
             };
             let span = i * COLUMN_FRAMES..(i + 1) * COLUMN_FRAMES;
             for (c, r) in clean[span.clone()].iter_mut().zip(&self.raw[span]) {
-                *c = r + k * (*c - r);
+                if *c != 0.0 {
+                    *c = r + k * (*c - r);
+                }
             }
             strengths[i] = db;
             moved = true;
@@ -546,6 +551,29 @@ mod tests {
         let mut open = take.clone();
         open.strengths = vec![0.0; 4];
         assert!(open.at_strength(24.0).is_none());
+    }
+
+    /// What the noise gate silenced stays silent at any strength.
+    #[test]
+    fn a_gated_pause_stays_silent_at_another_strength() {
+        // (the picture's last window reaches back over one column)
+        let raw = tone(0, 4 * COLUMN_FRAMES, 0.01);
+        let mut clean = tone(7, 4 * COLUMN_FRAMES, 0.005);
+        clean[COLUMN_FRAMES..].fill(0.0);
+        let mut take = FrozenTake::from_audio(raw, clean);
+        take.modes = vec![Engine::Filtering; 4];
+        take.strengths = vec![12.0; 4];
+        for db in [6.0, 24.0, 100.0] {
+            let t = take.at_strength(db).unwrap();
+            assert!(t.clean[COLUMN_FRAMES..].iter().all(|&s| s == 0.0), "{db}");
+            assert_ne!(t.clean[..COLUMN_FRAMES], take.clean[..COLUMN_FRAMES]);
+            let mut an = spectrum::Analyzer::new();
+            let mut lane = spectrum::Frozen::of(&mut an, &take);
+            lane.restrength(&take.strengths, db);
+            let mut col = [0u8; spectrum::COLUMN_BYTES];
+            lane.column(lane.cols() - 1, &mut col);
+            assert!(col[spectrum::ROWS..].iter().all(|&b| b == 0), "{db}");
+        }
     }
 
     #[test]
