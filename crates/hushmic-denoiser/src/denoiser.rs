@@ -81,6 +81,7 @@ impl Denoiser {
         match crate::native::NativeModel::load(model_path, inference) {
             Ok((m, init_state)) => Ok(Denoiser::with_model(Model::native(m, init_state))),
             Err(why) => {
+                let why = why.to_string();
                 let mut d = Denoiser::from_file(model_path).map_err(|e| {
                     let both = |e: String| format!("native engine: {why}; ONNX: {e}");
                     match e {
@@ -96,9 +97,11 @@ impl Denoiser {
     }
 
     /// [`Denoiser::from_file_with`] without the ONNX fallback: the native
-    /// engine, or [`Error::Model`] with the reason it cannot run. It never
-    /// touches ONNX Runtime, for a caller that has to set the runtime up
-    /// itself before falling back (feature `native`).
+    /// engine, or [`Error::Model`] with the reason it cannot run
+    /// ([`Error::Runtime`] when neither the processor nor a file is to blame,
+    /// but the engine could not be created). It never touches ONNX Runtime,
+    /// for a caller that has to set the runtime up itself before falling
+    /// back, or that has none (feature `native`).
     #[cfg(feature = "native")]
     pub fn native_from_file(
         model_path: impl AsRef<Path>,
@@ -106,7 +109,6 @@ impl Denoiser {
     ) -> Result<Denoiser, Error> {
         crate::native::NativeModel::load(model_path.as_ref(), inference)
             .map(|(m, init_state)| Denoiser::with_model(Model::native(m, init_state)))
-            .map_err(Error::Model)
     }
 
     /// The engine this instance runs on (feature `native`).

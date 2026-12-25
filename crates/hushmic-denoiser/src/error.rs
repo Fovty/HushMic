@@ -9,7 +9,8 @@ use std::fmt;
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum Error {
-    /// ONNX Runtime could not be located or loaded.
+    /// ONNX Runtime could not be located or loaded, or the native engine
+    /// could not be created.
     Runtime(String),
     /// The model file/bytes could not be loaded into a session.
     Model(String),

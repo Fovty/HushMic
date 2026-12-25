@@ -17,6 +17,7 @@
 //! ONNX fallback.
 
 use crate::stft::SPEC_LEN;
+use crate::Error;
 use sha2::{Digest, Sha256};
 use std::ffi::{c_char, CStr};
 use std::io::Read;
@@ -229,11 +230,20 @@ fn static_str(p: *const c_char) -> Option<&'static str> {
         .flatten()
 }
 
+/// Whether this computer can run the native engine at all: an x86-64
+/// processor with AVX2 and FMA, on a system the engine is built for. Where it
+/// cannot, no model file helps: [`Denoiser::from_file_with`] runs ONNX, and
+/// [`Denoiser::native_from_file`] refuses (feature `native`).
+///
+/// [`Denoiser::from_file_with`]: crate::Denoiser::from_file_with
+/// [`Denoiser::native_from_file`]: crate::Denoiser::native_from_file
+pub fn native_supported() -> bool {
+    // SAFETY: a pure capability query.
+    unsafe { ffi::dpdfnet_cpu_supported() != 0 }
+}
+
 impl Api {
     fn get(r: &Registered) -> Result<Api, String> {
-        if !cfg!(hushmic_native_runtime) {
-            return Err("native engine not built for this platform".into());
-        }
         // SAFETY: a lookup; unknown IDs return NULL.
         let raw = unsafe { ffi::dpdfnet_get_model_info(r.id) };
         // SAFETY: non-null means a pointer to the library's static metadata.
@@ -365,12 +375,13 @@ unsafe impl Sync for NativeModel {}
 impl NativeModel {
     /// Load the native build of the model in `onnx` (`inference` is never
     /// `Onnx`). Returns the model and its initial state, or why it cannot
-    /// run natively.
+    /// run natively: [`Error::Runtime`] where the engine itself failed,
+    /// [`Error::Model`] for everything else.
     pub(crate) fn load(
         onnx: &Path,
         inference: Inference,
-    ) -> Result<(NativeModel, Vec<f32>), String> {
-        NativeModel::load_with(onnx, inference, None)
+    ) -> Result<(NativeModel, Vec<f32>), Error> {
+        NativeModel::load_with(onnx, inference, native_supported)
     }
 
     /// `load`, with `supported` standing in for the runtime's CPU probe
@@ -379,30 +390,30 @@ impl NativeModel {
     pub(crate) fn load_with(
         onnx: &Path,
         inference: Inference,
-        supported: Option<fn() -> bool>,
-    ) -> Result<(NativeModel, Vec<f32>), String> {
+        supported: fn() -> bool,
+    ) -> Result<(NativeModel, Vec<f32>), Error> {
+        let refused = |why: &str| Err(Error::Model(why.into()));
         match inference {
             Inference::Auto | Inference::NativeInt8 => {}
-            Inference::NativeFp32 => return Err("native fp32 is not in this runtime".into()),
-            Inference::Onnx => return Err("ONNX requested".into()),
+            Inference::NativeFp32 => return refused("native fp32 is not in this runtime"),
+            Inference::Onnx => return refused("ONNX requested"),
         }
-        let model = registered(onnx)?;
-        let api = Api::get(model)?;
-        let ok = match supported {
-            Some(probe) => probe(),
-            // SAFETY: pure capability query.
-            None => unsafe { ffi::dpdfnet_cpu_supported() != 0 },
-        };
-        if !ok {
-            return Err("CPU lacks AVX2/FMA for the native engine".into());
+        let model = registered(onnx).map_err(Error::Model)?;
+        if !cfg!(hushmic_native_runtime) {
+            return refused("native engine not built for this platform");
         }
-        let weights = read_weights(&weights_path(onnx, api.name), &api)?;
+        let api = Api::get(model).map_err(Error::Runtime)?;
+        if !supported() {
+            return refused("CPU lacks AVX2/FMA for the native engine");
+        }
+        let weights = read_weights(&weights_path(onnx, api.name), &api).map_err(Error::Model)?;
         // SAFETY: `weights` holds exactly weight_count floats, checked
         // against the expected SHA-256; create copies what it keeps, so the
         // buffer may drop afterwards.
         let raw = unsafe { ffi::dpdfnet_create(api.id, weights.as_ptr(), weights.len()) };
         drop(weights);
-        let ptr = NonNull::new(raw).ok_or("native model creation failed")?;
+        let failed = |what: &str| Error::Runtime(what.into());
+        let ptr = NonNull::new(raw).ok_or_else(|| failed("native model creation failed"))?;
         // The same query creation just used to pick the kernels.
         let vnni = (model.has_avx_vnni)();
         let model = NativeModel {
@@ -416,7 +427,7 @@ impl NativeModel {
         let mut init_state = vec![0f32; model.api.state_size];
         // SAFETY: init_state writes exactly state_floats floats.
         if unsafe { ffi::dpdfnet_init_state(model.api.id, init_state.as_mut_ptr()) } != 0 {
-            return Err("native state initialisation failed".into());
+            return Err(failed("native state initialisation failed"));
         }
         Ok((model, init_state))
     }
@@ -537,7 +548,8 @@ mod tests {
         let onnx = dir.join("dpdfnet8_48khz_hr.onnx");
         std::fs::write(&onnx, b"not the exported graph").unwrap();
         let e = NativeModel::load(&onnx, Inference::Auto).err().unwrap();
-        assert_eq!(e, "no native build of this model file");
+        assert!(matches!(e, Error::Model(_)), "{e:?}");
+        assert_eq!(e.to_string(), "no native build of this model file");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -576,14 +588,15 @@ mod tests {
             eprintln!("skipping: dev assets not provisioned");
             return;
         };
-        let e = NativeModel::load_with(&onnx, Inference::Auto, Some(|| false))
+        let e = NativeModel::load_with(&onnx, Inference::Auto, || false)
             .err()
             .expect("must not load");
-        assert_eq!(e, "CPU lacks AVX2/FMA for the native engine");
+        assert!(matches!(e, Error::Model(_)), "{e:?}");
+        assert_eq!(e.to_string(), "CPU lacks AVX2/FMA for the native engine");
         let e = NativeModel::load(&onnx, Inference::NativeFp32)
             .err()
             .expect("no fp32 path");
-        assert_eq!(e, "native fp32 is not in this runtime");
+        assert_eq!(e.to_string(), "native fp32 is not in this runtime");
     }
 
     /// The state a native model starts from (and every reset restores) is
