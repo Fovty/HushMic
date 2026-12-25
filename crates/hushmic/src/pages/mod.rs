@@ -184,6 +184,11 @@ impl Pages {
     /// daemon.
     pub fn show(&mut self, ctx: &egui::Context, link: &Link, page: &mut Page) {
         crate::ui::begin_frame(ctx);
+        self.draw(ctx, link, page);
+        crate::ui::end_frame(ctx);
+    }
+
+    fn draw(&mut self, ctx: &egui::Context, link: &Link, page: &mut Page) {
         let Some(state) = link.state() else {
             // No word from the daemon yet: a plain window (the shell held
             // the first frame as long as it could).
@@ -257,7 +262,6 @@ impl Pages {
                 .show(ctx, |_| {});
             self.launch.ui(ctx, &state, now, full);
             self.keys.ui(ctx, &state, link);
-            crate::ui::end_frame(ctx);
             return;
         }
         let compact = full.width() < crate::ui::tokens::window::COMPACT_BELOW;
@@ -321,7 +325,6 @@ impl Pages {
             self.keys.turn_off(&state, link, keyboard);
         }
         self.keys.ui(ctx, &state, link);
-        crate::ui::end_frame(ctx);
         if let Some(p) = goto {
             *page = p;
             ctx.request_repaint();
@@ -558,6 +561,15 @@ pub(crate) mod testing {
     pub fn compact(sc: Scenario, page: Page) -> Window {
         window(mock::state(sc), page, egui::vec2(720.0, 520.0))
     }
+
+    /// The window goes to the taskbar, or comes back from there.
+    pub fn minimise(h: &mut Harness<'static>, on: bool) {
+        let input = h.input_mut();
+        let root = input.viewports.entry(egui::ViewportId::ROOT);
+        root.or_default().minimized = Some(on);
+        input.focused = !on;
+        h.run_steps(3);
+    }
 }
 
 #[cfg(test)]
@@ -685,17 +697,50 @@ mod tests {
         let mut w = testing::scenario(Scenario::OnInCall, Page::Settings);
         w.harness.get_by_label("Notifications").focus();
         w.harness.run_steps(2);
-        let minimise = |w: &mut testing::Window, on: bool| {
-            w.harness
-                .input_mut()
-                .viewports
-                .entry(egui::ViewportId::ROOT)
-                .or_default()
-                .minimized = Some(on);
-            w.harness.run_steps(2);
-        };
-        minimise(&mut w, true);
-        minimise(&mut w, false);
+        testing::minimise(&mut w.harness, true);
+        testing::minimise(&mut w.harness, false);
         assert!(w.harness.get_by_label("Notifications").is_focused());
+    }
+
+    /// A focus on a control that isn't drawn ends the program as soon as
+    /// something reads the window (AccessKit; it does in these tests).
+    #[test]
+    fn nothing_has_the_focus_that_is_gone() {
+        use egui_kittest::kittest::Queryable;
+        let focused = |h: &egui_kittest::Harness<'static>| h.ctx.memory(|m| m.focused());
+        // what a notice was about is mended while the window is minimised
+        let states = [Scenario::NeedsAttention, Scenario::OnInCall].map(mock::state);
+        let size = egui::vec2(960.0, 640.0);
+        let mut w = testing::switched(states.to_vec(), Page::Live, size);
+        w.harness.get_by_label("Try again").focus();
+        w.harness.run_steps(3);
+        assert!(w.harness.get_by_label("Try again").is_focused());
+        testing::minimise(&mut w.harness, true);
+        w.at.set(1);
+        testing::minimise(&mut w.harness, false);
+        assert_eq!(focused(&w.harness), None);
+        // or another page has come up
+        let mut w = testing::scenario(Scenario::OnInCall, Page::Settings);
+        w.harness.get_by_label("Notifications").focus();
+        w.harness.run_steps(2);
+        testing::minimise(&mut w.harness, true);
+        *w.page.borrow_mut() = Page::Live;
+        testing::minimise(&mut w.harness, false);
+        assert_eq!(focused(&w.harness), None);
+        // Shift+Tab gives it to a control for the frame after, which draws
+        // none
+        let mut w = testing::scenario(Scenario::OnInCall, Page::Settings);
+        w.harness.get_by_label("Notifications").focus();
+        w.harness.run_steps(2);
+        w.harness.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        w.harness.step();
+        testing::minimise(&mut w.harness, true);
+        assert_eq!(focused(&w.harness), None);
     }
 }

@@ -174,14 +174,28 @@ pub fn keyboard_focus(ctx: &egui::Context, id: egui::Id) {
     set_focus_visible(ctx, true);
 }
 
-/// Call at the end of every frame: the arrows never move keyboard focus
-/// from one control to another across the window (UX panel B21). egui
-/// moves it to the nearest control in the arrow's direction, out of any
-/// group: Down from the last tab opened More, Down from Continue landed
-/// on Skip. Groups and lists move their own focus with the arrows; Tab
-/// moves between controls.
+/// Call at the end of every frame, with everything drawn.
+///
+/// The arrows never move keyboard focus from one control to another across
+/// the window (UX panel B21). egui moves it to the nearest control in the
+/// arrow's direction, out of any group: Down from the last tab opened More,
+/// Down from Continue landed on Skip. Groups and lists move their own focus
+/// with the arrows; Tab moves between controls.
+///
+/// And no control has the focus that this frame didn't draw (it had it
+/// before a minimise, say, and is gone since). egui lets a new focus stand
+/// for a frame without its control. The tree for screen readers names it
+/// all the same, and AccessKit ends the program over a focus its tree
+/// doesn't hold.
 pub fn end_frame(ctx: &egui::Context) {
-    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    let drawn = |id: &egui::Id| ctx.viewport(|v| v.this_pass.used_ids.contains_key(id));
+    let gone = ctx.memory(|m| m.focused()).filter(|id| !drawn(id));
+    ctx.memory_mut(|m| {
+        m.move_focus(egui::FocusDirection::None);
+        if let Some(id) = gone {
+            m.surrender_focus(id);
+        }
+    });
 }
 
 /// A held Enter or Space after its first press: the keyboard's auto-repeat.
