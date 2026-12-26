@@ -258,7 +258,7 @@ fn a_sound_inside_an_unknown_file_is_not_taken_for_it() {
         let _ = std::fs::remove_file(&path);
         opened
     };
-    for name in ["camcorder.m2ts", "camcorder", "mp3"] {
+    for name in ["camcorder.m2ts", "camcorder", "mp3", "no-header.wav"] {
         let opened = open(name).map(|d| d.info().via);
         assert!(
             matches!(opened, Err(DecodeError::Unsupported(_))),
@@ -266,6 +266,47 @@ fn a_sound_inside_an_unknown_file_is_not_taken_for_it() {
         );
     }
     assert_eq!(open("stream.MP3").unwrap().info().via, Via::Native);
+}
+
+/// A sound file with something in front of its header, as a repair or a
+/// broken download leaves it: read whole where there is no ffmpeg, by its
+/// name. A video of the same bytes is not.
+#[test]
+fn a_sound_file_that_begins_with_something_else_is_read_without_ffmpeg() {
+    for (from, name) in [
+        ("master_48k_mono.wav", "front.wav"),
+        ("flac_44k_stereo.flac", "front.FLAC"),
+        ("vorbis_44k_stereo.ogg", "front.ogg"),
+    ] {
+        let mut b = vec![0u8; 64];
+        b.extend(std::fs::read(fixture(from)).unwrap());
+        let frames = |path: &Path| {
+            Decoder::open(path, None).map(|mut d| {
+                let mut n = 0;
+                while let Some(b) = d.next_block().unwrap() {
+                    n += b[0].len();
+                }
+                (d.info().via, d.info().rate, n)
+            })
+        };
+        let put = |name: &str| {
+            let path = std::env::temp_dir().join(format!("hushmic-{}-{name}", std::process::id()));
+            std::fs::write(&path, &b).unwrap();
+            let read = frames(&path);
+            let _ = std::fs::remove_file(&path);
+            read
+        };
+        assert_eq!(
+            put(name).unwrap(),
+            frames(&fixture(from)).unwrap(),
+            "{name}"
+        );
+        let video = put("front.ts");
+        assert!(
+            matches!(video, Err(DecodeError::Unsupported(_))),
+            "{video:?}"
+        );
+    }
 }
 
 /// An AAC track whose timescale is twice the rate it decodes at is HE-AAC

@@ -230,12 +230,23 @@ fn is_executable(p: &Path) -> bool {
 /// for one of its formats further in, and take a few bytes of a camcorder's
 /// picture for it: a sound that breaks off at once.
 fn headless(path: &Path) -> bool {
+    named(path, &["mp3", "mp2", "aac", "adts"])
+}
+
+/// A WAV, FLAC or Ogg that begins with something else, looked for by its
+/// name. MP3 or AAC under such a name is a few bytes of a recording without
+/// any header.
+fn open_behind_something(path: &Path) -> Result<Decoder, DecodeError> {
+    let found = named(path, &["wav", "wave", "flac", "ogg", "oga", "opus"])
+        .then(|| open_native(path, Container::Other))
+        .and_then(Result::ok)
+        .filter(|d| !matches!(d.info.codec.as_str(), "mp1" | "mp2" | "mp3" | "aac"));
+    found.ok_or_else(|| DecodeError::Unsupported("not a format HushMic reads itself".into()))
+}
+
+fn named(path: &Path, extensions: &[&str]) -> bool {
     let ext = path.extension().and_then(|e| e.to_str());
-    ext.is_some_and(|e| {
-        ["mp3", "mp2", "aac", "adts"]
-            .iter()
-            .any(|h| e.eq_ignore_ascii_case(h))
-    })
+    ext.is_some_and(|e| extensions.iter().any(|n| e.eq_ignore_ascii_case(n)))
 }
 
 fn registry() -> CodecRegistry {
@@ -274,6 +285,8 @@ impl Decoder {
         }
         let native = if container != Container::Other || headless(path) {
             open_native(path, container)
+        } else if ffmpeg.is_none() {
+            open_behind_something(path)
         } else {
             Err(DecodeError::Unsupported(
                 "not a format HushMic reads itself".into(),
