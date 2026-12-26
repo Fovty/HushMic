@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The chain control file: the mode, the strength and the noise gate the
 //! app wants, which the plugin of HushMic's own chain takes every cycle,
 //! the first two in place of its Mode and Attenuation Limit ports (the
@@ -299,6 +302,7 @@ mod tests {
         assert!(w.honoured());
         // Locked unless this process's memory-lock limit is used up (the
         // tap tests lock 4 MiB rings next to it): then the kernel says so.
+        #[cfg(target_os = "linux")]
         if r.locked() {
             let status = std::fs::read_to_string("/proc/self/status").unwrap();
             assert!(!status.contains("VmLck:\t       0 kB"), "{status}");
@@ -323,16 +327,19 @@ mod tests {
         // Missing.
         assert!(ControlReader::open(&p).is_err());
         // Exists, but nobody wrote the magic.
-        std::fs::write(&p, vec![0u8; SIZE]).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let blank = Region::create_new(&p, SIZE).unwrap();
         assert!(ControlReader::open(&p).is_err());
-        std::fs::remove_file(&p).unwrap();
+        blank.unlink_if_at(&p);
+        drop(blank);
         // Short.
-        std::fs::write(&p, MAGIC.to_le_bytes()).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(ControlReader::open(&p).is_err());
-        std::fs::remove_file(&p).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&p, MAGIC.to_le_bytes()).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(ControlReader::open(&p).is_err());
+            std::fs::remove_file(&p).unwrap();
+        }
         // A version from a newer app: ports, and `reader` stays 0 so the
         // app knows.
         let w = ControlWriter::create(&p, MODE_MUTE, 30.0).unwrap();
@@ -347,8 +354,8 @@ mod tests {
         w.region.u32(OFF_SIZE).store(8192, Ordering::Relaxed);
         assert!(ControlReader::open(&p).is_err());
         assert!(!w.honoured());
+        assert!(w.unlink_if_at(&p));
         drop(w);
-        std::fs::remove_file(&p).unwrap();
         // Never replaced: a second create at the same path fails.
         let _w = ControlWriter::create(&p, MODE_PROCESS, 0.0).unwrap();
         assert!(ControlWriter::create(&p, MODE_PROCESS, 0.0).is_err());
@@ -427,6 +434,8 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Read as the file it is on Linux; the offsets are the same anywhere.
+    #[cfg(unix)]
     #[test]
     fn the_layout_is_pinned() {
         let d = testdir::new("control-layout");

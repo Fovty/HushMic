@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The speakers chain's PipeWire conf: a selectable virtual output
 //! `hushmic_sink` ("HushMic Speakers") whose sound the plugin cleans and
 //! `hushmic_playback` plays on a real output.

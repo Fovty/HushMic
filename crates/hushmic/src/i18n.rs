@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Runtime localization: Fluent catalogs embedded in the binary (no install
 //! paths to manage across packaging formats), language picked from the
 //! desktop environment (LANG/LC_*) at startup, English as the complete
@@ -77,6 +80,23 @@ pub fn pin_english() {
     LazyLock::force(&LOADER);
 }
 
+/// A number with one decimal, as the window's language writes it: "0.3",
+/// "0,3".
+pub fn one_decimal(x: f64) -> String {
+    use i18n_embed::LanguageLoader;
+    decimal(x, LOADER.current_language().language.as_str())
+}
+
+/// Of the languages there are, only English has a point there.
+fn decimal(x: f64, language: &str) -> String {
+    let x = format!("{x:.1}");
+    if language == "en" {
+        x
+    } else {
+        x.replace('.', ",")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +111,12 @@ mod tests {
             .expect("English catalog embeds");
         loader.set_use_isolating(false);
         assert_eq!(loader.get("tray-quit-hushmic"), "Quit HushMic");
+    }
+
+    #[test]
+    fn a_decimal_has_the_languages_own_mark() {
+        assert_eq!(decimal(0.31, "en"), "0.3");
+        assert_eq!(decimal(12.0, "de"), "12,0");
     }
 
     #[test]

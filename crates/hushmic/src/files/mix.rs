@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Every strength from the one pass: the plugin's strength is a cap on the
 //! suppression, which it applies as a blend of the model's output with the
 //! (aligned) original, `(1 − α)·clean + α·original` with α = 10^(−dB/20),
@@ -7,7 +10,7 @@
 //! Changes ramp: a strength change over 10 ms, the hold over Mic check's
 //! 20 ms crossfade, so neither clicks.
 
-use crate::miccheck::player::CROSSFADE;
+use crate::miccheck::mixer::CROSSFADE;
 
 /// A strength change ramps over 10 ms.
 pub const STRENGTH_RAMP: usize = 480;

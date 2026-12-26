@@ -892,10 +892,10 @@ version = "1.1.0"
 dependencies = [
  "claxon",
  "hushmic-denoiser",
+ "hushmic-engine",
  "hushmic-shm",
  "ladspa",
  "libc",
- "rtrb",
 ]
 
 [[package]]
@@ -1606,13 +1606,17 @@ dependencies = [
  "ab_glyph",
  "directories",
  "eframe",
+ "egui-winit",
  "egui_kittest",
+ "find-msvc-tools",
  "flacenc",
  "fluent-syntax",
  "futures-util",
  "hound",
  "hushmic-denoiser",
+ "hushmic-live",
  "hushmic-shm",
+ "hushmic-usbmic",
  "i18n-embed",
  "i18n-embed-fl",
  "ksni",
@@ -1632,6 +1636,8 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "windows",
+ "windows-sys 0.61.2",
  "winit",
  "x11-dl",
  "zbus",
@@ -1648,6 +1654,32 @@ dependencies = [
  "ort",
  "rustfft",
  "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hushmic-engine"
+version = "1.1.0"
+dependencies = [
+ "hushmic-denoiser",
+ "hushmic-shm",
+ "libc",
+ "rtrb",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hushmic-live"
+version = "1.1.0"
+dependencies = [
+ "hushmic-denoiser",
+ "hushmic-engine",
+ "hushmic-shm",
+ "hushmic-usbmic",
+ "rtrb",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -1655,6 +1687,15 @@ name = "hushmic-shm"
 version = "1.1.0"
 dependencies = [
  "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hushmic-usbmic"
+version = "1.1.0"
+dependencies = [
+ "hound",
+ "windows",
 ]
 
 [[package]]

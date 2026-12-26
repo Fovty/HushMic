@@ -1,12 +1,15 @@
-//! Mic check C ("Instant replay"): the last 10 seconds of the raw and the
-//! clean microphone, replayed with same-word switching between the two.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Mic check: the last 10 seconds of the raw and the clean microphone,
+//! replayed with same-word switching between the two.
 //!
 //! [`MicCheck`] is the page's handle: it runs one backend thread that
-//! listens (the engine tap, or two recording streams as the fallback),
-//! keeps the rolling buffer and its timeline columns, judges the level,
-//! freezes and plays takes, and publishes a [`View`] snapshot. Every
-//! decision is made by the pure [`state::CheckState`]; this module only
-//! carries them out.
+//! listens (the engine tap, or on PipeWire two recording streams as the
+//! fallback), keeps the rolling buffer and its timeline columns, judges
+//! the level, freezes and plays takes, and publishes a [`View`] snapshot.
+//! Every decision is made by the pure [`state::CheckState`]; this module
+//! only carries them out.
 //!
 //! Privacy: the audio lives in memory only while the page is visible. The
 //! tap ring has no file name once the plugin mapped it; leaving or hiding
@@ -19,28 +22,47 @@
 //! The picture's lanes ([`spectrum`]) are made from that audio and go
 //! with it: cleared with the buffer, dropped with the take.
 
+#[cfg(unix)]
 pub mod clock;
 pub mod demo;
+#[cfg_attr(windows, path = "win/fallback.rs")]
+pub mod fallback;
+#[cfg_attr(windows, path = "win/keepalive.rs")]
+pub mod keepalive;
 pub mod level;
 pub mod metrics;
+pub mod mixer;
+#[cfg(unix)]
 pub mod outlat;
+#[cfg_attr(windows, path = "win/player.rs")]
 pub mod player;
 pub mod probe;
+#[cfg(unix)]
 pub(crate) mod proc;
+#[cfg_attr(windows, path = "win/recorder.rs")]
+mod recorder;
 pub mod result;
 pub mod source;
 pub mod spectrum;
 pub mod state;
+#[cfg(unix)]
 pub mod stream;
 pub mod take;
 pub mod types;
+#[cfg(any(windows, test))]
+pub mod win;
+#[cfg(unix)]
 pub mod xcorr;
 
 pub use types::*;
 
+pub use player::remove_files;
+
+use fallback::{Fallback, FallbackPoll};
+use keepalive::KeepAlive;
 use level::LevelCheck;
 use player::{Player, PlayerState};
-use source::{KeepAlive, StreamsPoll, StreamsSource, TapPoll, TapSource};
+use source::{TapPoll, TapSource};
 use state::{Action, CheckState, Event};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -58,26 +80,13 @@ pub type Repaint = Arc<dyn Fn(Duration) + Send + Sync>;
 /// the column it falls in within about one column). Reading twice as often
 /// costs about 0.15 % of a core.
 const TICK: Duration = Duration::from_millis(25);
-/// A chain that has not come up in this long is reported missing (as the
-/// A/B window's settle window).
+/// A chain that has not come up in this long is reported missing.
 const SETTLE: Duration = Duration::from_secs(8);
 /// A stream fallback that died restarts after this.
 const RETRY: Duration = Duration::from_secs(1);
 /// The page has not read a changed view for this long: the window is not
 /// drawing, so nobody is looking (see the module docs).
 pub const LOOK_TIMEOUT: Duration = Duration::from_millis(1_500);
-
-/// Delete the files the window's players may have left in the runtime
-/// dir: Mic check's restart player's WAV of a replay (the user's voice)
-/// and the Files page's restart WAVs (a stretch of a recording). The
-/// window removes them itself; the daemon calls this at start and exit,
-/// and when the window ends, for a window that crashed.
-pub fn remove_files() {
-    if let Some(d) = proc::work_dir() {
-        let _ = std::fs::remove_file(d.join(player::PLAY_FILE));
-        crate::files::player::remove_files(&d);
-    }
-}
 
 enum Msg {
     Cmd(Command),
@@ -96,7 +105,7 @@ struct Shared {
     /// The running replay's clock and the take's length (frames): the
     /// playhead is read from it on every frame the page draws, not at the
     /// backend's tick.
-    clock: Mutex<Option<(Arc<clock::PlayClock>, usize)>>,
+    clock: Mutex<Option<(Arc<player::Clock>, usize)>>,
     /// The two lanes of the last 10 seconds, or of the take a replay
     /// plays.
     picture: Arc<spectrum::Picture>,
@@ -152,7 +161,7 @@ impl MicCheck {
                 if *frames > 0 {
                     // the replay loops: the playhead starts over each lap
                     let heard = clock.heard(std::time::Instant::now());
-                    v.timeline.position = Some(player::in_lap(heard, *frames));
+                    v.timeline.position = Some(mixer::in_lap(heard, *frames));
                 }
             }
         }
@@ -184,7 +193,7 @@ enum Src {
         since: Instant,
     },
     Tap(TapSource),
-    Streams(StreamsSource),
+    Fallback(Fallback),
     /// The fallback died; try again at `at`.
     Retry {
         at: Instant,
@@ -400,7 +409,7 @@ impl Backend {
         let mut kind = PlaybackKind::Seamless;
         let fresh = if self.rolling.held_secs() >= MIN_REPLAY_SECS {
             match &mut self.src {
-                Src::Streams(s) => s.freeze(TAKE_FRAMES).map(|(mut take, aligned, changed)| {
+                Src::Fallback(f) => f.freeze(TAKE_FRAMES).map(|(mut take, aligned, changed)| {
                     // Re-aligned audio, the same moments: the live
                     // columns' modes hold for it.
                     let modes = self.rolling.modes_tail(take.columns.len());
@@ -451,8 +460,7 @@ impl Backend {
             PlaybackKind::Seamless if self.restart_only => PlaybackKind::Restart,
             k => k,
         };
-        let dir = proc::work_dir();
-        self.player = Player::start(take, side, at, kind, dir.as_deref(), self.once);
+        self.player = Player::start(take, side, at, kind, self.once);
         if self.player.is_none() {
             self.state.on_event(Event::PlaybackFailed);
         }
@@ -502,13 +510,13 @@ impl Backend {
                 if meter_ok {
                     match TapSource::request(info.meter.as_deref().unwrap()) {
                         Ok(t) => self.src = Src::Tap(t),
-                        Err(_) => self.src = streams_or_blocked(&info),
+                        Err(_) => self.src = without_the_tap(&info, now, false),
                     }
                 } else if now.saturating_duration_since(*since) > SETTLE {
                     // No meter (a plugin without the engine view, no
                     // runtime dir, or none known yet): try the recording
                     // streams.
-                    self.src = streams_or_blocked(&info);
+                    self.src = without_the_tap(&info, now, false);
                     if matches!(self.src, Src::Off) {
                         event = Some(Event::Blocked(Blocker::NoMicrophone));
                     }
@@ -519,8 +527,8 @@ impl Backend {
             Src::Tap(t) => match t.poll(now, &mut self.rolling, &mut self.done) {
                 TapPoll::Waiting => event = Some(Event::Connecting),
                 TapPoll::Running => event = Some(Event::Ready(Source::Tap)),
-                TapPoll::Unavailable => {
-                    self.src = streams_or_blocked(&info);
+                p @ (TapPoll::Unavailable | TapPoll::Taken) => {
+                    self.src = without_the_tap(&info, now, p == TapPoll::Taken);
                     if matches!(self.src, Src::Off) {
                         event = Some(Event::Blocked(Blocker::NoMicrophone));
                     }
@@ -533,23 +541,27 @@ impl Backend {
                     event = Some(Event::Connecting);
                 }
             },
-            Src::Streams(s) => match s.poll(&mut self.rolling, &mut self.done) {
-                StreamsPoll::Waiting => event = Some(Event::Connecting),
-                StreamsPoll::Running => event = Some(Event::Ready(Source::Streams)),
-                StreamsPoll::Died { unsupported: true } => {
+            Src::Fallback(f) => match f.poll(now, &mut self.rolling, &mut self.done) {
+                FallbackPoll::Waiting => event = Some(Event::Connecting),
+                FallbackPoll::Running => event = Some(Event::Ready(Source::Streams)),
+                FallbackPoll::Died { unsupported: true } => {
                     self.src = Src::Off;
                     event = Some(Event::Blocked(Blocker::NeedsNewerPipewire));
                 }
-                StreamsPoll::Died { unsupported: false } => {
+                FallbackPoll::Died { unsupported: false } => {
                     self.src = Src::Retry { at: now + RETRY };
                     self.rolling.clear();
                     self.columns_moved = true;
                     event = Some(Event::CaptureStopped);
                 }
+                FallbackPoll::AskAgain => {
+                    self.src = Src::Waiting { since: now };
+                    event = Some(Event::Connecting);
+                }
             },
             Src::Retry { at } => {
                 if now >= *at {
-                    self.src = streams_or_blocked(&info);
+                    self.src = without_the_tap(&info, now, false);
                 }
             }
         }
@@ -644,10 +656,76 @@ impl Backend {
     }
 }
 
-/// The recording-stream fallback, if a microphone is known.
-fn streams_or_blocked(info: &EngineInfo) -> Src {
-    match info.mic_node.as_deref() {
-        Some(node) => Src::Streams(StreamsSource::start(node)),
-        None => Src::Off,
+/// What there is to listen to when the tap cannot be had.
+fn without_the_tap(info: &EngineInfo, now: Instant, taken: bool) -> Src {
+    Fallback::start(info, now, taken).map_or(Src::Off, Src::Fallback)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::win::fake;
+    use super::*;
+
+    /// Looks again and again, until it is `done` at that time.
+    fn looks(mut done: impl FnMut(Instant) -> bool) -> Instant {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let now = Instant::now();
+            if done(now) {
+                return now;
+            }
+            assert!(now < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Two checks that asked for the tap at once would take it from each
+    /// other for as long as both are there.
+    #[test]
+    fn a_check_leaves_the_tap_to_the_one_that_took_it() {
+        let engine = fake::Engine::start("turns");
+        let info = EngineInfo {
+            engine: Engine::Filtering,
+            meter: Some(engine.meter.clone()),
+            model: String::new(),
+            strength_db: 100.0,
+            mic_node: None,
+            mic_name: String::new(),
+            pipewire: true,
+        };
+        let shared = Shared {
+            view: Mutex::default(),
+            read_ms: AtomicU64::default(),
+            paused: AtomicBool::default(),
+            clock: Mutex::default(),
+            picture: Arc::new(spectrum::Picture::new()),
+        };
+        let setup = Setup {
+            info,
+            columns: false,
+            once: false,
+        };
+        let mut check = Backend::new(setup, Arc::new(shared), Arc::new(|_| {}));
+        check.src = Src::Waiting {
+            since: Instant::now(),
+        };
+        looks(|now| {
+            check.poll_source(now);
+            check.rolling.held_secs() > 0.0
+        });
+        let mut other = TapSource::request(&engine.meter).unwrap();
+        let lost = looks(|now| {
+            check.poll_source(now);
+            matches!(check.src, Src::Fallback(_))
+        });
+        check.poll_source(lost + Duration::from_secs(9));
+        assert!(matches!(check.src, Src::Fallback(_)));
+        // The other one has it, so its request is gone and there can be
+        // another.
+        looks(|now| other.poll(now, &mut Rolling::new(), &mut Vec::new()) == TapPoll::Running);
+        for _ in 0..2 {
+            check.poll_source(lost + Duration::from_secs(10));
+        }
+        assert!(matches!(check.src, Src::Tap(_)), "asked for again");
     }
 }

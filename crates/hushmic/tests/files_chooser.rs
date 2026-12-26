@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The Files page's file chooser against a fake FileChooser portal on a
 //! PRIVATE session bus: recordings (several, filtered to audio and video),
 //! a folder, a cancel, and a portal that never answers. Self-skips without
 //! `dbus-daemon`. Single #[test]: the bus address is process-global.
+#![cfg(unix)]
 
 mod common;
 

@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! zbus must stay in async-io mode. AccessKit's AT-SPI adapter connects to
 //! the session bus from a thread of its own with a plain executor; if any
 //! dependency turns on zbus's `tokio` feature (ashpd does by default),
 //! Cargo unifies it and that connect panics ("there is no reactor running"):
 //! screen readers silently lose the window. This connects the same way, on
 //! a private bus. Self-skips when `dbus-daemon` is unavailable.
+#![cfg(unix)]
 
 use std::future::Future;
 use std::io::{BufRead, BufReader};

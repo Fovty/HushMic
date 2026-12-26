@@ -1,15 +1,17 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Live's last 10 seconds (the replay row under the picture): "Replay the
 //! last 10 seconds" (Stop while it plays) and "Hold to hear the original"
 //! ([`super::hold`]: a hold plays the original at the same moment while
 //! held, a tap latches it, and Space held anywhere on the page holds too).
-//! One line joins them when there is something to say: the measured
-//! result after a replay, a playback that failed, a take whose sides
-//! can't switch at the same moment. It stands right of the buttons, or
-//! under them where that is too narrow. Why Replay
-//! is off, and that nothing is saved, are the buttons' tooltips. While a
-//! replay plays, Live's picture is the take, its playhead on the
-//! playback's own clock. The level verdict goes to Live's controls
-//! ([`LevelShow`]).
+//! One line joins them when there is something to say: a playback or a
+//! capture that failed, a take whose sides can't switch at the same
+//! moment. It stands left of the buttons, or under them where that is too
+//! narrow. Why Replay is off, and that nothing is saved, are the buttons'
+//! tooltips. While a replay plays, Live's picture is the take, its
+//! playhead on the playback's own clock. The level verdict goes to Live's
+//! controls ([`LevelShow`]).
 //!
 //! While Live shows, the window keeps its own capture of the microphone
 //! (the Mic check backend, `crate::miccheck`): it holds the last 10
@@ -21,8 +23,9 @@ use std::sync::Arc;
 use eframe::egui::{self, pos2, Ui};
 
 use super::hold::{Hold, Kind};
+use super::status::{runs, stopped};
 use super::util::{self, rect};
-use super::{Cx, Feed};
+use super::{way_out, Cx, Feed};
 use crate::appstate::{AppState, Mode, Phase as EnginePhase};
 use crate::miccheck::demo;
 use crate::miccheck::spectrum::Picture;
@@ -64,7 +67,7 @@ pub trait Source {
     }
 }
 
-/// The boards' replay and level states, for screenshots.
+/// Replay and level states, for screenshots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
     Replaying,
@@ -137,7 +140,7 @@ pub struct Replay {
     prefill: usize,
     /// A mock source's microphone sends silence.
     silent: bool,
-    /// Screenshots: open on this board state.
+    /// Screenshots: open on this state.
     pub preset: Option<Preset>,
     /// Replay or Hold had the keyboard last frame (when the take goes and
     /// they turn disabled, the keyboard moves on).
@@ -254,7 +257,7 @@ impl Replay {
     }
 
     /// Before anything is drawn: the backend's facts, its newest view, and
-    /// the compare control's keys (a page Space tap is Replay/Stop).
+    /// the compare control's keys.
     pub fn begin(&mut self, ctx: &egui::Context, cx: &Cx<'_>, layer: egui::LayerId) -> View {
         let s = cx.state;
         let now = cx.now;
@@ -302,7 +305,7 @@ impl Replay {
             crate::ui::motion::repaint_in(ctx, std::time::Duration::from_millis(500));
         }
         // Replay/Stop switches once per key press: a held key's repeats
-        // would turn the replay on and off (ruling 3)
+        // would turn the replay on and off
         if self
             .replay_id
             .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
@@ -322,8 +325,8 @@ impl Replay {
         }
         // Space compares while a replay plays, and only then: it never
         // starts one (a Space by accident would loop the last 10 seconds
-        // through the speakers) and never stops one (ruling 3). A take
-        // that can't switch at the same moment switches sides on a tap.
+        // through the speakers) and never stops one. A take that can't
+        // switch at the same moment switches sides on a tap.
         let playing = v.phase == Phase::Replaying;
         let kind = hold_kind(&v);
         self.hold.space_off = !playing;
@@ -445,8 +448,7 @@ impl Replay {
                 .min_width(rw)
                 .enabled(has_take);
             if collecting(cx.state, v) {
-                // the take so far, under the disabled button (UX panel
-                // B1)
+                // the take so far, under the disabled button
                 let fill = rect(ix, iy, rw * v.collected, ROW_H);
                 ui.painter()
                     .rect_filled(fill, crate::ui::tokens::radius::SM, pal.surface_hover);
@@ -717,10 +719,20 @@ fn collecting(s: &AppState, v: &View) -> bool {
 fn waiting_line(s: &AppState, v: &View) -> Option<(String, String)> {
     let none = String::new;
     if !s.pipewire.reachable {
-        return Some((none(), tr!("mic-st-pipewire")));
+        let gone = if way_out::windows(s) {
+            tr!("mic-st-sound-gone-win")
+        } else {
+            tr!("mic-st-pipewire")
+        };
+        return Some((none(), gone));
     }
-    if s.mode != Mode::Off && s.engine.phase == EnginePhase::Down {
-        return Some((none(), tr!("mic-st-down")));
+    if stopped(s) {
+        let down = if way_out::windows(s) {
+            tr!("mic-st-down-win")
+        } else {
+            tr!("mic-st-down")
+        };
+        return Some((none(), down));
     }
     if s.mode == Mode::Off || v.phase == Phase::Blocked(Blocker::Off) {
         return Some((none(), tr!("mic-st-off")));
@@ -745,7 +757,7 @@ fn waiting_line(s: &AppState, v: &View) -> Option<(String, String)> {
 
 /// The row's line as it is drawn: its words (its name for screen
 /// readers), its lines of text, and whether it stands under the buttons
-/// (else right of them, each line right-aligned).
+/// (else left of them, each line right-aligned).
 struct Line {
     words: String,
     blocks: Vec<text::TextBlock>,
@@ -815,8 +827,8 @@ pub fn row_plan(room: f32, leads: (f32, f32), first: (f32, f32), second: f32) ->
     }
 }
 
-/// Replay and Stop share one width: the wider label, at least 232 px.
-/// Replay's width, under its long or its short label: Stop is as wide.
+/// The width Replay and Stop share: the wider of the two, Replay under its
+/// long or its short label.
 fn replay_width(ctx: &egui::Context, short: bool) -> f32 {
     let replay = if short {
         tr!("live-replay-short")
@@ -866,8 +878,8 @@ pub fn has_take(v: &View) -> bool {
 /// The level verdict for Live's controls: none while there is nothing to
 /// judge (off, starting, a silent microphone), and none while what apps
 /// hear isn't the cleaned microphone: muted, noise suppression off, the
-/// chosen microphone unplugged (UX panel B1: no "Sounds good" then; the
-/// picture and the header say the state).
+/// chosen microphone unplugged (no "Sounds good" then; the picture and
+/// the header say the state).
 ///
 /// `meter` is the verdict from the engine meter (Live's, warm from the
 /// recent past at once): it speaks while the take's own is still waiting,
@@ -880,7 +892,7 @@ pub fn level_show(s: &AppState, v: &View, meter: LevelVerdict) -> Option<LevelSh
             .is_some_and(|m| s.mic.devices.iter().any(|d| d.name == m && !d.present));
     if matches!(s.mode, Mode::Off | Mode::Mute | Mode::Bypass)
         || unplugged
-        || s.engine.phase != EnginePhase::Ready
+        || !runs(s)
         || matches!(
             v.phase,
             Phase::Connecting | Phase::MicProblem | Phase::Blocked(_)
@@ -927,7 +939,9 @@ fn hold_kind(v: &View) -> Kind {
 
 /// The daemon's facts for the backend.
 pub fn engine_info(s: &AppState) -> EngineInfo {
-    let engine = if s.mode == Mode::Off || s.engine.phase == EnginePhase::Down {
+    let ready = s.engine.phase == EnginePhase::Ready || way_out::unheard(s);
+    let down = s.engine.phase == EnginePhase::Down && !ready;
+    let engine = if s.mode == Mode::Off || down {
         Engine::Off
     } else {
         match s.mode {
@@ -936,7 +950,6 @@ pub fn engine_info(s: &AppState) -> EngineInfo {
             _ => Engine::Filtering,
         }
     };
-    let ready = s.engine.phase == EnginePhase::Ready;
     EngineInfo {
         engine,
         meter: if ready {
@@ -988,7 +1001,7 @@ fn blocked(info: &EngineInfo) -> Option<Phase> {
 }
 
 /// The last 10 seconds without a microphone, for mock windows and
-/// screenshots: the timeline's levels from the boards' keyboard clip, the
+/// screenshots: the timeline's levels from the keyboard demo clip, the
 /// picture from the made-up ten seconds of [`demo`]. Listening fills the
 /// take; a replay plays the frozen 10 s in a loop (the playhead moves)
 /// until Stop, the hold flips the side, and Stop shows the keyboard
@@ -1015,8 +1028,7 @@ pub struct DemoCheck {
     held_replay: bool,
 }
 
-/// A board state picked on its own plays its replay from the start; the
-/// board's shot is taken this far in (`board-shot.mjs --at 3000`).
+/// A state picked on its own shows its replay this far in.
 const PRESET_AT: f32 = 0.37;
 
 impl DemoCheck {
@@ -1234,7 +1246,7 @@ impl Source for DemoCheck {
                 self.held_replay = true;
             }
             Command::Hold(true) => {}
-            // a hold that started the replay ends it (UX panel round 2, A3)
+            // a hold that started the replay ends it
             Command::Hold(false) if self.view.holding && self.held_replay => self.end_replay(),
             Command::Hold(false) => self.view.holding = false,
             Command::Listen(l) => {
@@ -1383,7 +1395,7 @@ mod tests {
         let mut v = view_with(Phase::Result);
         v.result = Some(KEYBOARD_RESULT);
         assert_eq!(line(&r, &s, &v), None);
-        // not suppressing now: the result's claim goes (round 2, A6)
+        // not suppressing now: the result's claim goes
         for (mode, engine) in [(Mode::Bypass, Notice::Bypass), (Mode::Mute, Notice::Muted)] {
             let mut s = state(Scenario::OnNoApp);
             s.mode = mode;
@@ -1394,7 +1406,7 @@ mod tests {
         }
         // what replay waits for is its buttons' tooltip. A silent
         // microphone (3 s of zeros): the last 10 seconds may still hold
-        // speech, so it never says there was none (UX panel round 2, A17)
+        // speech, so it never says there was none
         let waits = |s: &AppState, v: &View| {
             assert_eq!(line(&r, s, v), None);
             Replay::replay_tip(s, v)
@@ -1509,6 +1521,17 @@ mod tests {
         let mut s = state(Scenario::OnInCall);
         s.mic.fallback = true;
         assert_eq!(word(&s, &v, good), "-", "on a stand-in");
+        // Windows, without a way to the apps: a microphone that HushMic
+        // hears is asked for a voice, one that is kept from it is not
+        use crate::appstate::mock::Windows;
+        v.level.verdict = LevelVerdict::Waiting;
+        let says = |w| word(&state(Scenario::Windows(w)), &v, LevelVerdict::Waiting);
+        for missing in [Windows::UsbMissing, Windows::CableMissing] {
+            assert_eq!(says(missing), "Say a few words", "{missing:?}");
+        }
+        for kept in [Windows::MicDeniedNoUsb, Windows::MicDeniedNoCable] {
+            assert_eq!(says(kept), "-", "{kept:?}");
+        }
     }
 
     /// A strength picked while a take stands still re-mixes what apps
@@ -1663,8 +1686,8 @@ mod tests {
         assert_eq!(v.result, Some(KEYBOARD_RESULT));
     }
 
-    /// First run's demo replay plays once, as its backend does (UX panel
-    /// round 2, A3), and a hold that started a replay ends it.
+    /// First run's demo replay plays once, as its backend does, and a
+    /// hold that started a replay ends it.
     #[test]
     fn the_demo_plays_once_when_asked_and_a_hold_ends_its_own_replay() {
         let s = state(Scenario::OnInCall);
@@ -1758,8 +1781,7 @@ mod tests {
         assert!(hearing_original(&w));
         pointer(&mut w, false);
         w.harness.run_steps(3);
-        // the hold started the replay: letting go ends it (UX panel round
-        // 2, A3), nothing loops on
+        // the hold started the replay: letting go ends it, nothing loops on
         assert!(!replaying(&w));
         assert!(w.harness.query_by_label("Stop").is_none());
         assert!(!pressed(&w));
@@ -2062,10 +2084,9 @@ mod tests {
         w.harness.get_by_label(HOLD).click_accesskit();
         w.harness.run_steps(2);
         assert!(!hold_pressed(&w));
-        // on again, a new take; the engine down (it failed or stopped):
-        // the page stays (round 3b, the problem in its notice), the
-        // backend hears the engine is off and drops its take, and the
-        // latch goes with it
+        // on again, a new take; the engine down (it failed or stopped): the
+        // page stays (the problem in its notice), the backend hears the
+        // engine is off and drops its take, and the latch goes with it
         w.at.set(4);
         w.harness.run_steps(3);
         take(&mut w);
@@ -2079,9 +2100,9 @@ mod tests {
         assert_eq!(backend.borrow().view(Vec::new()).listen, Listen::HushMic);
     }
 
-    /// R-D3: a hold that began on a take the backend still called seamless,
-    /// whose replay then froze as sequential, ends with nothing (no latch),
-    /// and the button works after it.
+    /// A hold that began on a take the backend still called seamless, whose
+    /// replay then froze as sequential, ends with nothing (no latch), and
+    /// the button works after it.
     #[test]
     fn a_hold_cut_short_by_a_sequential_freeze_counts_for_nothing() {
         use crate::miccheck::state::{CheckState, Event};
@@ -2227,9 +2248,9 @@ mod tests {
         assert!(!log.borrow().contains(&Command::Hold(true)));
     }
 
-    /// Ruling 3: page Space never starts a replay (a Space by accident
-    /// would loop the last 10 seconds through the speakers) and never
-    /// stops one; it compares while one plays.
+    /// Page Space never starts a replay (a Space by accident would loop
+    /// the last 10 seconds through the speakers) and never stops one;
+    /// it compares while one plays.
     #[test]
     fn page_space_compares_only_while_a_replay_plays() {
         let (mut w, log) = ready60();
@@ -2276,8 +2297,8 @@ mod tests {
         assert!(hearing_hushmic(&w));
     }
 
-    /// Ruling 3: a key held on a focused Replay/Stop switches it once; its
-    /// repeats don't turn the replay on and off.
+    /// A key held on a focused Replay/Stop switches it once; its repeats
+    /// don't turn the replay on and off.
     #[test]
     fn a_key_held_on_replay_switches_it_once() {
         for key in [egui::Key::Space, egui::Key::Enter] {
@@ -2827,7 +2848,8 @@ mod tests {
         w.harness.run_steps(2);
         assert_eq!(*log.borrow(), vec![Command::Listen(Listen::HushMic)]);
         assert!(!chosen(&w));
-        // page Space is Replay/Stop, once per press however long it's held
+        // Space on the focused Replay button presses it, once however long
+        // it's held
         log.borrow_mut().clear();
         w.harness.get_by_label("Replay the last 10 seconds").focus();
         w.harness.run_steps(2);

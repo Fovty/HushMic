@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The `watch` channel: a long-lived connection on the control socket over
 //! which the daemon pushes an [`AppState`] snapshot every time it changes.
 //! The window never polls.
@@ -23,9 +26,9 @@
 //! connections; the main loop publishes). Window side: [`Feed`].
 
 use crate::appstate::{AppState, PROTOCOL};
+use crate::sys::net::{self, Stream};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -130,7 +133,7 @@ struct Mailbox {
     cv: Condvar,
     /// The watcher's socket, to notice a reader that went away while
     /// nothing is being written to it.
-    peer: Option<UnixStream>,
+    peer: Option<Stream>,
 }
 
 #[derive(Default)]
@@ -149,7 +152,7 @@ enum Next {
 }
 
 impl Mailbox {
-    fn new(first: Option<(u64, Arc<str>)>, peer: Option<UnixStream>) -> Self {
+    fn new(first: Option<(u64, Arc<str>)>, peer: Option<Stream>) -> Self {
         Mailbox {
             slot: Mutex::new(Slot {
                 pending: first,
@@ -213,27 +216,12 @@ impl Mailbox {
         if self.is_closed() {
             return true;
         }
-        if self.peer.as_ref().is_some_and(peer_hung_up) {
+        if self.peer.as_ref().is_some_and(net::ended) {
             self.close();
             return true;
         }
         false
     }
-}
-
-/// The other end of `s` closed (a non-blocking peek reads end-of-stream).
-fn peer_hung_up(s: &UnixStream) -> bool {
-    use std::os::fd::AsRawFd;
-    let mut b = [0u8; 1];
-    let n = unsafe {
-        libc::recv(
-            s.as_raw_fd(),
-            b.as_mut_ptr().cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    n == 0
 }
 
 #[derive(Default)]
@@ -311,8 +299,8 @@ impl Hub {
 
     /// A clean quit: every watcher gets `{"event":"stopped"}` as its last
     /// line, and new ones are turned away. Waits up to `wait` for the
-    /// lines to go out (UX panel round 2, A10: a script tells a quit from
-    /// a crash, whose stream just ends).
+    /// lines to go out (a script tells a quit from a crash, whose stream
+    /// just ends).
     pub fn stop(&self, wait: Duration) {
         let watchers = {
             let mut p = self.lock();
@@ -340,7 +328,7 @@ impl Hub {
     /// Take over a connection that asked to `watch`: answer `ok`, send the
     /// current snapshot (or the first one once there is one), then every
     /// change, on a thread of its own.
-    pub fn subscribe(&self, stream: UnixStream) {
+    pub fn subscribe(&self, stream: Stream) {
         let mailbox = {
             let mut p = self.lock();
             if p.stopped {
@@ -366,7 +354,7 @@ impl Hub {
 }
 
 /// One watcher's writer: the mailbox's lines, keep-alives in between.
-fn serve(mut stream: UnixStream, mailbox: Arc<Mailbox>, beat: Arc<AtomicU64>, timeout: Duration) {
+fn serve(mut stream: Stream, mailbox: Arc<Mailbox>, beat: Arc<AtomicU64>, timeout: Duration) {
     let _ = stream.set_write_timeout(Some(timeout));
     let mut seq = 0;
     let mut ok = stream.write_all(b"ok\n").is_ok();
@@ -388,24 +376,30 @@ fn serve(mut stream: UnixStream, mailbox: Arc<Mailbox>, beat: Arc<AtomicU64>, ti
 /// `hushmic watch`: print every snapshot line (keep-alives left out) until
 /// the daemon goes away. A clean quit ends with `{"event":"stopped"}` and
 /// exit 0; a stream that just ends (a crash, a kill) with
-/// `{"event":"lost"}` and exit 1 (UX panel round 2, A10). Exit 2 when it
-/// is not running, 1 when it refused.
+/// `{"event":"lost"}` and exit 1. Exit 2 when it is not running, 1 when it
+/// refused.
 pub fn cli_follow(path: &Path, out: &mut impl Write) -> i32 {
-    use crate::control::NOT_RUNNING;
-    let stream = match crate::control::socket_is_ours(path)
-        .then(|| UnixStream::connect(path).ok())
-        .flatten()
-    {
-        Some(s) => s,
-        None => {
-            eprintln!("{NOT_RUNNING}");
-            return 2;
+    use crate::control::{hangs, unreachable, NOT_RUNNING, NO_REPLY};
+    if !net::is_ours(path) {
+        eprintln!("{NOT_RUNNING}");
+        return 2;
+    }
+    let stream = match Stream::connect(path) {
+        Ok(s) => s,
+        Err(e) => {
+            let (code, why) = unreachable(&e);
+            eprintln!("{why}");
+            return code;
         }
     };
     let mut writer = &stream;
     if writer.write_all(b"watch\n").is_err() {
         eprintln!("{NOT_RUNNING}");
         return 2;
+    }
+    if hangs(path) {
+        eprintln!("{NO_REPLY}");
+        return 1;
     }
     let mut lines = BufReader::new(&stream).lines();
     match lines.next() {
@@ -415,7 +409,7 @@ pub fn cli_follow(path: &Path, out: &mut impl Write) -> i32 {
             return 1;
         }
         _ => {
-            eprintln!("{}", crate::control::NO_REPLY);
+            eprintln!("{NO_REPLY}");
             return 1;
         }
     }
@@ -454,7 +448,7 @@ struct FeedInner {
     cv: Condvar,
     /// The live connection, so dropping the feed hangs up at once (the
     /// reader and the daemon's watcher slot go with it).
-    sock: Mutex<Option<UnixStream>>,
+    sock: Mutex<Option<Stream>>,
 }
 
 impl Drop for FeedInner {
@@ -597,10 +591,10 @@ fn follow(
     stall_after: Duration,
     wake: &(impl Fn() + Send + Sync),
 ) -> bool {
-    if !crate::control::socket_is_ours(path) {
+    if !net::is_ours(path) {
         return false;
     }
-    let Ok(mut stream) = UnixStream::connect(path) else {
+    let Ok(mut stream) = Stream::connect(path) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
@@ -701,7 +695,7 @@ mod tests {
         let on = mock::state(mock::Scenario::OnInCall);
         assert!(hub.publish(&on));
         assert!(!hub.publish(&on), "an unchanged state is not resent");
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = Stream::pair().unwrap();
         hub.subscribe(ours);
         let mut r = BufReader::new(theirs);
         assert_eq!(read_line(&mut r), "ok\n");
@@ -716,15 +710,15 @@ mod tests {
         assert_eq!(hub.watchers(), 1);
     }
 
-    /// UX panel round 2, A10: a clean quit ends every watch with
-    /// `stopped`; a watch asked for while quitting just closes.
+    /// A clean quit ends every watch with `stopped`; a watch asked for while
+    /// quitting just closes.
     #[test]
     fn a_clean_quit_ends_every_watch_with_stopped() {
         let hub = Hub::new();
         hub.publish(&mock::state(mock::Scenario::OnInCall));
         let mut readers = Vec::new();
         for _ in 0..2 {
-            let (ours, theirs) = UnixStream::pair().unwrap();
+            let (ours, theirs) = Stream::pair().unwrap();
             hub.subscribe(ours);
             let mut r = BufReader::new(theirs);
             assert_eq!(read_line(&mut r), "ok\n");
@@ -741,15 +735,14 @@ mod tests {
             assert!(last.state.is_none() && last.beat.is_none());
             assert_eq!(read_line(&mut r), "", "nothing after it");
         }
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = Stream::pair().unwrap();
         hub.subscribe(ours);
         assert_eq!(read_line(&mut BufReader::new(theirs)), "");
         assert_eq!(hub.watchers(), 0);
     }
 
-    /// UX panel round 2, A10: `hushmic watch` ends with `stopped` and exit
-    /// 0 on a clean quit, and with `lost` and exit 1 when the stream just
-    /// ends (a crash).
+    /// `hushmic watch` ends with `stopped` and exit 0 on a clean quit, and
+    /// with `lost` and exit 1 when the stream just ends (a crash).
     #[test]
     fn the_watch_command_tells_a_quit_from_a_crash() {
         let dir = std::env::temp_dir().join(format!("hushmic-watch-{}", std::process::id()));
@@ -760,7 +753,7 @@ mod tests {
         ] {
             let path = dir.join(format!("control-{clean}.sock"));
             let _ = std::fs::remove_file(&path);
-            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let listener = net::Listener::bind(&path).unwrap();
             let daemon = std::thread::spawn(move || {
                 let (mut s, _) = listener.accept().unwrap();
                 let mut req = String::new();
@@ -789,7 +782,7 @@ mod tests {
     #[test]
     fn a_watcher_that_subscribes_early_gets_the_first_snapshot() {
         let hub = Hub::new();
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = Stream::pair().unwrap();
         hub.subscribe(ours);
         let mut r = BufReader::new(theirs);
         assert_eq!(read_line(&mut r), "ok\n");
@@ -807,7 +800,7 @@ mod tests {
         // long that takes here: the writer may wait as long for it (the
         // daemon's 2 s drop of a stalled watcher is not this test's).
         let hub = Hub::with_write_timeout(Duration::from_secs(3600));
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = Stream::pair().unwrap();
         hub.subscribe(ours);
         // Nobody reads: publish far more than any socket buffer holds. A
         // publisher that waited for the reader would never finish (nobody
@@ -845,7 +838,7 @@ mod tests {
     fn a_closed_watcher_is_dropped() {
         let hub = Hub::new();
         hub.publish(&mock::state(mock::Scenario::OnInCall));
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = Stream::pair().unwrap();
         hub.subscribe(ours);
         drop(theirs);
         // The writer notices on its next write: a change or a keep-alive.
@@ -866,11 +859,11 @@ mod tests {
         let hub = Hub::new();
         let mut keep = Vec::new();
         for _ in 0..MAX_WATCHERS {
-            let (ours, theirs) = UnixStream::pair().unwrap();
+            let (ours, theirs) = Stream::pair().unwrap();
             hub.subscribe(ours);
             keep.push(theirs);
         }
-        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, theirs) = Stream::pair().unwrap();
         hub.subscribe(ours);
         let mut r = BufReader::new(theirs);
         assert!(read_line(&mut r).starts_with("err "));
@@ -921,8 +914,8 @@ mod tests {
         }
     }
 
-    /// The review's leak: feeds that are dropped must give their watcher
-    /// slots back at once, keep-alives or not, so a later window is served.
+    /// Feeds that are dropped must give their watcher slots back at once,
+    /// keep-alives or not, so a later window is served.
     #[test]
     fn dropped_feeds_free_their_watcher_slots() {
         let path = temp_sock("slots.sock");
@@ -946,14 +939,14 @@ mod tests {
     }
 
     /// A stand-in daemon on a real socket, one connection at a time.
-    fn fake_daemon(name: &str) -> (PathBuf, std::os::unix::net::UnixListener) {
+    fn fake_daemon(name: &str) -> (PathBuf, net::Listener) {
         let path = temp_sock(name);
         let _ = std::fs::remove_file(&path);
-        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let l = net::Listener::bind(&path).unwrap();
         (path, l)
     }
 
-    fn accept_watch(l: &std::os::unix::net::UnixListener) -> UnixStream {
+    fn accept_watch(l: &net::Listener) -> Stream {
         let (s, _) = l.accept().unwrap();
         let mut r = BufReader::new(s.try_clone().unwrap());
         assert_eq!(read_line(&mut r), "watch\n");
@@ -1015,7 +1008,7 @@ mod tests {
         s.write_all(encode(1, Some(&mock::state(mock::Scenario::OnInCall))).as_bytes())
             .unwrap();
         assert!(feed.wait_first(Duration::from_secs(5)).is_some());
-        let ping = |s: &mut UnixStream, beat: u64| {
+        let ping = |s: &mut Stream, beat: u64| {
             s.write_all(encode_ping(1, beat).as_bytes()).unwrap();
         };
         // The loop stays at beat 7: keep-alives go on, the beat does not

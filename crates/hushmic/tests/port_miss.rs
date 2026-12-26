@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A live mode change whose port write does not land restarts the chain
 //! only where its plugin has run and still ignores the control file. The
 //! plugin maps the file when it first starts (its reader word is unset
@@ -5,6 +8,7 @@
 //! manager did not take: it gets the value from the file once it starts.
 //! The real binary (`--headless`) against stand-in PipeWire tools whose
 //! `pw-cli set-param` always fails; its own test binary.
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -176,7 +180,7 @@ fn a_running_chain_that_ignores_its_control_file_restarts() {
     // The graph shows the chain running while the reader word stays unset:
     // the ports were the only way in. A restart renders the mute instead.
     // A wide deadline, polled: on a loaded CI runner the restart was
-    // decided and logged but not yet counted after 20 s (pipeline 7629).
+    // decided and logged but not yet counted after 20 s.
     let t = Instant::now();
     while env.chain_starts() < 2 && t.elapsed() < Duration::from_secs(45) {
         std::thread::sleep(Duration::from_millis(200));

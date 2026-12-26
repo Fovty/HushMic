@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The link from the DSP chain into the source host, off the main loop.
 //!
 //! `hushmic_source` lives in its own small host process that outlives the

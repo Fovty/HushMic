@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Shared helpers: locate the repo's development assets (provisioned by
 //! scripts/setup-assets.sh, absent on bare checkouts) and bring up the
 //! bundled ONNX Runtime. Tests self-skip when assets are missing.
@@ -28,8 +31,12 @@ pub fn model_path(name: &str) -> Option<PathBuf> {
 }
 
 /// Commit the repo's bundled runtime (AlreadyInitialized is fine — another
-/// test in this binary may have won). None = assets absent, caller skips.
+/// test in this binary may have won). None = assets absent, caller skips. On
+/// Windows it always does: the assets have no ONNX Runtime for it.
 pub fn init_dev_runtime() -> Option<()> {
+    if cfg!(windows) {
+        return None;
+    }
     let rt = repo_root().join("assets/lib/libonnxruntime.so");
     if !rt.exists() {
         if assert_assets() {
@@ -44,9 +51,15 @@ pub fn init_dev_runtime() -> Option<()> {
     Some(())
 }
 
-/// A ready `Denoiser` on the named dev model, or None to skip.
+/// A ready `Denoiser` on the named dev model, or None to skip. It runs ONNX;
+/// on Windows, without a runtime for that, the native engine.
 pub fn dev_denoiser(model: &str) -> Option<Denoiser> {
     let mp = model_path(model)?;
+    #[cfg(all(windows, feature = "native"))]
+    if hushmic_denoiser::native_supported() {
+        let auto = hushmic_denoiser::Inference::Auto;
+        return Some(Denoiser::native_from_file(mp, auto).expect("denoiser"));
+    }
     init_dev_runtime()?;
     Some(Denoiser::from_file(mp).expect("denoiser"))
 }

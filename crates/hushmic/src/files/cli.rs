@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `hushmic clean FILE…`: clean recordings from a terminal, in this
 //! process (no daemon), with the Files page's output and naming: the
 //! original's format next to it as `name (cleaned).ext`, never over a file,
@@ -6,7 +9,7 @@
 //! `--json` makes it one JSON object per file. On a terminal, how far each
 //! file is shows on stderr as it goes (`--quiet`: not).
 
-use super::cache::{bytes_needed, free_bytes, root_or_temp};
+use super::cache::{bytes_needed, root_or_temp};
 use super::decode::which;
 use super::engine::{init_runtime, EngineSpec};
 use super::ffmpeg::Ffmpeg;
@@ -220,6 +223,9 @@ pub struct Outcome {
     /// Written in the original's own format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same_format: Option<bool>,
+    /// A video saved as its sound alone (no ffmpeg).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sound_only: bool,
     /// The file is damaged: only this much was cleaned, in seconds to the
     /// millisecond.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -287,13 +293,22 @@ impl Outcome {
                 self.file
             ));
         }
-        if self.tracks_dropped > 0 {
-            n.push(format!(
-                "{}: only the first of its {} sound tracks is kept. Install ffmpeg to keep them all.",
-                self.file,
-                self.tracks + self.tracks_dropped
-            ));
-        }
+        let all = self.tracks + self.tracks_dropped;
+        let lost = match (self.sound_only, self.tracks_dropped > 0) {
+            (true, true) => Some(format!(
+                "only the first of its {all} sound tracks is saved, and not the picture. \
+                 Install ffmpeg to keep everything."
+            )),
+            (true, false) => Some(
+                "only its sound is saved, not the picture. Install ffmpeg to keep the picture."
+                    .into(),
+            ),
+            (false, true) => Some(format!(
+                "only the first of its {all} sound tracks is kept. Install ffmpeg to keep them all."
+            )),
+            (false, false) => None,
+        };
+        n.extend(lost.map(|l| format!("{}: {l}", self.file)));
         n
     }
 }
@@ -328,7 +343,7 @@ impl Progress {
         }
     }
 
-    /// The line for `what` (\"cleaning\") at `done` (0 to 1): the percent
+    /// The line for `what` ("cleaning") at `done` (0 to 1): the percent
     /// and, after 10 s, the time left at the speed so far.
     pub fn line(&self, what: &str, done: Option<f32>, elapsed: Duration) -> String {
         let mut l = format!("{}: {what}", self.label);
@@ -407,6 +422,7 @@ fn failed(file: &Path, problem: Problem, detail: String) -> Outcome {
         file: file.display().to_string(),
         output: None,
         same_format: None,
+        sound_only: false,
         damaged_at: None,
         reduced_quality: false,
         problem: Some(Why::Problem(problem)),
@@ -609,6 +625,7 @@ fn clean_tracks(file: &Path, s: &Setup, scratch: &Path, show: &mut Progress) -> 
             file: file.display().to_string(),
             output: Some(out.display().to_string()),
             same_format: Some(p.plan.same_format),
+            sound_only: p.plan.sound_only,
             damaged_at: damaged.map(|f| (f as f64 / 48.0).round() / 1000.0),
             reduced_quality: reduced,
             problem: None,
@@ -648,7 +665,7 @@ pub fn main(args: &[String]) -> i32 {
         }
     }
     // Beside a call, the microphone's engine comes first, as for the
-    // daemon's workers (C-1): idle priority, the efficiency cores.
+    // daemon's workers: idle priority, the efficiency cores.
     super::worker::step_aside();
     let cfg = crate::config::Config::load();
     let paths = crate::controller::Paths::resolve();
@@ -672,9 +689,9 @@ pub fn main(args: &[String]) -> i32 {
         ffmpeg: which("ffmpeg"),
         out: o.out.clone(),
         root: root_or_temp(),
-        free: free_bytes,
+        free: crate::sys::free_bytes,
     };
-    // What an earlier run that was interrupted left (C-2).
+    // What an earlier run that was interrupted left.
     super::jobs::sweep_stale(&setup.root);
     let (base, held) = match scratch_folder(&setup.root) {
         Ok(b) => b,
@@ -687,8 +704,7 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     // how far each file is, on a terminal
-    // SAFETY: isatty on a descriptor number.
-    let tty = unsafe { libc::isatty(libc::STDERR_FILENO) } == 1;
+    let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
     // folders open into their recordings, as a drop on the page does
     let g = super::gather::gather(&o.files, o.recursive);
     let mut failures = 0;
@@ -738,7 +754,7 @@ pub fn main(args: &[String]) -> i32 {
         let outcome = clean_one(file, &setup, &scratch, &mut show);
         let _ = std::fs::remove_dir_all(&scratch);
         // A damaged file's copy holds only what could be read: a script
-        // must not take it for the whole (C-4).
+        // must not take it for the whole.
         failures += usize::from(outcome.output.is_none() || outcome.damaged_at.is_some());
         if o.json {
             println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
@@ -876,6 +892,10 @@ pub fn open_files(args: &[String]) -> i32 {
         }
     }
     if failed < args.len() {
+        // The user clicked on a file, and this process came of it: the one
+        // with the window may come to the front instead.
+        #[cfg(windows)]
+        crate::win::front::pass_on();
         let _ = client_run(&["files".to_string(), "open".into()]);
     }
     i32::from(failed > 0 || !g.empty.is_empty())
@@ -901,28 +921,23 @@ pub fn keep_start_log_small() {
     let _ = std::thread::Builder::new()
         .name("start-log".into())
         .spawn(|| loop {
-            trim_if_large(libc::STDERR_FILENO, START_LOG_CAP);
+            trim_if_large(&start_log(), START_LOG_CAP);
             std::thread::sleep(std::time::Duration::from_secs(60));
         });
 }
 
-/// Empty the regular file behind `fd` once it is larger than `cap`.
-fn trim_if_large(fd: libc::c_int, cap: u64) -> bool {
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: fstat and ftruncate on a descriptor, no memory handed over
-    // but the zeroed stat.
-    unsafe {
-        libc::fstat(fd, &mut st) == 0
-            && st.st_mode & libc::S_IFMT == libc::S_IFREG
-            && st.st_size as u64 > cap
-            && libc::ftruncate(fd, 0) == 0
-    }
+/// Empty the regular file at `path` once it is larger than `cap`.
+fn trim_if_large(path: &Path, cap: u64) -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| Ok((f.metadata()?, f)))
+        .is_ok_and(|(m, f)| m.is_file() && m.len() > cap && f.set_len(0).is_ok())
 }
 
 /// `hushmic --tray` in a session of its own, so it outlives this process.
 /// Its output goes to [`start_log`], so a start that fails says why.
 fn start_detached() -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     let log = start_log();
     let out = log
@@ -950,13 +965,7 @@ fn start_detached() -> std::io::Result<()> {
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
-    // SAFETY: one plain syscall between fork and exec.
-    unsafe {
-        c.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    crate::sys::detach(&mut c);
     c.spawn().map(drop)
 }
 
@@ -1000,7 +1009,11 @@ mod tests {
             &["--strength", "loud", "a.wav"][..],
             &["--model", "big", "a.wav"][..],
             &["--json"][..],
-            &["a.wav", "--out", "/etc/hostname"][..],
+            &[
+                "a.wav",
+                "--out",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+            ][..],
             &["a.wav", "--fast"][..],
             &["a.wav", "--strength"][..],
         ] {
@@ -1014,6 +1027,7 @@ mod tests {
             file: "talk.m4a".into(),
             output: Some("talk (cleaned).m4a".into()),
             same_format: Some(true),
+            sound_only: false,
             damaged_at: None,
             reduced_quality: false,
             problem: None,
@@ -1028,6 +1042,7 @@ mod tests {
         assert!(o.notes().is_empty());
         let json = serde_json::to_string(&o).unwrap();
         assert!(!json.contains("reduced"), "{json}");
+        assert!(!json.contains("sound_only"), "{json}");
         // the track fields always, defaults too (a stable schema)
         assert!(
             json.ends_with(
@@ -1052,7 +1067,22 @@ mod tests {
             o.notes(),
             ["talk.m4a: only the first of its 2 sound tracks is kept. Install ffmpeg to keep them all."]
         );
+        // and a video's sound alone (no ffmpeg either)
+        o.sound_only = true;
+        assert_eq!(
+            o.notes(),
+            ["talk.m4a: only the first of its 2 sound tracks is saved, and not the picture. Install ffmpeg to keep everything."]
+        );
         o.tracks_dropped = 0;
+        assert_eq!(
+            o.notes(),
+            ["talk.m4a: only its sound is saved, not the picture. Install ffmpeg to keep the picture."]
+        );
+        assert!(serde_json::to_string(&o)
+            .unwrap()
+            .contains(r#""sound_only":true"#));
+        o.sound_only = false;
+        assert!(o.notes().is_empty());
         o.damaged_at = Some(192.4);
         assert_eq!(
             o.line(),
@@ -1092,8 +1122,8 @@ mod tests {
         assert_eq!(p.line("cleaning", None, at(30)), "[2/5] talk.m4a: cleaning");
     }
 
-    /// SF-C3: a save after a long clean counts from when saving began
-    /// (it said "about 55 min left" for a 33 s save).
+    /// A save after a long clean counts from when saving began (it said
+    /// "about 55 min left" for a 33 s save).
     #[test]
     fn the_time_left_is_the_steps_own() {
         let mut p = Progress::new(true, "long.wav".into());
@@ -1172,7 +1202,6 @@ mod tests {
     #[test]
     fn the_start_log_starts_over_once_it_is_large() {
         use std::io::Write;
-        use std::os::fd::AsRawFd;
         let p = std::env::temp_dir().join(format!("hushmic-start-log-{}", std::process::id()));
         let _ = std::fs::remove_file(&p);
         let mut f = std::fs::OpenOptions::new()
@@ -1181,15 +1210,16 @@ mod tests {
             .open(&p)
             .unwrap();
         f.write_all(&[b'x'; 100]).unwrap();
-        assert!(!trim_if_large(f.as_raw_fd(), 100), "at the cap: kept");
+        assert!(!trim_if_large(&p, 100), "at the cap: kept");
         f.write_all(b"y").unwrap();
-        assert!(trim_if_large(f.as_raw_fd(), 100));
+        assert!(trim_if_large(&p, 100));
         // Appending goes on at the new end, with no hole before it.
         f.write_all(b"after\n").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"after\n");
-        // Not a file (a terminal, a pipe, /dev/null): left alone.
-        let null = std::fs::File::open("/dev/null").unwrap();
-        assert!(!trim_if_large(null.as_raw_fd(), 0));
-        let _ = std::fs::remove_file(p);
+        // Not a file, or none there: left alone.
+        #[cfg(unix)]
+        assert!(!trim_if_large(Path::new("/dev/null"), 0));
+        let _ = std::fs::remove_file(&p);
+        assert!(!trim_if_large(&p, 0));
     }
 }

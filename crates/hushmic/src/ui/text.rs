@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Text in CSS line boxes.
 //!
-//! The boards set every line in a line box (`line-height`), with the glyphs
-//! centred in it by half-leading. egui puts the baseline one ascent below
-//! the row top, so a block is laid out with the style's line height and
-//! painted where Chrome would put its baseline ([`Type::half_leading_at`]).
+//! CSS sets every line in a line box (`line-height`), with the glyphs centred
+//! in it by half-leading. egui puts the baseline one ascent below the row
+//! top, so a block is laid out with the style's line height and painted
+//! where Chrome would put its baseline ([`Type::half_leading_at`]).
 //!
 //! Lines break where Chrome breaks them: greedy, at spaces, measured with the
 //! exact CSS widths, the space a line ends on hanging past the edge. The kit
@@ -35,7 +38,7 @@ pub struct TextBlock {
     /// readers get.
     source: String,
     /// Each line ends at the block's right edge ([`TextBlock::right`]).
-    right: bool,
+    align: egui::Align,
 }
 
 impl TextBlock {
@@ -65,7 +68,7 @@ impl TextBlock {
             ty,
             width,
             source,
-            right: false,
+            align: egui::Align::LEFT,
         }
     }
 
@@ -73,14 +76,23 @@ impl TextBlock {
     /// (`text-align: right`): a wrapped line under a right-anchored first
     /// one ends where it ends.
     pub fn right(self, ctx: &egui::Context) -> TextBlock {
-        if self.right {
+        self.aligned(ctx, egui::Align::RIGHT)
+    }
+
+    /// The same lines, each in the block's middle (`text-align: center`).
+    pub fn centered(self, ctx: &egui::Context) -> TextBlock {
+        self.aligned(ctx, egui::Align::Center)
+    }
+
+    fn aligned(self, ctx: &egui::Context, align: egui::Align) -> TextBlock {
+        if self.align == align {
             return self;
         }
         let mut job = (*self.galley.job).clone();
-        job.halign = egui::Align::RIGHT;
+        job.halign = align;
         TextBlock {
             galley: ctx.fonts_mut(|f| f.layout_job(job)),
-            right: true,
+            align,
             ..self
         }
     }
@@ -112,8 +124,9 @@ impl TextBlock {
 
     /// Paint with the line boxes' top-left at `top_left`.
     pub fn paint(&self, painter: &Painter, top_left: Pos2) -> Rect {
-        // right-aligned rows end at the galley's x = 0
-        let x = if self.right { self.width } else { 0.0 };
+        // the galley's x = 0 is where its rows end (right-aligned) or
+        // have their middle (centred)
+        let x = self.width * self.align.to_factor();
         let pos = top_left + egui::vec2(x, self.ty.half_leading_at(painter.pixels_per_point()));
         painter.galley(pos, self.galley.clone(), Color32::PLACEHOLDER);
         Rect::from_min_size(top_left, self.size())
@@ -297,11 +310,10 @@ pub fn width(_ctx: &egui::Context, text: &str, ty: Type) -> f32 {
 /// directly,** so it still hears the noise."). All spans share the first
 /// span's line height.
 ///
-/// One emphasis rule (UX panel D2): a medium lead in ink says what is
-/// happening (a problem, a notice, a replay playing, the level's word),
-/// at the start of its line, and the rest of the line is the regular
-/// muted body. A line that only explains (nothing is happening) is one
-/// weight.
+/// One emphasis rule: a medium lead in ink says what is happening (a
+/// problem, a notice, a replay playing, the level's word), at the start of
+/// its line, and the rest of the line is the regular muted body. A line
+/// that only explains (nothing is happening) is one weight.
 #[derive(Default)]
 pub struct Rich {
     job: LayoutJob,
@@ -395,6 +407,44 @@ mod tests {
             // painted at x = 0, each line ends at the block's right
             for e in ends(&right, right.width) {
                 assert!((e - w).abs() <= 1.0, "{e} vs {w}");
+            }
+        });
+    }
+
+    /// `centered`: every line has its middle in the block's.
+    #[test]
+    fn centred_lines_have_one_middle() {
+        let ctx = egui::Context::default();
+        super::super::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let text = "Check that it opens in another app, then choose it again.";
+            let left = layout(ctx, text, Type::CAP, Color32::WHITE, 200.0);
+            let middle = left.clone().centered(ctx);
+            assert!(middle.rows() >= 2);
+            assert_eq!((middle.size(), middle.text()), (left.size(), left.text()));
+            for r in &middle.galley.rows {
+                // painted at x = 0
+                let x = middle.width / 2.0 + r.rect().center().x;
+                assert!((x - middle.width / 2.0).abs() <= 1.0, "{x}");
+            }
+        });
+    }
+
+    /// The fonts have no thin space: egui draws a narrower space, and as
+    /// wide it is measured.
+    #[test]
+    fn a_thin_space_is_measured_as_it_is_drawn() {
+        let ctx = egui::Context::default();
+        super::super::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            for ty in [Type::CAP, Type::MONO] {
+                let one = layout(ctx, "38\u{2009}%", ty, Color32::WHITE, f32::INFINITY);
+                let drawn = one.galley.size().x;
+                assert!(
+                    (one.size().x - drawn).abs() <= 1.0,
+                    "{} {drawn}",
+                    one.size().x
+                );
             }
         });
     }

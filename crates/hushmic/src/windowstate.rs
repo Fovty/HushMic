@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The small state file the daemon keeps for the window: the page last
 //! shown, first run's step, and whether the first-start beam is used up.
 //! Not the user's config (nothing here is a setting), and only the daemon
@@ -15,11 +18,7 @@ use std::path::PathBuf;
 pub const FIRST_RUN_STEPS: u8 = 3;
 
 pub fn path() -> PathBuf {
-    let dirs = directories::ProjectDirs::from("io", "hushmic", "hushmic").expect("home dir");
-    dirs.state_dir()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| dirs.data_local_dir().to_path_buf())
-        .join("window.json")
+    crate::dirs::state().join("window.json")
 }
 
 /// The saved state; None when there is no (readable) file.
@@ -118,7 +117,7 @@ mod tests {
         let upgrade = at_start(None, true);
         assert_eq!(upgrade.first_run_step, None);
         assert_eq!(fresh_page(&upgrade, false), Page::Live);
-        // files clean or wait to be saved: back on Files (B11)
+        // files clean or wait to be saved: back on Files
         assert_eq!(fresh_page(&upgrade, true), Page::Files);
     }
 

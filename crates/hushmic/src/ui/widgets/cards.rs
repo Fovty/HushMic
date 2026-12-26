@@ -1,7 +1,9 @@
-//! Surfaces and small parts: the figure (`.hm-app-figure`), groups of rows
-//! (`.hm-app-group`), notes (`.hm-app-note`), chips,
-//! key chips, links, pick cards, the level meter, first run's step dots and
-//! tick circles.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Surfaces and small parts: the figure, groups of rows, notes, chips, key
+//! chips, links, pick cards, the level meter, first run's step dots and tick
+//! circles.
 
 use eframe::egui::{
     self, pos2, vec2, Color32, CornerRadius, Frame, Id, InnerResponse, Margin, Painter, Pos2, Rect,
@@ -17,10 +19,10 @@ use super::super::text::{self, Rich};
 use super::super::tokens::radius;
 use super::{focus_ring, hovered, lerp_color, set_backdrop, shows_focus};
 
-/// The card (UX panel D1, one style on every page): `card_fill` in a
-/// `line` hairline, 12 px radius. The fill alone, as a shape: a figure
-/// painted by hand reserves its place under its content and sets it once
-/// its height is known.
+/// The card (one style on every page): `card_fill` in a `line` hairline,
+/// 12 px radius. The fill alone, as a shape: a figure painted by hand
+/// reserves its place under its content and sets it once its height is
+/// known.
 pub fn card_fill_shape(rect: Rect, pal: &super::super::tokens::Palette) -> Shape {
     let fill = Shape::rect_filled(rect, radius::MD, pal.card_fill());
     match pal.card_shadow() {
@@ -43,8 +45,8 @@ pub fn card_edge(p: &Painter, rect: Rect, pal: &super::super::tokens::Palette) {
     );
 }
 
-/// `.hm-app-figure`: a card (`card_fill`, `line` border, 12 px radius) and
-/// the frame light along its top edge (12 % to 88 %, fading in and out).
+/// The figure: a card (`card_fill`, `line` border, 12 px radius) and the
+/// frame light along its top edge (12 % to 88 %, fading in and out).
 pub fn figure<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     let pal = super::super::kit(ui.ctx()).pal;
     let r = Frame::new()
@@ -125,8 +127,8 @@ impl GroupUi<'_> {
     }
 }
 
-/// `.hm-app-group`: rows on a card (`card_fill`, `line` border, 12 px
-/// radius), a `line` hairline between rows.
+/// A group: rows on a card (`card_fill`, `line` border, 12 px radius), a
+/// `line` hairline between rows.
 pub fn group<R>(ui: &mut Ui, add: impl FnOnce(&mut GroupUi<'_>) -> R) -> InnerResponse<R> {
     let pal = super::super::kit(ui.ctx()).pal;
     Frame::new()
@@ -153,9 +155,8 @@ pub enum NoteKind {
     Info,
 }
 
-/// `.hm-app-note`: a 16 px icon and a sentence (`lead` in ink 500, then
-/// `body` in ink-muted), with an optional link under it. Returns the
-/// link's response.
+/// A note: a 16 px icon and a sentence (`lead` in ink 500, then `body` in
+/// ink-muted), with an optional link under it. Returns the link's response.
 pub fn note(
     ui: &mut Ui,
     kind: NoteKind,
@@ -163,12 +164,29 @@ pub fn note(
     body: &str,
     link_label: Option<&str>,
 ) -> Option<Response> {
+    note_with(ui, kind, lead, body, |ui| {
+        link_label.map(|l| {
+            ui.add_space(4.0);
+            link(ui, l, false, false)
+        })
+    })
+    .1
+}
+
+/// [`note`] with anything under its words (`under`): a button. Returns the
+/// words' response, and what `under` returned.
+pub fn note_with<R>(
+    ui: &mut Ui,
+    kind: NoteKind,
+    lead: &str,
+    body: &str,
+    under: impl FnOnce(&mut Ui) -> R,
+) -> (Response, R) {
     let pal = super::super::kit(ui.ctx()).pal;
     let (icon, c) = match kind {
         NoteKind::Warn => (Icon::Warn, pal.warn),
         NoteKind::Info => (Icon::Info, pal.ink_muted),
     };
-    let mut out = None;
     Frame::new()
         .fill(pal.surface_raised)
         .stroke(Stroke::new(1.0_f32, pal.line))
@@ -199,21 +217,19 @@ pub fn note(
                     let block = rich
                         .span(body, Type::CAP, pal.ink_muted)
                         .layout(ui.ctx(), w - 24.0);
-                    text::show(ui, block);
-                    if let Some(l) = link_label {
-                        ui.add_space(4.0);
-                        out = Some(link(ui, l, false, false));
-                    }
-                });
-            });
-        });
-    out
+                    let words = text::show(ui, block);
+                    (words, under(ui))
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
 }
 
-/// `.hm-app-chip`: a command in mono 12 on `surface-raised`, `line` border,
-/// 4 px radius. `height` is the outer height: the boards' CSS height is the
-/// content box, so it is that plus the two borders (24 → 26, Shortcuts'
-/// `height: 30px` → 32).
+/// A chip: a command in mono 12 on `surface-raised`, `line` border, 4 px
+/// radius. `height` is the outer height: a CSS height is the content box's,
+/// so it is that plus the two borders (24 → 26, Shortcuts' 30 → 32).
 pub fn chip(ui: &mut Ui, label: &str, height: f32) -> Response {
     let pal = super::super::kit(ui.ctx()).pal;
     let b = text::layout(ui.ctx(), label, Type::MONO, pal.ink, f32::INFINITY);
@@ -236,9 +252,9 @@ pub fn chip(ui: &mut Ui, label: &str, height: f32) -> Response {
 /// How long a copied chip says "Copied".
 pub const COPIED_SECS: f64 = 1.5;
 
-/// A command chip that copies itself (UX panel B15): a click (or Space /
-/// Enter) puts `label` on the clipboard and the chip says "Copied" for
-/// [`COPIED_SECS`], at the same width. A button named by the command.
+/// A command chip that copies itself: a click (or Space / Enter) puts
+/// `label` on the clipboard and the chip says "Copied" for [`COPIED_SECS`],
+/// at the same width. A button named by the command.
 pub fn copy_chip(ui: &mut Ui, label: &str, height: f32) -> Response {
     let ctx = ui.ctx().clone();
     let k = super::super::kit(&ctx);
@@ -300,14 +316,24 @@ pub fn copy_chip(ui: &mut Ui, label: &str, height: f32) -> Response {
     resp
 }
 
-/// `.hm-app-kbd`: the desktop's key text exactly as it sends it, one chip,
+fn kbd_text(ctx: &egui::Context, keys: &str) -> text::TextBlock {
+    let ink = super::super::kit(ctx).pal.ink;
+    text::layout_elided(ctx, keys, Type::MONO, ink, 200.0 - 18.0)
+}
+
+/// The width of [`kbd`]'s chip.
+pub fn kbd_width(ctx: &egui::Context, keys: &str) -> f32 {
+    (kbd_text(ctx, keys).size().x + 18.0).min(200.0)
+}
+
+/// A key chip: the desktop's key text exactly as it sends it, one chip,
 /// never split, shortened with "…" past 200 px. 26 px tall, `line-strong`
 /// border.
 pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
     let pal = super::super::kit(ui.ctx()).pal;
-    let b = text::layout_elided(ui.ctx(), keys, Type::MONO, pal.ink, 200.0 - 18.0);
+    let b = kbd_text(ui.ctx(), keys);
     let (rect, resp) =
-        ui.allocate_exact_size(vec2((b.size().x + 18.0).min(200.0), 26.0), Sense::hover());
+        ui.allocate_exact_size(vec2(kbd_width(ui.ctx(), keys), 26.0), Sense::hover());
     let p = ui.painter();
     p.rect(
         rect,
@@ -322,8 +348,8 @@ pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
     resp
 }
 
-/// `.hm-app-link`: 500 13/18 ink, underlined in `line-strong` 3 px below
-/// the baseline (ink on hover); `external` adds the 14 px arrow 6 px after;
+/// A link: 500 13/18 ink, underlined in `line-strong` 3 px below the
+/// baseline (ink on hover); `external` adds the 14 px arrow 6 px after;
 /// `quiet` is ink-muted.
 pub fn link(ui: &mut Ui, label: &str, external: bool, quiet: bool) -> Response {
     let kit = super::super::kit(ui.ctx());
@@ -341,7 +367,7 @@ pub fn link(ui: &mut Ui, label: &str, external: bool, quiet: bool) -> Response {
     let l = label.to_owned();
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, &l));
     let p = ui.painter();
-    // no transition on the boards: the underline changes at once
+    // no transition: the underline changes at once
     let hov = if hovered(&resp) { 1.0 } else { 0.0 };
     b.paint(p, rect.min);
     // the underline under each row of the text
@@ -374,11 +400,11 @@ pub fn link(ui: &mut Ui, label: &str, external: bool, quiet: bool) -> Response {
     resp
 }
 
-/// `.hm-app-pick`: a radio card (first run's microphone list): a 16 px radio,
-/// the name (label) and a note (caption); selected has an `ink` border on
+/// A pick: a radio card (first run's microphone list): a 16 px radio, the
+/// name (label) and a note (caption); selected has an `ink` border on
 /// `surface-raised`.
 pub fn pick(ui: &mut Ui, selected: bool, name: &str, note: &str) -> Response {
-    pick_with(ui, selected, name, note, Sense::click(), None)
+    pick_with(ui, selected, name, None, note, Sense::click(), None)
 }
 
 /// How a pick was chosen: an arrow key (the highlight moved; debounce the
@@ -432,7 +458,10 @@ pub struct PickGroup {
     id: Id,
     /// One id per pick, from its item's key (also the pick's widget id).
     keys: Vec<Id>,
+    /// The confirmed pick.
+    selected: usize,
     hl: usize,
+    enabled: bool,
     now: f64,
     st: PickState,
     focus_now: Option<Id>,
@@ -475,12 +504,26 @@ impl PickGroup {
         PickGroup {
             id,
             keys,
+            selected,
             hl,
+            enabled: true,
             now,
             st,
             focus_now: None,
             choice: None,
         }
+    }
+
+    /// Disabled: the whole group at 40 % like a disabled button, out of the
+    /// tab order, taking neither a click nor a key; the confirmed pick still
+    /// shows. A highlight that was ahead of it goes back.
+    pub fn enabled(mut self, on: bool) -> Self {
+        self.enabled = on;
+        if !on {
+            self.st.pending = None;
+            self.hl = self.selected;
+        }
+        self
     }
 
     /// The highlighted pick (shown as chosen).
@@ -490,14 +533,34 @@ impl PickGroup {
 
     /// Pick `i` of the group.
     pub fn pick(&mut self, ui: &mut Ui, i: usize, name: &str, note: &str) -> Response {
+        self.pick_with_state(ui, i, name, None, note)
+    }
+
+    /// [`Self::pick`], with how its item stands (`state`, a word or two) at
+    /// the end of the name's line.
+    pub fn pick_with_state(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        name: &str,
+        state: Option<&str>,
+        note: &str,
+    ) -> Response {
         let on = i == self.hl;
         let key = self
             .keys
             .get(i)
             .copied()
             .unwrap_or(self.id.with(("pick", i)));
-        let sense = if on { Sense::click() } else { Sense::CLICK };
-        let resp = pick_with(ui, on, name, note, sense, Some(key));
+        let sense = match (self.enabled, on) {
+            (true, true) => Sense::click(),
+            (true, false) => Sense::CLICK,
+            (false, _) => Sense::hover(),
+        };
+        let resp = pick_with(ui, on, name, state, note, sense, Some(key));
+        if !self.enabled {
+            return resp;
+        }
         if on && self.st.focus.is_some_and(|f| f != key) && !resp.has_focus() {
             // the highlight moved under the keyboard (or its item left the
             // list): focus goes with it
@@ -543,21 +606,34 @@ impl PickGroup {
     }
 }
 
+/// Without a click in its `sense` the pick is disabled.
 fn pick_with(
     ui: &mut Ui,
     selected: bool,
     name: &str,
+    state: Option<&str>,
     note: &str,
     sense: Sense,
     id: Option<Id>,
 ) -> Response {
     let kit = super::super::kit(ui.ctx());
     let pal = kit.pal;
+    let able = sense.senses_click();
     let w = ui.available_width();
     let tw = w - 32.0 - 2.0 - 16.0 - 12.0;
-    let nb = text::layout(ui.ctx(), name, Type::LABEL, pal.ink, tw);
+    let sb = state.map(|s| text::layout(ui.ctx(), s, Type::CAP, pal.ink_subtle, tw));
+    // the name breaks its line before the word at the end of it; a word that
+    // leaves it less than half the line goes under it
+    let beside = sb.as_ref().map_or(0.0, |b| b.size().x + 12.0);
+    let under = beside > tw / 2.0;
+    let nw = if under { tw } else { tw - beside };
+    let nb = text::layout(ui.ctx(), name, Type::LABEL, pal.ink, nw);
     let cb = text::layout(ui.ctx(), note, Type::CAP, pal.ink_subtle, tw);
-    let h = 1.0 + 12.0 + nb.size().y + 2.0 + cb.size().y + 12.0 + 1.0;
+    let mut below = nb.size().y + 2.0;
+    if let Some(sb) = sb.as_ref().filter(|_| under) {
+        below += sb.size().y + 2.0;
+    }
+    let h = 1.0 + 12.0 + below + cb.size().y + 12.0 + 1.0;
     let (rect, resp) = match id {
         Some(id) => {
             let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
@@ -566,15 +642,18 @@ fn pick_with(
         None => ui.allocate_exact_size(vec2(w, h), sense),
     };
     let n = name.to_owned();
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, &n));
-    // the card's second line is its description: screen readers read it
-    // after the name (UX panel round 2, A34)
-    if !note.is_empty() {
-        let d = note.to_owned();
-        super::a11y(ui.ctx(), resp.id, |n| n.set_description(d));
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, able, selected, &n));
+    // how it stands and the card's second line are its description: screen
+    // readers read it after the name
+    let about = match state {
+        Some(state) => format!("{state}. {note}"),
+        None => note.to_owned(),
+    };
+    if !about.is_empty() {
+        super::a11y(ui.ctx(), resp.id, |n| n.set_description(about));
     }
-    // no transition on the boards: the border changes at once
-    let hov = if hovered(&resp) { 1.0 } else { 0.0 };
+    // no transition: the border changes at once
+    let hov = if able && hovered(&resp) { 1.0 } else { 0.0 };
     let border = if selected {
         pal.ink
     } else {
@@ -593,23 +672,38 @@ fn pick_with(
         Stroke::new(1.0_f32, border),
         StrokeKind::Inside,
     );
-    let rc = pos2(rect.left() + 17.0 + 8.0, rect.top() + 13.0 + 2.0 + 8.0);
+    let top = rect.top() + 13.0;
+    let rc = pos2(rect.left() + 17.0 + 8.0, top + 2.0 + 8.0);
     radio(p, rc, selected, &pal);
     let tx = rect.left() + 17.0 + 16.0 + 12.0;
-    nb.paint(p, pos2(tx, rect.top() + 13.0));
-    cb.paint(p, pos2(tx, rect.top() + 13.0 + nb.size().y + 2.0));
+    nb.paint(p, pos2(tx, top));
+    if let Some(sb) = sb {
+        let at = if under {
+            pos2(tx, top + nb.size().y + 2.0)
+        } else {
+            let y = top + (Type::LABEL.line - Type::CAP.line) / 2.0;
+            pos2(rect.right() - 17.0 - sb.size().x, y)
+        };
+        sb.paint(p, at);
+    }
+    cb.paint(p, pos2(tx, top + below));
+    if !able {
+        // the surface behind it, over the whole card, leaves 40 % of it
+        let veil = super::backdrop(ui).gamma_multiply(0.6);
+        p.rect_filled(rect, radius::MD, veil);
+    }
     if shows_focus(&kit, &resp) {
         focus_ring(p, rect, radius::MD, pal.focus_ring());
     }
     resp
 }
 
-/// A 16 px radio mark: Chrome's native radio with `accent-color: ink`, as
-/// the boards show it, measured: checked is a 1 px ink ring, a gap (white,
-/// or #3b3b3b when the accent is light) and an ink dot 4.8 px in radius;
-/// unchecked is white in a 1 px #767676 ring. In dark, unchecked is a dark
-/// control (design call; the boards' white disc is Chrome's light scheme):
-/// `surface` in a `line-strong` ring, the control border that keeps 3:1.
+/// A 16 px radio mark: Chrome's native radio with `accent-color: ink`,
+/// measured: checked is a 1 px ink ring, a gap (white, or #3b3b3b when the
+/// accent is light) and an ink dot 4.8 px in radius; unchecked is white in
+/// a 1 px #767676 ring. In dark, unchecked is a dark control (a white disc
+/// is Chrome's light scheme): `surface` in a `line-strong` ring, the control
+/// border that keeps 3:1.
 pub fn radio(p: &Painter, c: Pos2, on: bool, pal: &super::super::Palette) {
     if on {
         let gap = if pal.is_dark() {
@@ -629,9 +723,9 @@ pub fn radio(p: &Painter, c: Pos2, on: bool, pal: &super::super::Palette) {
     }
 }
 
-/// The design system's level meter (`.hm-meter`), as first run uses it: a
-/// mono label in a 56 px column, then `cells` cells (gap 3, 14 px tall,
-/// 2 px radius) lit up to `level` in `ink-muted` (raw) or the accent.
+/// The level meter, as first run uses it: a mono label in a 56 px column,
+/// then `cells` cells (gap 3, 14 px tall, 2 px radius) lit up to `level` in
+/// `ink-muted` (raw) or the accent.
 pub fn level_meter(ui: &mut Ui, label: &str, level: f32, cells: usize, filtered: bool) -> Response {
     let pal = super::super::kit(ui.ctx()).pal;
     let w = ui.available_width();

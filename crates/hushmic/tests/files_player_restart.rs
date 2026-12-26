@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Playing a file where `pw-cat` cannot play from a pipe: the restart
 //! player takes over from the playhead and plays WAVs of the mix through
 //! `pw-play`, starting over on a seek or a hold, and waiting at the end of
@@ -5,6 +8,7 @@
 //! once, `pw-play` keeps a copy of each WAV it is given and "plays" for as
 //! long as its mode file says, or until the test lets it go. The tests take
 //! turns (they share the scripts and the process-wide restart switch).
+#![cfg(unix)]
 
 use hushmic::appstate::{FileJob, JobState};
 use hushmic::files::cache::Cache;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `hushmic clean FILE…` as a user runs it: the cleaned files land next to
 //! the originals (or in `--out`), never over a file; one line per file, or
 //! one JSON object with `--json`; exit 0 when all are cleaned, 1 when one
@@ -12,8 +15,9 @@ fn root() -> PathBuf {
 }
 
 fn assets() -> bool {
-    let ok = root().join("assets/models/dpdfnet2_48khz_hr.onnx").exists()
-        && root().join("assets/lib/libonnxruntime.so").exists();
+    // HushMic brings no ONNX Runtime on Windows.
+    let runtime = cfg!(windows) || root().join("assets/lib/libonnxruntime.so").exists();
+    let ok = runtime && root().join("assets/models/dpdfnet2_48khz_hr.onnx").exists();
     assert!(
         ok || std::env::var("HUSHMIC_ASSERT_ASSETS").as_deref() != Ok("1"),
         "assets missing"
@@ -27,8 +31,12 @@ fn assets() -> bool {
 /// `hushmic clean ARGS` in `dir`, with the repo's models and a config and
 /// cache of its own there.
 fn clean(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_hushmic"))
-        .arg("clean")
+    command(dir, args).output().unwrap()
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_hushmic"));
+    run.arg("clean")
         .args(args)
         .current_dir(dir)
         .env("HUSHMIC_MODEL_DIR", root().join("assets/models"))
@@ -38,8 +46,17 @@ fn clean(dir: &Path, args: &[&str]) -> Output {
         )
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
-        .output()
-        .unwrap()
+        .env("HUSHMIC_HOME", dir);
+    run
+}
+
+/// Where the copies of the files being cleaned are in that cache.
+fn files_cache(dir: &Path) -> PathBuf {
+    dir.join(if cfg!(windows) {
+        "cache/files"
+    } else {
+        "cache/hushmic/files"
+    })
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -73,7 +90,7 @@ fn usage_errors_exit_1_before_any_work() {
     for bad in [
         &[][..],
         &["--strength", "loud", "a.wav"][..],
-        &["a.wav", "--out", "/etc/hostname"][..],
+        &["a.wav", "--out", env!("CARGO_BIN_EXE_hushmic")][..],
     ] {
         let out = clean(&dir, bad);
         assert_eq!(out.status.code(), Some(1), "{bad:?}");
@@ -147,7 +164,7 @@ fn files_are_cleaned_next_to_themselves_and_never_over_a_file() {
         first
     );
     // Nothing is left in the cache.
-    let left = std::fs::read_dir(dir.join("cache/hushmic/files"))
+    let left = std::fs::read_dir(files_cache(&dir))
         .map(|d| d.count())
         .unwrap_or(0);
     assert_eq!(left, 0);
@@ -182,7 +199,9 @@ fn json_lines_say_each_files_outcome_and_one_failure_exits_1() {
     assert_eq!(lines[0]["problem"], "unreadable");
     assert!(lines[0]["output"].is_null());
     assert_eq!(lines[1]["file"], "master_48k_mono.wav");
-    assert_eq!(lines[1]["output"], "out/new/master_48k_mono (cleaned).wav");
+    let s = std::path::MAIN_SEPARATOR;
+    let output = format!("out/new{s}master_48k_mono (cleaned).wav");
+    assert_eq!(lines[1]["output"], output);
     assert_eq!(lines[1]["same_format"], true);
     assert!(lines[1]["problem"].is_null());
     // what it was cleaned with: the Files page's Strong unless told, the
@@ -201,7 +220,7 @@ fn json_lines_say_each_files_outcome_and_one_failure_exits_1() {
     assert_eq!(lines[1]["track_cleaned"], 1);
     let has = |l: &serde_json::Value, k: &str| l.as_object().unwrap().contains_key(k);
     assert!(has(&lines[0], "track_cleaned") && lines[0]["track_cleaned"].is_null());
-    // an empty file says so (A104 N-E1), in words and in JSON
+    // an empty file says so, in words and in JSON
     std::fs::write(dir.join("zero.wav"), b"").unwrap();
     let out = clean(&dir, &["zero.wav"]);
     assert_eq!(out.status.code(), Some(1));
@@ -240,13 +259,55 @@ fn a_damaged_file_is_cleaned_as_far_as_it_reads_and_exits_1() {
     assert!(dir.join(output).exists());
     let at = line["damaged_at"].as_f64().expect("says how far it read");
     assert!((1.0..1.3).contains(&at), "read {at} s");
-    // seconds, to the millisecond (F12)
+    // seconds, to the millisecond
     assert_eq!((at * 1000.0).round() / 1000.0, at, "{at}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// [`clean`] on a computer that has no ffmpeg.
+fn clean_without_ffmpeg(dir: &Path, args: &[&str]) -> Output {
+    let empty = dir.join("no-tools");
+    std::fs::create_dir_all(&empty).unwrap();
+    command(dir, args)
+        .env("PATH", empty)
+        .env("HUSHMIC_TEST_PATH_ONLY", "1")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_video_without_ffmpeg_is_said_to_lose_its_picture() {
+    if !assets() {
+        return;
+    }
+    let dir = scratch("sound-only");
+    let video = root().join("tests/fixtures/files/video_h264_aac.mp4");
+    std::fs::copy(video, dir.join("talk.mp4")).unwrap();
+    let out = clean_without_ffmpeg(&dir, &["talk.mp4"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim(), "talk.mp4 → talk (cleaned).flac");
+    assert_eq!(
+        text(&out.stderr).trim(),
+        "talk.mp4: only its sound is saved, not the picture. Install ffmpeg to keep the picture."
+    );
+    let out = clean_without_ffmpeg(&dir, &["talk.mp4", "--json"]);
+    let line: serde_json::Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
+    assert_eq!(
+        (&line["sound_only"], &line["same_format"]),
+        (&true.into(), &false.into())
+    );
+    // a file without a picture says nothing of the kind
+    let out = clean_without_ffmpeg(&dir, &["flac_44k_stereo.flac", "--json"]);
+    assert!(
+        !text(&out.stdout).contains("sound_only"),
+        "{}",
+        text(&out.stdout)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// HE-AAC without ffmpeg (the AAC fixture with its timescale doubled, as
-/// implicit SBR looks; PATH holds no ffmpeg): cleaned, exit 0, and said to
+/// implicit SBR looks): cleaned, exit 0, and said to
 /// be reduced, in JSON and as a note on stderr.
 #[test]
 fn he_aac_without_ffmpeg_is_said_to_be_reduced() {
@@ -259,24 +320,7 @@ fn he_aac_without_ffmpeg_is_said_to_be_reduced() {
     let scale = u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
     b[at..at + 4].copy_from_slice(&(scale * 2).to_be_bytes());
     std::fs::write(dir.join("core.m4a"), &b).unwrap();
-    let empty = dir.join("no-tools");
-    std::fs::create_dir_all(&empty).unwrap();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_hushmic"))
-            .arg("clean")
-            .args(args)
-            .current_dir(&dir)
-            .env("PATH", &empty)
-            .env("HUSHMIC_MODEL_DIR", root().join("assets/models"))
-            .env(
-                "ORT_DYLIB_PATH",
-                root().join("assets/lib/libonnxruntime.so"),
-            )
-            .env("XDG_CONFIG_HOME", dir.join("config"))
-            .env("XDG_CACHE_HOME", dir.join("cache"))
-            .output()
-            .unwrap()
-    };
+    let run = |args: &[&str]| clean_without_ffmpeg(&dir, args);
     let out = run(&["core.m4a", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let line: serde_json::Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
@@ -319,18 +363,18 @@ fn two_runs_at_once_each_clean_in_a_scratch_folder_of_their_own() {
             )
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("HUSHMIC_HOME", &dir)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap()
     };
-    let a = start("master_48k_mono.wav");
-    let b = start("flac_44k_stereo.flac");
+    let mut a = start("master_48k_mono.wav");
+    let mut b = start("flac_44k_stereo.flac");
     // while both run, each holds a folder of its own
-    let root_dir = dir.join("cache/hushmic/files");
+    let root_dir = files_cache(&dir);
     let mut most = 0;
-    let t = std::time::Instant::now();
-    while t.elapsed() < std::time::Duration::from_secs(5) {
+    while a.try_wait().unwrap().is_none() && b.try_wait().unwrap().is_none() {
         let n = std::fs::read_dir(&root_dir).map_or(0, |d| {
             d.flatten()
                 .filter(|e| {
@@ -378,12 +422,12 @@ fn two_runs_at_once_each_clean_in_a_scratch_folder_of_their_own() {
 fn an_interrupted_runs_scratch_folder_goes_at_the_next_run() {
     let dir = scratch("stale");
     // What a `hushmic clean` killed midway left (no pid is this high).
-    let stale = dir.join("cache/hushmic/files/clean-999999999/0");
+    let stale = files_cache(&dir).join("clean-999999999/0");
     std::fs::create_dir_all(&stale).unwrap();
     std::fs::write(stale.join("clean.f32"), vec![0u8; 4096]).unwrap();
     let out = clean(&dir, &["missing.wav"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(!dir.join("cache/hushmic/files/clean-999999999").exists());
+    assert!(!files_cache(&dir).join("clean-999999999").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -403,29 +447,52 @@ fn it_cleans_at_idle_priority() {
         )
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("HUSHMIC_HOME", &dir)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    // The scheduling policy, field 41 of /proc/PID/stat (5: SCHED_IDLE),
-    // while it runs.
-    let stat = format!("/proc/{}/stat", child.id());
     let mut seen = None;
     while child.try_wait().unwrap().is_none() {
-        if let Ok(s) = std::fs::read_to_string(&stat) {
-            let after = &s[s.rfind(')').unwrap() + 2..];
-            if let Some(p) = after.split(' ').nth(38) {
-                seen = Some(p.to_string());
-                if p == "5" {
-                    break;
-                }
+        if let Some(p) = priority(&child) {
+            let idle = p == IDLE;
+            seen = Some(p);
+            if idle {
+                break;
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert_eq!(seen.as_deref(), Some("5"), "SCHED_IDLE");
+    assert_eq!(seen.as_deref(), Some(IDLE));
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// SCHED_IDLE, as /proc writes it.
+#[cfg(unix)]
+const IDLE: &str = "5";
+
+/// The scheduling policy of a process that runs, field 41 of
+/// /proc/PID/stat.
+#[cfg(unix)]
+fn priority(child: &std::process::Child) -> Option<String> {
+    let s = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).ok()?;
+    let after = &s[s.rfind(')').unwrap() + 2..];
+    Some(after.split(' ').nth(38)?.to_string())
+}
+
+#[cfg(windows)]
+const IDLE: &str = "0x40";
+
+/// The priority class of a process.
+#[cfg(windows)]
+fn priority(child: &std::process::Child) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::{GetPriorityClass, IDLE_PRIORITY_CLASS};
+    assert_eq!(IDLE, format!("{IDLE_PRIORITY_CLASS:#x}"));
+    // SAFETY: the child's own handle, open as long as `child` is there.
+    let class = unsafe { GetPriorityClass(child.as_raw_handle()) };
+    Some(format!("{class:#x}"))
 }
 
 /// An OBS recording (a picture, a "Desktop Audio" track and a "Mic/Aux"
@@ -502,7 +569,8 @@ fn every_sound_track_of_a_recording_is_kept() {
         .output()
         .unwrap();
     assert_eq!(
-        text(&streams.stdout),
+        // (its lines end as the system's do)
+        text(&streams.stdout).replace("\r\n", "\n"),
         "video\naudio,Desktop Audio\naudio,Mic/Aux\n",
         "every track in its place, with its title"
     );
@@ -534,32 +602,17 @@ fn every_sound_track_of_a_recording_is_kept() {
         assert_eq!(out.status.code(), Some(1), "{bad:?}");
         assert!(text(&out.stderr).contains("--track: a number from 1, or all"));
     }
-    // without ffmpeg on PATH: the first track only, said on stderr
-    let out = Command::new(env!("CARGO_BIN_EXE_hushmic"))
-        .args(["clean", "obs.mkv", "--model", "light"])
-        .current_dir(&dir)
-        .env("PATH", "/nonexistent")
-        .env("HUSHMIC_MODEL_DIR", root().join("assets/models"))
-        .env(
-            "ORT_DYLIB_PATH",
-            root().join("assets/lib/libonnxruntime.so"),
-        )
-        .env("XDG_CONFIG_HOME", dir.join("config"))
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .output()
-        .unwrap();
+    // without ffmpeg: the sound of the first track only, said on stderr
+    let out = clean_without_ffmpeg(&dir, &["obs.mkv", "--model", "light"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert!(
-        text(&out.stderr).contains("only the first of its 2 sound tracks is kept"),
-        "{}",
-        text(&out.stderr)
-    );
+    let lost = "only the first of its 2 sound tracks is saved, and not the picture";
+    assert!(text(&out.stderr).contains(lost), "{}", text(&out.stderr));
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// F6: `clean FOLDER` cleans the recordings in it (its top level; `-r`
-/// goes down), leaves out HushMic's own copies, and an empty folder is a
-/// failure said as one (exit 1).
+/// `clean FOLDER` cleans the recordings in it (its top level; `-r` goes
+/// down), leaves out HushMic's own copies, and an empty folder is a failure
+/// said as one (exit 1).
 #[test]
 fn a_folder_is_cleaned_file_by_file() {
     if !assets() {
@@ -573,7 +626,11 @@ fn a_folder_is_cleaned_file_by_file() {
     std::fs::rename(dir.join("flac_44k_stereo.flac"), week.join("Day 2/b.flac")).unwrap();
     let out = clean(&dir, &["Week"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "Week/a.wav → Week/a (cleaned 2).wav\n");
+    let s = std::path::MAIN_SEPARATOR;
+    assert_eq!(
+        text(&out.stdout),
+        format!("Week{s}a.wav → Week{s}a (cleaned 2).wav\n")
+    );
     assert!(
         text(&out.stderr).contains("a (cleaned).wav: left out, HushMic's cleaned copy"),
         "{}",
@@ -587,8 +644,10 @@ fn a_folder_is_cleaned_file_by_file() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "Week/Day 2/b.flac → Week/Day 2/b (cleaned).flac\n\
-         Week/a.wav → Week/a (cleaned 3).wav\n"
+        format!(
+            "Week{s}Day 2{s}b.flac → Week{s}Day 2{s}b (cleaned).flac\n\
+             Week{s}a.wav → Week{s}a (cleaned 3).wav\n"
+        )
     );
     std::fs::create_dir_all(dir.join("Empty")).unwrap();
     let out = clean(&dir, &["Empty", "--json"]);
@@ -608,7 +667,7 @@ fn a_folder_is_cleaned_file_by_file() {
         .collect();
     let skipped = lines
         .iter()
-        .find(|l| l["file"] == "Week/a (cleaned).wav")
+        .find(|l| l["file"] == format!("Week{s}a (cleaned).wav"))
         .expect("the copy's line");
     assert_eq!(skipped["problem"], "skipped");
     assert_eq!(
@@ -617,14 +676,15 @@ fn a_folder_is_cleaned_file_by_file() {
     );
     assert!(lines
         .iter()
-        .any(|l| l["file"] == "Week/a.wav" && l["problem"].is_null()));
+        .any(|l| l["file"] == format!("Week{s}a.wav") && l["problem"].is_null()));
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// F10: a copy keeps every sample where the original has it, and its
-/// chapters too: AAC in Matroska (whose decoders keep the encoder's delay
-/// in front, the picture at zero), and an MP3 that starts late (its
-/// chapter at 15 s stays at 15 s).
+/// A copy keeps every sample where the original has it, and its chapters
+/// too: AAC in Matroska (its encoder's delay lies before the picture's
+/// first moment), sound that begins after the picture or, as in a
+/// broadcast, before it, and an MP3 that starts late (its chapter at 3 s
+/// stays at 3 s). An encoder may add a moment of silence at the end.
 #[test]
 fn every_sample_and_chapter_keeps_its_time() {
     if !assets() {
@@ -645,28 +705,49 @@ fn every_sample_and_chapter_keeps_its_time() {
             .success();
         assert!(ok, "{args:?}");
     };
-    let tone = "aevalsrc=if(gte(t\\,0.5)\\,0.5*sin(2*PI*440*t)\\,0):d=20:s=48000";
+    let tone = "aevalsrc=if(gte(t\\,0.5)\\,0.5*sin(2*PI*440*t)\\,0):d=4:s=48000";
+    let picture = "testsrc=s=64x48:r=25:d=4";
+    let video = |sound: &str, late: &str, name: &str| {
+        run(&[
+            "-itsoffset",
+            sound,
+            "-f",
+            "lavfi",
+            "-i",
+            tone,
+            "-itsoffset",
+            late,
+            "-f",
+            "lavfi",
+            "-i",
+            picture,
+            "-c:a",
+            "aac",
+            "-c:v",
+            "mpeg4",
+            name,
+        ]);
+    };
+    let mut files = vec!["talk.mkv", "late.mkv", "late.mp4", "early.ts", "tv.ts"];
+    video("0", "0", "talk.mkv");
+    video("0.7", "0", "late.mkv");
+    video("0.7", "0", "late.mp4");
+    video("0", "0.7", "early.ts");
+    // a recording from TV begins at any time
     run(&[
-        "-f",
-        "lavfi",
         "-i",
-        tone,
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc=s=64x48:r=25:d=20",
-        "-c:a",
-        "aac",
-        "-c:v",
-        "mpeg4",
-        "talk.mkv",
+        "early.ts",
+        "-c",
+        "copy",
+        "-output_ts_offset",
+        "36000",
+        "tv.ts",
     ]);
-    let mut files = vec!["talk.mkv"];
     if ff.has_encoder("libmp3lame") {
         std::fs::write(
             dir.join("chapters.txt"),
-            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=15000\ntitle=One\n\
-             [CHAPTER]\nTIMEBASE=1/1000\nSTART=15000\nEND=20000\ntitle=Two\n",
+            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=3000\ntitle=One\n\
+             [CHAPTER]\nTIMEBASE=1/1000\nSTART=3000\nEND=4000\ntitle=Two\n",
         )
         .unwrap();
         run(&[
@@ -690,8 +771,23 @@ fn every_sample_and_chapter_keeps_its_time() {
     args.extend(["--strength", "gentle"]);
     let out = clean(&dir, &args);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    // how many samples it decodes to, and where the tone begins
-    let samples = |f: &str| {
+    let probe = |f: &str, streams: &str, what: &str| {
+        let o = Command::new(ff.ffprobe.as_ref().unwrap())
+            .args(["-v", "error", "-select_streams", streams])
+            .args(["-show_entries", what, "-of", "csv=p=0"])
+            .arg(dir.join(f))
+            .output()
+            .unwrap();
+        text(&o.stdout)
+    };
+    // (an MPEG-TS lists a stream twice)
+    let start = |f: &str, streams: &str| -> Option<f64> {
+        let said = probe(f, streams, "stream=start_time");
+        said.lines().next()?.trim_end_matches(',').parse().ok()
+    };
+    // when the tone begins, when it ends and when the sound does, in
+    // seconds from the picture's first moment (none: the file's zero)
+    let times = |f: &str| {
         let o = Command::new(&ff.ffmpeg)
             .args(["-v", "error", "-i"])
             .arg(dir.join(f))
@@ -705,35 +801,60 @@ fn every_sample_and_chapter_keeps_its_time() {
             .iter()
             .map(|b| f32::from_le_bytes(*b))
             .collect();
-        (x.len(), x.iter().position(|v| v.abs() > 0.05).unwrap())
+        let loud = |v: &f32| v.abs() > 0.05;
+        let start = start(f, "a:0").unwrap() - start(f, "v:0").unwrap_or(0.0);
+        [
+            x.iter().position(loud).unwrap(),
+            x.iter().rposition(loud).unwrap(),
+            x.len(),
+        ]
+        .map(|i| start + i as f64 / 48_000.0)
     };
-    let probe = |f: &str, what: &str| {
-        let o = Command::new(ff.ffprobe.as_ref().unwrap())
-            .args(["-v", "error", "-show_entries", what, "-of", "csv=p=0"])
-            .arg(dir.join(f))
-            .output()
-            .unwrap();
-        text(&o.stdout)
-    };
+    // Matroska counts milliseconds
+    const NEAR: f64 = 0.0015;
     for f in files {
-        let copy = f.replace("talk.", "talk (cleaned).");
-        let (n, at) = samples(f);
-        let (cn, cat) = samples(&copy);
-        assert_eq!(cn, n, "{f}: as many samples");
-        assert!(
-            cat.abs_diff(at) < 16,
-            "{f}: the tone at {at}, in the copy at {cat}"
-        );
-        assert_eq!(
-            probe(&copy, "chapter=start_time"),
-            probe(f, "chapter=start_time"),
-            "{f}"
-        );
-        assert_eq!(
-            probe(&copy, "stream=start_time"),
-            probe(f, "stream=start_time"),
-            "{f}"
-        );
+        let (stem, ext) = f.split_once('.').unwrap();
+        let copy = format!("{stem} (cleaned).{ext}");
+        let (was, is) = (times(f), times(&copy));
+        let said = format!("{f}: {was:.4?}, the copy {is:.4?}");
+        assert!((is[0] - was[0]).abs() < NEAR, "at its place, {said}");
+        assert!(is[1] - is[0] > 3.5 - NEAR, "the whole tone, {said}");
+        // an encoder adds a packet or two at most
+        assert!(is[2] - is[1] < 0.05, "no more than it, {said}");
+        for (streams, what) in [("v", "stream=start_time"), ("a", "chapter=start_time")] {
+            // (ffmpeg begins every MPEG-TS it writes 1.4 s later, the
+            // copy of one that begins late at zero)
+            if ext != "ts" {
+                assert_eq!(
+                    probe(&copy, streams, what),
+                    probe(f, streams, what),
+                    "{f}: {what}"
+                );
+            }
+        }
     }
+    // a second track that begins seconds after the first, cleaned
+    run(&[
+        "-i",
+        "talk.mkv",
+        "-itsoffset",
+        "2.5",
+        "-i",
+        "talk.mkv",
+        "-map",
+        "0",
+        "-map",
+        "1:a",
+        "-c",
+        "copy",
+        "two.mkv",
+    ]);
+    let out = clean(&dir, &["two.mkv", "--track", "2", "--strength", "gentle"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let [was, is] = ["two.mkv", "two (cleaned).mkv"].map(|f| start(f, "a:1").unwrap());
+    assert!(was > 2.4, "{was}");
+    // newer ffmpeg reads it without the encoder's delay, and then the copy
+    // begins with its second packet, 21 ms later
+    assert!((0.0..0.022).contains(&(is - was)), "{was}, the copy {is}");
     let _ = std::fs::remove_dir_all(dir);
 }

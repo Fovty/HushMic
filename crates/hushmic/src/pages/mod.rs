@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The window's pages: Live (with its last 10 seconds), Speakers, Files, Shortcuts,
 //! Settings (with About) and First run, drawn with the design system in [`crate::ui`] from the
 //! daemon's [`AppState`], asking for changes with [`Action`]s through the
@@ -10,9 +13,8 @@
 //! backend while Live is visible).
 //!
 //! Frames: a page that does not move asks for none. The Live picture asks
-//! for 20 Hz while the window shows it and the microphone moves, the
-//! moments for every display frame while they run, a replay while it
-//! plays.
+//! for every display frame while it scrolls, the moments while they run, a
+//! replay while it plays.
 
 pub mod files;
 pub mod firstrun;
@@ -30,6 +32,7 @@ pub mod shortcuts;
 pub mod speakers;
 mod status;
 mod util;
+mod way_out;
 
 use eframe::egui;
 
@@ -39,14 +42,16 @@ use crate::window::Link;
 
 pub use status::{status, Status};
 
-/// Where the Live picture's columns come from.
+/// Where the sound the pages show comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Feed {
-    /// The running chain's engine meter (the daemon's window).
+    /// The microphone (the daemon's window). The Live picture comes from the
+    /// Mic check backend; the running chain's engine meter only tells the
+    /// level and a silent microphone.
     #[default]
     Meter,
-    /// The boards' keyboard clip, looped while an app uses HushMic (a mock
-    /// window; screenshots prefill it).
+    /// Ten seconds of made-up sound ([`crate::miccheck::demo`]), on a loop
+    /// (a mock window; screenshots prefill it).
     Demo,
 }
 
@@ -139,8 +144,8 @@ impl Pages {
         }
     }
 
-    /// Screenshots and tests: the Live picture starts with these columns
-    /// (the boards' `--ticks`), and its last 10 seconds with a take of them.
+    /// Screenshots and tests: the Live picture starts with these columns,
+    /// and its last 10 seconds with a take of them.
     pub fn prefill(&mut self, cols: usize) {
         self.live.prefill(cols);
         self.first_run.prefill(cols);
@@ -163,7 +168,7 @@ impl Pages {
         self.frame.more_open = true;
     }
 
-    /// Screenshots: no launch layer (a board state, not a launch).
+    /// Screenshots: no launch layer (a state, not a launch).
     pub fn no_launch(&mut self) {
         self.launch.skip();
     }
@@ -184,6 +189,11 @@ impl Pages {
     /// daemon.
     pub fn show(&mut self, ctx: &egui::Context, link: &Link, page: &mut Page) {
         crate::ui::begin_frame(ctx);
+        self.draw(ctx, link, page);
+        crate::ui::end_frame(ctx);
+    }
+
+    fn draw(&mut self, ctx: &egui::Context, link: &Link, page: &mut Page) {
         let Some(state) = link.state() else {
             // No word from the daemon yet: a plain window (the shell held
             // the first frame as long as it could).
@@ -222,6 +232,7 @@ impl Pages {
         self.recovered = Some(recovered);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.settings.flush(link);
+            self.first_run.flush(link);
         }
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
             // Minimised (X11 says so; on Wayland the frames stop by
@@ -236,8 +247,8 @@ impl Pages {
             self.live.pause();
             #[cfg(feature = "speakers")]
             self.speakers.hide(link);
-            self.first_run.let_go();
-            self.settings.hide(link);
+            self.first_run.let_go(link);
+            self.settings.pause(link);
             self.files.background(&state, link, ctx.input(|i| i.time));
             crate::ui::motion::repaint_in(ctx, std::time::Duration::from_secs(1));
             return;
@@ -246,18 +257,20 @@ impl Pages {
             // the keyboard where it was before the minimise
             ctx.memory_mut(|m| m.request_focus(id));
         }
-        self.keys.read(ctx, &state, link);
+        // keys pressed for a shortcut are not the window's
+        if !self.settings.records_keys() {
+            self.keys.read(ctx, &state, link);
+        }
         let now = ctx.input(|i| i.time);
         let full = ctx.content_rect();
         self.launch.open(&state, now, want == Page::FirstRun);
         if self.launch.covers() {
-            // Launch B: nothing under the layer yet
+            // the launch layer: nothing under it yet
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(crate::ui::kit(ctx).pal.bg))
                 .show(ctx, |_| {});
             self.launch.ui(ctx, &state, now, full);
             self.keys.ui(ctx, &state, link);
-            crate::ui::end_frame(ctx);
             return;
         }
         let compact = full.width() < crate::ui::tokens::window::COMPACT_BELOW;
@@ -301,8 +314,8 @@ impl Pages {
                     });
                 }
             });
-        // Pages that keep running while hidden (none draw then) learn it
-        // here; the Live picture keeps its columns while on another page.
+        // no hidden page draws: Live learns here that another one is up,
+        // and forgets its picture
         if want != Page::Live {
             live.background();
         }
@@ -321,7 +334,6 @@ impl Pages {
             self.keys.turn_off(&state, link, keyboard);
         }
         self.keys.ui(ctx, &state, link);
-        crate::ui::end_frame(ctx);
         if let Some(p) = goto {
             *page = p;
             ctx.request_repaint();
@@ -340,7 +352,7 @@ impl Pages {
             self.live.hide();
         }
         if from == Some(Page::FirstRun) && to != Page::FirstRun {
-            self.first_run.hide();
+            self.first_run.hide(link);
         }
         if from == Some(Page::Files) && to != Page::Files {
             self.files.hide();
@@ -359,27 +371,17 @@ impl crate::window::Layer for Pages {
 }
 
 /// The shell's [`crate::window::MakeLayer`]: the pages, on the engine's
-/// meter, or on the boards' clip for a mock window.
-pub fn layer(
-    cc: &eframe::CreationContext<'_>,
-    opts: &crate::window::Options,
-) -> Box<dyn crate::window::Layer> {
+/// meter, or on the demo's sound for a mock window.
+pub fn layer(ctx: &egui::Context, opts: &crate::window::Options) -> Box<dyn crate::window::Layer> {
     let feed = if opts.mock.is_some() {
         Feed::Demo
     } else {
         Feed::Meter
     };
-    let mut pages = Pages::new(&cc.egui_ctx, feed);
-    pages.look.start(
-        &cc.egui_ctx,
-        opts.theme.unwrap_or_default(),
-        opts.reduced_motion,
-    );
-    // a software renderer draws the moving parts at 10 Hz (PLAN §1.4)
-    crate::ui::set_software(
-        &cc.egui_ctx,
-        crate::ui::renderer_is_software(cc.gl.as_deref()),
-    );
+    let mut pages = Pages::new(ctx, feed);
+    pages
+        .look
+        .start(ctx, opts.theme.unwrap_or_default(), opts.reduced_motion);
     Box::new(pages)
 }
 
@@ -558,6 +560,15 @@ pub(crate) mod testing {
     pub fn compact(sc: Scenario, page: Page) -> Window {
         window(mock::state(sc), page, egui::vec2(720.0, 520.0))
     }
+
+    /// The window goes to the taskbar, or comes back from there.
+    pub fn minimise(h: &mut Harness<'static>, on: bool) {
+        let input = h.input_mut();
+        let root = input.viewports.entry(egui::ViewportId::ROOT);
+        root.or_default().minimized = Some(on);
+        input.focused = !on;
+        h.run_steps(3);
+    }
 }
 
 #[cfg(test)]
@@ -685,17 +696,56 @@ mod tests {
         let mut w = testing::scenario(Scenario::OnInCall, Page::Settings);
         w.harness.get_by_label("Notifications").focus();
         w.harness.run_steps(2);
-        let minimise = |w: &mut testing::Window, on: bool| {
-            w.harness
-                .input_mut()
-                .viewports
-                .entry(egui::ViewportId::ROOT)
-                .or_default()
-                .minimized = Some(on);
-            w.harness.run_steps(2);
-        };
-        minimise(&mut w, true);
-        minimise(&mut w, false);
+        testing::minimise(&mut w.harness, true);
+        testing::minimise(&mut w.harness, false);
         assert!(w.harness.get_by_label("Notifications").is_focused());
+    }
+
+    /// A focus on a control that isn't drawn ends the program as soon as
+    /// something reads the window (AccessKit; it does in these tests).
+    #[test]
+    fn nothing_has_the_focus_that_is_gone() {
+        use crate::appstate::mock::Windows;
+        use egui_kittest::kittest::Queryable;
+        let focused = |h: &egui_kittest::Harness<'static>| h.ctx.memory(|m| m.focused());
+        // what a notice was about is mended while the window is minimised
+        for (missing, there, button) in [
+            (Windows::UsbMissing, Windows::InCall, "Install microphone"),
+            (Windows::CableMissing, Windows::CableInCall, "Get VB-CABLE"),
+        ] {
+            let states = [missing, there].map(|w| mock::state(Scenario::Windows(w)));
+            let size = egui::vec2(960.0, 640.0);
+            let mut w = testing::switched(states.to_vec(), Page::Live, size);
+            w.harness.get_by_label(button).focus();
+            w.harness.run_steps(3);
+            assert!(w.harness.get_by_label(button).is_focused());
+            testing::minimise(&mut w.harness, true);
+            w.at.set(1);
+            testing::minimise(&mut w.harness, false);
+            assert_eq!(focused(&w.harness), None, "{button}");
+        }
+        // or another page has come up
+        let mut w = testing::scenario(Scenario::OnInCall, Page::Settings);
+        w.harness.get_by_label("Notifications").focus();
+        w.harness.run_steps(2);
+        testing::minimise(&mut w.harness, true);
+        *w.page.borrow_mut() = Page::Live;
+        testing::minimise(&mut w.harness, false);
+        assert_eq!(focused(&w.harness), None);
+        // Shift+Tab gives it to a control for the frame after, which draws
+        // none
+        let mut w = testing::scenario(Scenario::OnInCall, Page::Settings);
+        w.harness.get_by_label("Notifications").focus();
+        w.harness.run_steps(2);
+        w.harness.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        w.harness.step();
+        testing::minimise(&mut w.harness, true);
+        assert_eq!(focused(&w.harness), None);
     }
 }

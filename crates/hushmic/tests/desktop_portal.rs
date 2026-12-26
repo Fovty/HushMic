@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The desktop-look reader against a fake `org.freedesktop.portal.Settings`
 //! on a PRIVATE session bus: first read, `SettingChanged`, a portal that
 //! starts late, restarts on the deprecated `Read`, and KDE's answers (the
@@ -6,6 +9,7 @@
 //! The bus has no service directories (`common::private_bus`), so nothing
 //! is auto-started for the portal it starts without. Single #[test]: the bus address and the desktop variables are
 //! process-global.
+#![cfg(unix)]
 
 mod common;
 

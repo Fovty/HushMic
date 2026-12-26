@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Round-trip test for the global-shortcuts portal worker against a mock
 //! `org.freedesktop.portal.GlobalShortcuts` service on a PRIVATE session
 //! bus with no service directories (`common::private_bus`), so it runs
@@ -9,6 +12,7 @@
 //! scenario walks the worker's whole life: no portal -> Unavailable,
 //! Retry -> Available, session-filtered signal delivery, interactive bind,
 //! the silent re-bind of a second start, and the keys each step reports.
+#![cfg(unix)]
 
 mod common;
 

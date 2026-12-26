@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 use hushmic::config::Config;
 use hushmic::controller::{render_conf, render_host_conf, Paths, RunMode, LATENCY_SAMPLES};
 use std::path::PathBuf;
@@ -31,7 +34,7 @@ fn latency_node_rendered_only_when_supported() {
         "explicit link so the graph stays deterministic: {on}"
     );
     // Gate OFF (< 1.6, e.g. 0.3.48 has no delay builtin at all): the conf
-    // must stay byte-identical to the single-node graph of today.
+    // must stay byte-identical to the single-node graph.
     let off = render_conf(&cfg, &test_paths(), false, RunMode::Suppress, false);
     assert!(!off.contains("hushmic_latency"), "{off}");
     assert!(!off.contains("links"), "{off}");
@@ -56,17 +59,16 @@ fn latency_constant_and_rendered_seconds_agree() {
     assert!(on.contains(&format!("\"latency\" = {secs}")), "{on}");
 }
 
-/// The free idle (docs/superpowers/idle-mode-design.md): with nothing
-/// recording from HushMic, PipeWire must not schedule the chain at all.
-/// That rests on the capture stream being passive (its link to the mic
-/// does not make the chain runnable) and on nothing forcing the chain to
-/// run without consumers. Measured on PipeWire 0.3.65, 1.0.5 and 1.6.9:
-/// 0 % CPU idle; a chain without `node.passive` would run whenever the
-/// mic does. Every rendering variant must keep both. The chain's output
-/// and the host's feed are passive too (the daemon links them passively):
-/// a non-passive output kept the mic open on every version measured
-/// (0.3.48 to 1.6.10). The shared link group changes none of it: with an
-/// app recording the mic directly the chain stays idle on 1.0.5 and
+/// The free idle: with nothing recording from HushMic, PipeWire must not
+/// schedule the chain at all. That rests on the capture stream being passive
+/// (its link to the mic does not make the chain runnable) and on nothing
+/// forcing the chain to run without consumers. Measured on PipeWire 0.3.65,
+/// 1.0.5 and 1.6.9: 0 % CPU idle; a chain without `node.passive` would run
+/// whenever the mic does. Every rendering variant must keep both. The
+/// chain's output and the host's feed are passive too (the daemon links them
+/// passively): a non-passive output kept the mic open on every version
+/// measured (0.3.48 to 1.6.10). The shared link group changes none of it:
+/// with an app recording the mic directly the chain stays idle on 1.0.5 and
 /// 1.6.10 and runs on 0.3.48 and 0.3.65, exactly as the single chain did.
 #[test]
 fn every_conf_lets_pipewire_idle_the_chain() {
@@ -90,13 +92,12 @@ fn every_conf_lets_pipewire_idle_the_chain() {
                         capture.contains("node.passive   = true"),
                         "capture stream must stay passive: {c}"
                     );
-                    // never a second "HushMic" beside the microphone
-                    // apps pick (UX panel round 2, A11)
+                    // never a second "HushMic" beside the microphone apps pick
                     assert!(
                         capture.contains("node.description = \"HushMic input (internal)\""),
                         "{c}"
                     );
-                    // mixers name streams by media.name (A115 SF-L1)
+                    // mixers name streams by media.name
                     assert!(
                         capture.contains("media.name       = \"HushMic input (internal)\""),
                         "{c}"
@@ -339,7 +340,8 @@ fn pin_decision_respects_existing_restrictions() {
     let all24: Vec<usize> = (0..24).collect();
     let p16: Vec<usize> = (0..16).collect();
 
-    // 13700KF, unrestricted session: pin to the 16 P-threads.
+    // 8 P-cores with two threads each and 8 E-cores, unrestricted session:
+    // pin to the 16 P-threads.
     assert_eq!(pin_intersection(&p16, &all24), Some(p16.clone()));
 
     // User deliberately taskset hushmic onto the E-cores (allowed = 16-23):
@@ -347,9 +349,10 @@ fn pin_decision_respects_existing_restrictions() {
     let ecores: Vec<usize> = (16..24).collect();
     assert_eq!(pin_intersection(&p16, &ecores), None);
 
-    // Straddling cgroup cpuset leaves only ONE P-core allowed (Arrow Lake
-    // 265K, AllowedCPUs=0,8-19): pinning the whole host to a single shared
-    // cpu is worse than not pinning — degenerate sets are refused.
+    // Straddling cgroup cpuset leaves only ONE P-core allowed (8 P-cores
+    // without a second thread, AllowedCPUs=0,8-19): pinning the whole host
+    // to a single shared cpu is worse than not pinning — degenerate sets are
+    // refused.
     let straddle: Vec<usize> = std::iter::once(0).chain(8..20).collect();
     let p8: Vec<usize> = (0..8).collect();
     assert_eq!(pin_intersection(&p8, &straddle), None);
@@ -357,7 +360,7 @@ fn pin_decision_respects_existing_restrictions() {
     // Session confined to exactly the P-cores already: nothing to narrow.
     assert_eq!(pin_intersection(&p16, &p16), None);
 
-    // Meteor Lake-U (4 P-threads of 14 cpus): small but non-degenerate.
+    // 4 P-threads of 14 cpus: small but non-degenerate.
     let p4: Vec<usize> = (0..4).collect();
     let all14: Vec<usize> = (0..14).collect();
     assert_eq!(pin_intersection(&p4, &all14), Some(p4.clone()));
@@ -515,7 +518,7 @@ fn picking_the_same_mic_again_ends_a_recovery_fallback() {
 }
 
 /// The troubleshooting page names the streams as mixers show them: by
-/// their media.name (A115 SF-L1).
+/// their media.name.
 #[test]
 fn troubleshooting_names_the_streams_as_mixers_show_them() {
     let doc = std::fs::read_to_string(

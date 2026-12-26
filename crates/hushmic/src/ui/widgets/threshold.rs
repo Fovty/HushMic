@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A threshold on a level scale (Settings' noise gate): a track with the
 //! sound's level as its bar and the threshold as the knob on it. The bar is
 //! in the accent while it reaches the knob, grey while it stays under it.

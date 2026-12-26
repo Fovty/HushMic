@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Live: what HushMic does now, in one sentence with Mute beside it; the
 //! picture (two spectrograms on one time axis, the microphone above and
 //! what apps hear below, the last 10 seconds:
@@ -25,13 +28,15 @@ use std::time::Instant;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Ui};
 
 use super::replay::{self, LevelShow, Replay};
-use super::status::{stopped, suppressing};
+use super::status::{cleans, no_engine, runs, stopped, suppressing, NoEngine};
 use super::util::{self, child, rect, text_at};
+use super::way_out::{self, Help, Trouble, Words};
 use super::{Cx, Feed};
 use crate::appstate::{Action, AppState, Mode, Model, Phase, Strength};
 use crate::diagnostics::EngineTier;
 use crate::meter::{EngineMeter, EngineMode, MeterColumn, MeterState};
 use crate::miccheck::level::LevelCheck;
+use crate::miccheck::probe::ProbeState;
 use crate::miccheck::take::ColumnStats;
 use crate::miccheck::types::{Blocker, Phase as CheckPhase, View};
 use crate::miccheck::Engine;
@@ -43,6 +48,7 @@ use crate::ui::paint::spectro::{self, Lane, Playing, Show, Sizes, Spectro};
 use crate::ui::text::{self, TextBlock};
 use crate::ui::tokens::Palette;
 use crate::ui::widgets::{self, Button, SelectItem};
+use hushmic_live::proto::Fault;
 
 /// The page's padding: top, sides, bottom.
 pub(super) const PAD: (f32, f32, f32) = (28.0, 32.0, 32.0);
@@ -50,9 +56,9 @@ pub(super) const PAD_COMPACT: (f32, f32, f32) = (20.0, 24.0, 24.0);
 pub(super) const CARD_PAD: f32 = 16.0;
 #[cfg(feature = "speakers")]
 pub(super) const CARD_GAP: f32 = 10.0;
-/// Switches are centred in their rows (the boards' 2.5 px lift, from the
-/// DS switch's 29 px inline box, was an accident): the track's top is the
-/// row's centre minus half the 24 px track. Rows keep the 29 px box.
+/// Switches are centred in their rows: the track's top is the row's
+/// centre minus half the 24 px track. A row is at least 29 px tall, as the
+/// inline box CSS puts around a switch.
 pub const SWITCH_HALF: f32 = 12.0;
 /// Exact digital silence for this many columns (3 s) is a silent mic.
 const SILENT_COLS: usize = 60;
@@ -68,7 +74,7 @@ const FIX_GAP: f32 = 16.0;
 const RUNNING_AGAIN_SECS: f64 = 4.0;
 
 /// How long after the header's controls swap a click on the new ones does
-/// nothing (UX panel round 2, A14): longer than a double-click.
+/// nothing: longer than a double-click.
 pub(super) const SWAP_SETTLE: f64 = 0.5;
 
 pub struct LivePage {
@@ -92,10 +98,10 @@ pub struct LivePage {
     /// Recent input peaks, newest last (silence detection).
     recent: VecDeque<f32>,
     /// The level judged from the engine meter's columns, the recent past
-    /// included (UX panel B1): it speaks as soon as Live opens, while the
-    /// replay's own take is still forming.
+    /// included: it speaks as soon as Live opens, while the replay's own
+    /// take is still forming.
     meter_level: LevelCheck,
-    /// The header says "Running again." until then (appux §9).
+    /// The header says "Running again." until then.
     running_again_until: f64,
     /// The notification problem the page last told the daemon it shows
     /// (`ui shows`); None until told.
@@ -106,7 +112,7 @@ pub struct LivePage {
     /// took it meanwhile.
     focus_mute: Option<egui::Id>,
     /// Whether the header showed Turn on (Off) last frame, and when its
-    /// controls last swapped (UX panel round 2, A14).
+    /// controls last swapped.
     header_off: Option<bool>,
     swapped_at: Option<f64>,
     /// The window shows the page (false while another page is up: the
@@ -269,10 +275,11 @@ impl LivePage {
         if s.mode == Mode::Off || stopped(s) {
             return LiveState::Off;
         }
-        match s.engine.phase {
-            Phase::Starting | Phase::Off | Phase::Down => return LiveState::Starting,
-            Phase::Reconnecting => return LiveState::Reconnecting,
-            Phase::Ready => {}
+        if !runs(s) {
+            return match s.engine.phase {
+                Phase::Reconnecting => LiveState::Reconnecting,
+                _ => LiveState::Starting,
+            };
         }
         match s.mode {
             Mode::Mute => LiveState::Muted,
@@ -363,9 +370,9 @@ impl LivePage {
         let off = s.mode == Mode::Off;
         let muted = s.mode == Mode::Mute;
         // pressed while muted, and then it says so: "Muted", seen and read
-        // out (UX panel round 2, A7; "Unmute, pressed" read as a double
-        // negative, B16); the strong tint shows it (B18). Both words take
-        // one width, so the headline beside it never moves.
+        // out ("Unmute, pressed" read as a double negative); the strong
+        // tint shows it. Both words take one width, so the headline beside
+        // it never moves.
         let mute_label = tr!("live-mute");
         let muted_label = tr!("live-muted");
         let mute_room = Button::secondary(&mute_label)
@@ -418,7 +425,7 @@ impl LivePage {
         let ctl_y = head.acts.top();
         // The control swapped (Turn on for Mute, or back): for a moment a
         // click on the new one does nothing, so the second click of a
-        // double-click on Turn on never mutes (UX panel round 2, A14).
+        // double-click on Turn on never mutes.
         if self.header_off.replace(off).is_some_and(|was| was != off) {
             self.swapped_at = Some(cx.now);
         }
@@ -488,8 +495,8 @@ impl LivePage {
         let ctx = ui.ctx().clone();
         let pal = crate::ui::kit(&ctx).pal;
         let s = cx.state;
-        // a card (UX panel D1): its fill goes under everything in it, its
-        // height known at the end; the controls in it blend with it
+        // a card: its fill goes under everything in it, its height known
+        // at the end; the controls in it blend with it
         let card_at = ui.painter().add(egui::Shape::Noop);
         let page_fill = widgets::backdrop(ui);
         widgets::set_backdrop(ui, pal.card_fill());
@@ -524,7 +531,7 @@ impl LivePage {
         let pad = Sizes::of(cx.compact, 0.0).pad_top;
         let noted = problem.as_ref().filter(|p| p.noted());
         let notice_h = noted.map_or(0.0, |p| {
-            2.0 * ((pad + notice_plan(&ctx, cx, p, cw).1) / 2.0).ceil()
+            2.0 * ((pad + notice_plan(&ctx, cx, p, cw).height) / 2.0).ceil()
         });
         let lane = (calm - ((notice_h + line_h) / 2.0).ceil()).max(spectro::LANE_MIN);
         let mut top = y + 1.0;
@@ -761,15 +768,26 @@ impl LivePage {
         let ctx = ui.ctx().clone();
         let pal = crate::ui::kit(&ctx).pal;
         let tw = (w - BAR_IN).max(40.0);
-        let (links, height) = notice_plan(&ctx, cx, p, w);
+        let NoticePlan {
+            help,
+            links,
+            height,
+        } = notice_plan(&ctx, cx, p, w);
         let block = problem_block(&ctx, &p.lead, &p.body, tw, &pal);
         let words = Rect::from_min_size(pos2(x + BAR_IN, y), block.size());
         block.paint(ui.painter(), words.min);
-        // read out when it appears or changes (UX panel B16)
+        // read out when it appears or changes
         let full = p.words();
         let resp = ui.interact(words, ui.id().with("live-problem"), egui::Sense::hover());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &full));
         util::tell(&ctx, resp.id, util::Speak::Live);
+        if let (Some(at), Some((label, help))) = (help, &p.help) {
+            let at = at.translate(words.left_bottom().to_vec2());
+            let b = help_button(label, cx.state.mode == Mode::Off);
+            if util::put(ui, at, "live-help", b).clicked() {
+                help.act(cx);
+            }
+        }
         for (fix, label, at, lw) in &links {
             let mut row = child(
                 ui,
@@ -812,18 +830,28 @@ impl LivePage {
     }
 }
 
-/// Where a notice's links go, `w` wide (each: its fix, its words, its
-/// place from the words' bottom left, its width), and the notice's whole
-/// height: the words in full, then the links in rows.
-fn notice_plan(
-    ctx: &egui::Context,
-    cx: &Cx<'_>,
-    p: &Problem,
-    w: f32,
-) -> (Vec<(Fix, String, egui::Vec2, f32)>, f32) {
+/// A notice laid out ([`notice_plan`]): places count from the words'
+/// bottom left.
+struct NoticePlan {
+    /// The button that helps.
+    help: Option<Rect>,
+    /// Each link: its fix, its words, its place, its width.
+    links: Vec<(Fix, String, egui::Vec2, f32)>,
+    /// The whole notice's height.
+    height: f32,
+}
+
+/// Where a notice's button and links go, `w` wide: the words in full, the
+/// button, then the links in rows.
+fn notice_plan(ctx: &egui::Context, cx: &Cx<'_>, p: &Problem, w: f32) -> NoticePlan {
     let pal = crate::ui::kit(ctx).pal;
     let tw = (w - BAR_IN).max(40.0);
     let mut height = problem_block(ctx, &p.lead, &p.body, tw, &pal).size().y;
+    let help = p.help.as_ref().map(|(label, _)| {
+        let w = help_button(label, false).width(ctx).min(tw);
+        height += HELP_GAP + HELP_H;
+        rect(0.0, HELP_GAP, w, HELP_H)
+    });
     let mut links = Vec::new();
     let (mut lx, mut ly) = (0.0, LINK_GAP);
     for fix in &p.fixes {
@@ -845,7 +873,21 @@ fn notice_plan(
     if !links.is_empty() {
         height += ly + Type::LINK.line;
     }
-    (links, height)
+    NoticePlan {
+        help,
+        links,
+        height,
+    }
+}
+
+/// The button in a notice: what gets HushMic going, so the page's primary,
+/// unless HushMic is off (Turn on is, then).
+fn help_button(label: &str, off: bool) -> Button<'_> {
+    if off {
+        Button::secondary(label).sm()
+    } else {
+        Button::primary(label).sm()
+    }
 }
 
 /// What the picture draws for the state: the two lanes with their
@@ -890,7 +932,7 @@ pub(super) fn lanes(
     let shut = runs && muted && !replaying;
     // noise suppression off, or stepped down to nothing: apps hear the
     // microphone as it is, and their lane's caption says so
-    let raw = runs && !muted && !replaying && !quiet && !super::status::filtering(s);
+    let raw = runs && !muted && !replaying && !quiet && !cleans(s);
     let (app, whole) = match app_label(ctx, s, 0.4 * width) {
         _ if shut => ((tr!("live-apps-muted"), true), true),
         Some(((apps, strong), whole)) if raw => {
@@ -999,7 +1041,7 @@ fn level_mark(ui: &mut Ui, at: Rect, word: &str, dot_look: Dot, pal: &Palette) {
         Dot::Good => good,
         Dot::Warn => pal.warn,
     };
-    // a good level's dot is the accent (C9); the word stays ink
+    // a good level's dot is the accent; the word stays ink
     let dot_colour = level_dot(dot_look, pal);
     let block = text::layout_elided(
         &ctx,
@@ -1054,7 +1096,7 @@ fn handover_id() -> egui::Id {
 /// What each step of the noise suppression control does: its tooltip.
 /// Off first, then the four strengths; a strength from the command line
 /// says how to replace it. While HushMic is off the steps wait, and say
-/// when they apply (UX panel round 2, A6).
+/// when they apply.
 fn strength_tips(s: &AppState) -> [String; 5] {
     let after = if s.mode == Mode::Off {
         Some(tr!("live-strength-applies"))
@@ -1161,7 +1203,7 @@ fn strength_control(ui: &mut Ui, cx: &mut Cx<'_>, light_link: bool, pad: f32) {
     // readers get, read when it changes. A strength this window did not
     // pick (another microphone's settings, the tray, the command line)
     // says so first: an unplugged mic's stand-in ran at its own Maximum
-    // unannounced (UX panel round 2, A34)
+    // unannounced
     let cap = match current {
         _ if off => tr!("live-strength-applies"),
         _ if !on => tr!("live-sub-bypass"),
@@ -1226,6 +1268,9 @@ fn strength_told(s: &AppState, st: Strength, cap: &str) -> String {
 /// under them.
 pub(super) const BAR_IN: f32 = 10.0;
 pub(super) const LINK_GAP: f32 = 6.0;
+/// A notice's button: this far under the words, this high.
+const HELP_GAP: f32 = 10.0;
+const HELP_H: f32 = 32.0;
 
 /// How a problem reads: the colour of its 2 px bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1234,6 +1279,8 @@ enum Tone {
     Error,
     /// Something to fix.
     Warn,
+    /// Something the user started is under way.
+    Busy,
     /// A state worth knowing.
     Info,
 }
@@ -1243,6 +1290,7 @@ impl Tone {
         match self {
             Tone::Error => pal.danger,
             Tone::Warn => pal.warn,
+            Tone::Busy => pal.accent,
             Tone::Info => pal.ink_subtle,
         }
     }
@@ -1264,6 +1312,8 @@ struct Problem {
     tone: Tone,
     lead: String,
     body: String,
+    /// The one button that helps, and what it does.
+    help: Option<(String, Help)>,
     fixes: Vec<Fix>,
     /// The desktop notification about the same thing, if there is one:
     /// while the page shows it, the window holds it back.
@@ -1276,9 +1326,15 @@ impl Problem {
             tone,
             lead,
             body,
+            help: None,
             fixes: fixes.to_vec(),
             notify: None,
         }
+    }
+
+    fn helped(mut self, label: String, help: Help) -> Problem {
+        self.help = Some((label, help));
+        self
     }
 
     fn told(mut self, n: crate::notify::Problem) -> Problem {
@@ -1286,9 +1342,10 @@ impl Problem {
         self
     }
 
-    /// It shows as a notice: something to fix, or a way out to offer. A
-    /// state that is only worth knowing (off, starting, muted, noise
-    /// suppression off) is said by the header and the picture.
+    /// It shows as a notice: something to fix, a way out to offer, or
+    /// something under way. A state that is only worth knowing (off,
+    /// starting, muted, noise suppression off) is said by the header and
+    /// the picture.
     fn noted(&self) -> bool {
         self.tone != Tone::Info || !self.fixes.is_empty()
     }
@@ -1304,6 +1361,133 @@ impl Problem {
     }
 }
 
+/// What Windows adds to the page's problems: what nothing helps against
+/// ([`runs_nowhere`]), the way to the apps (also while HushMic is off:
+/// setting it up is a step of its own), then the microphone.
+fn windows_problem(s: &AppState) -> Option<Problem> {
+    if !way_out::windows(s) {
+        return None;
+    }
+    let way = || way_out::trouble(s).map(|t| no_way_out(s, &t));
+    let p = runs_nowhere(s).or_else(way).or_else(|| mic_kept(s))?;
+    Some(p.told(crate::notify::Problem::Failure))
+}
+
+/// Windows: the sound service doesn't answer, or the engine can't run.
+/// No way to the apps and no other microphone help then.
+fn runs_nowhere(s: &AppState) -> Option<Problem> {
+    use Fix::*;
+    if !s.pipewire.reachable {
+        let lead = tr!("live-sound-gone-win");
+        let body = tr!("live-sound-gone-body-win");
+        return Some(Problem::new(Tone::Error, lead, body, &[Retry, Diagnostics]));
+    }
+    Some(match no_engine(s)? {
+        NoEngine::Processor => {
+            let lead = tr!("live-processor-win");
+            let body = tr!("live-processor-body-win");
+            Problem::new(Tone::Error, lead, body, &[])
+        }
+        NoEngine::Down => {
+            let body = tr!("live-engine-body-win");
+            Problem::new(Tone::Error, down_title(s), body, &[Retry, Diagnostics])
+        }
+    })
+}
+
+fn no_way_out(s: &AppState, trouble: &Trouble) -> Problem {
+    use Fix::*;
+    let words = trouble.words(s);
+    let (tone, fixes) = match trouble {
+        Trouble::Installing(_) | Trouble::Removing(_) => (Tone::Busy, &[][..]),
+        Trouble::Broken(_) => (Tone::Error, &[Retry, Diagnostics][..]),
+        _ => (Tone::Warn, &[][..]),
+    };
+    let p = Problem::new(tone, words.lead, words.body, fixes);
+    match words.button {
+        Some((label, help)) => p.helped(label, help),
+        None => p,
+    }
+}
+
+/// Windows: what keeps the microphone from HushMic, also while the way to
+/// the apps is missing.
+fn mic_kept(s: &AppState) -> Option<Problem> {
+    use Fix::*;
+    if s.mode == Mode::Off || s.engine.phase != Phase::Down {
+        return None;
+    }
+    let mic = mic_name(s);
+    let words = |lead, body, fixes| Problem::new(Tone::Warn, lead, body, fixes);
+    // no real one: another program's may still be there to choose
+    let others = s.mic.devices.iter().any(|d| d.present);
+    Some(match s.engine.deaf.as_ref().or(s.engine.fault.as_ref())? {
+        Fault::MicDenied => mic_denied(),
+        Fault::MicBusy { by } => mic_taken(by.as_deref(), mic),
+        Fault::MicGone if others && s.mic.selected.is_some() => words(
+            tr!("live-mic-absent-title", mic = mic),
+            tr!("live-mic-absent-body"),
+            &[ChooseMic],
+        ),
+        Fault::MicGone => words(
+            tr!("live-mic-none-win"),
+            tr!("live-mic-none-body-win"),
+            if others { &[ChooseMic] } else { &[] },
+        ),
+        Fault::MicFailed { .. } => words(
+            tr!("live-mic-failed-win", mic = mic),
+            tr!("live-mic-failed-body-win"),
+            &[ChooseMic, Diagnostics],
+        ),
+        _ => return None,
+    })
+}
+
+/// Windows: its privacy settings keep every microphone from HushMic.
+fn mic_denied() -> Problem {
+    let lead = tr!("live-mic-denied-win");
+    let body = tr!("live-mic-denied-body-win");
+    Problem::new(Tone::Warn, lead, body, &[]).helped(
+        tr!("live-mic-denied-open-win"),
+        Help::Open(way_out::settings::MICROPHONE),
+    )
+}
+
+/// Windows: another program opened the microphone so that nobody else can.
+fn mic_taken(by: Option<&str>, mic: String) -> Problem {
+    let lead = match by {
+        Some(app) => tr!("live-mic-taken-win", app = app, mic = mic),
+        None => tr!("live-mic-taken-anon-win", mic = mic),
+    };
+    let body = tr!("live-mic-taken-body-win");
+    Problem::new(Tone::Warn, lead, body, &[Fix::ChooseMic])
+}
+
+/// First run on Windows: what keeps HushMic from hearing any microphone, or
+/// this one. A missing way to the apps is step 3's to say, and while there
+/// is none the page's own listening (`heard`) knows more: the daemon then
+/// can't tell that another program has the microphone.
+pub(super) fn deaf(s: &AppState, heard: ProbeState) -> Option<Words> {
+    let p = hears_nothing(s, heard)?;
+    Some(Words {
+        lead: p.lead,
+        body: p.body,
+        button: p.help,
+    })
+}
+
+fn hears_nothing(s: &AppState, heard: ProbeState) -> Option<Problem> {
+    if !way_out::windows(s) {
+        return None;
+    }
+    let own = || match heard {
+        ProbeState::Denied => Some(mic_denied()),
+        ProbeState::Busy => Some(mic_taken(None, mic_name(s))),
+        _ => None,
+    };
+    runs_nowhere(s).or_else(|| mic_kept(s)).or_else(own)
+}
+
 /// The page's one problem, the most important first: HushMic
 /// can't work, the chain keeps restarting, it starts, it is off; then the
 /// microphone (not connecting, taken by another app, unplugged, silent),
@@ -1312,6 +1496,9 @@ impl Problem {
 fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Problem> {
     use crate::notify::Problem as N;
     use Fix::*;
+    if let Some(p) = windows_problem(s) {
+        return Some(p);
+    }
     let mic = mic_name(s);
     if !s.pipewire.reachable {
         return Some(
@@ -1328,18 +1515,23 @@ fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Prob
         return Some(
             Problem::new(
                 Tone::Error,
-                tr!("live-down-title"),
+                down_title(s),
                 tr!("live-status-down-body"),
                 &[Retry, Diagnostics],
             )
             .told(N::Failure),
         );
     }
+    let windows = way_out::windows(s);
     if s.engine.flapping && s.mode != Mode::Off {
         return Some(
             Problem::new(
                 Tone::Warn,
-                tr!("live-flapping-lead"),
+                if windows {
+                    tr!("live-flapping-lead-win")
+                } else {
+                    tr!("live-flapping-lead")
+                },
                 tr!("live-flapping-body"),
                 &[Diagnostics],
             )
@@ -1354,22 +1546,12 @@ fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Prob
             &[],
         ));
     }
-    match s.engine.phase {
-        Phase::Starting | Phase::Off | Phase::Down => {
-            return Some(Problem::new(
-                Tone::Info,
-                String::new(),
-                tr!("live-sub-starting"),
-                &[],
-            ))
-        }
-        Phase::Reconnecting => {
-            return Some(
-                Problem::new(Tone::Info, String::new(), tr!("live-sub-reconnecting"), &[])
-                    .told(N::Failure),
-            )
-        }
-        Phase::Ready => {}
+    if !runs(s) {
+        let info = |body| Problem::new(Tone::Info, String::new(), body, &[]);
+        return Some(match s.engine.phase {
+            Phase::Reconnecting => info(tr!("live-sub-reconnecting")).told(N::Failure),
+            _ => info(tr!("live-sub-starting")),
+        });
     }
     // fed by nothing: outranks a thief, whose mic at least sounds
     if s.mic.stuck {
@@ -1383,6 +1565,9 @@ fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Prob
             .told(N::MicStuck),
         );
     }
+    if s.mic.rerouted && windows {
+        return Some(mic_taken(None, mic).told(N::Rerouted));
+    }
     if s.mic.rerouted {
         return Some(
             Problem::new(
@@ -1395,8 +1580,7 @@ fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Prob
         );
     }
     // unplugged outranks silent: a mic that is gone sends no sound, and
-    // "check that it's on" sent people to a device that isn't there (UX
-    // panel round 2, A34)
+    // "check that it's on" sent people to a device that isn't there
     if selected_absent(s) {
         return Some(Problem::new(
             Tone::Warn,
@@ -1462,7 +1646,7 @@ fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Prob
         )),
         // Mute silences only HushMic's microphone: an app on the raw one
         // still hears every word, so while muted that one line says so
-        // (conflict ruling 2; otherwise apps go unnamed, round 3b C)
+        // (otherwise apps go unnamed)
         Mode::Mute if !s.apps.direct.is_empty() => Some(Problem::new(
             Tone::Warn,
             String::new(),
@@ -1480,6 +1664,15 @@ fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Prob
             &[],
         )),
         _ => None,
+    }
+}
+
+/// HushMic is down, for a reason only the diagnostics name.
+fn down_title(s: &AppState) -> String {
+    if way_out::windows(s) {
+        tr!("live-down-title-win")
+    } else {
+        tr!("live-down-title")
     }
 }
 
@@ -1529,21 +1722,19 @@ pub(super) fn frame_light(p: &egui::Painter, pal: &Palette, fig: Rect) {
 
 // ---------------------------------------------------------------- copy
 
-/// Everything the meter keeps (41 s); the picture takes what fits.
+/// Everything the meter keeps (41 s): the past the level is judged from.
 const HISTORY_COLS: usize = hushmic_shm::meter::SLOTS / crate::meter::COLUMN_HOPS as usize;
 
 /// The engine runs the light model only because the computer is busy.
 fn light_for_now(s: &AppState) -> bool {
-    s.engine.phase == Phase::Ready
-        && s.engine.tier == Some(EngineTier::Light)
-        && !s.engine.configured_light
+    runs(s) && s.engine.tier == Some(EngineTier::Light) && !s.engine.configured_light
 }
 
 pub fn strength_index(st: Strength) -> Option<usize> {
     Strength::PRESETS.iter().position(|(p, _)| *p == st)
 }
 
-/// The painted end label, for screen readers: the picture's description.
+/// The picture's description, for screen readers: its microphone.
 pub(super) fn describe_mic(ctx: &egui::Context, picture: egui::Id, s: &AppState) {
     let d = tr!("live-pic-mic", mic = picture_mic(s));
     ctx.accesskit_node_builder(picture, |n| n.set_description(d));
@@ -1573,17 +1764,16 @@ pub fn mic_name(s: &AppState) -> String {
 }
 
 /// While noise suppression is on, what is wrong with the microphone in a
-/// title, in the notice's order (UX panel B8): "Using Built-in
-/// Audio. RODE NT-USB is unplugged." and the like. None: the state's
-/// usual words.
+/// title, in the notice's order: "Using Built-in Audio. RODE NT-USB is
+/// unplugged." and the like. None: the state's usual words.
 fn degraded_title(s: &AppState, silent: bool) -> Option<String> {
     degraded_titles(s, silent).map(|(named, _)| named)
 }
 
 /// A degraded state's title with the microphone's name, and without it
 /// (the notice names it): a title never truncates, and a device name like
-/// "Built-in Audio Digital Microphone" left no room for "isn't connected"
-/// (UX panel SF-B8a). [`fitted_title`] picks.
+/// "Built-in Audio Digital Microphone" left no room for "isn't
+/// connected". [`fitted_title`] picks.
 fn degraded_titles(s: &AppState, silent: bool) -> Option<(String, String)> {
     let mic = mic_name(s);
     if s.mic.stuck {
@@ -1649,8 +1839,8 @@ fn selected_absent(s: &AppState) -> bool {
 }
 
 /// The microphone that stands in for the chosen one, unplugged, by name:
-/// only one that is there (UX panel round 2, A15: with the only
-/// microphone gone, "Using  until it's back" named nobody).
+/// only one that is there (with the only microphone gone, "Using  until
+/// it's back" named nobody).
 fn standin(s: &AppState) -> Option<String> {
     if !s.mic.fallback {
         return None;
@@ -1667,8 +1857,6 @@ fn standin(s: &AppState) -> Option<String> {
         .filter(|d| !d.trim().is_empty())
 }
 
-/// The microphone list: System default, then every device. Returns the
-/// labels, the notes and the selected index.
 /// The entry of [`mic_items`] that is chosen.
 fn chosen_mic(s: &AppState) -> String {
     let (mut names, _, chosen) = mic_items(s);
@@ -1679,6 +1867,8 @@ fn chosen_mic(s: &AppState) -> String {
     }
 }
 
+/// The microphone list: System default, then every device. Returns the
+/// labels, the notes and the selected index.
 pub fn mic_items(s: &AppState) -> (Vec<String>, Vec<String>, usize) {
     let mut names = vec![tr!("live-system-default")];
     let now = s
@@ -1717,26 +1907,29 @@ pub fn mic_items(s: &AppState) -> (Vec<String>, Vec<String>, usize) {
     (names, notes, idx)
 }
 
-/// The header (round 3b): HushMic's state alone. Off, then starting,
-/// muted, bypass, then what the filter does (the boards' order). While
-/// noise suppression is on, a degraded state takes the title (UX panel
-/// B8): see [`degraded_title`].
+/// The header: HushMic's state alone. Off, then starting, muted,
+/// bypass, then what the filter does. While noise suppression is on, a
+/// degraded state takes the title: see [`degraded_title`].
 pub fn head_copy(s: &AppState) -> String {
     head_for(s, false)
 }
 
 /// [`head_copy`] with the page's own finding of a silent microphone.
 fn head_for(s: &AppState, silent: bool) -> String {
+    if s.mode != Mode::Off && s.engine.phase == Phase::Down && way_out::trouble(s).is_some() {
+        return tr!("live-title-unheard-win");
+    }
     if stopped(s) {
         return tr!("live-title-stopped");
     }
     if s.mode == Mode::Off {
         return tr!("live-title-off");
     }
-    match s.engine.phase {
-        Phase::Starting | Phase::Off | Phase::Down => return tr!("live-title-starting"),
-        Phase::Reconnecting => return tr!("live-title-reconnecting"),
-        Phase::Ready => {}
+    if !runs(s) {
+        return match s.engine.phase {
+            Phase::Reconnecting => tr!("live-title-reconnecting"),
+            _ => tr!("live-title-starting"),
+        };
     }
     if s.mode == Mode::Suppress {
         if let Some(t) = degraded_title(s, silent) {
@@ -1783,14 +1976,13 @@ fn app_names(s: &AppState) -> Vec<String> {
     )
 }
 
-/// The name under the picture's app end, at most `max` px wide: one name,
-/// two short ones ("Zoom, Discord"), else the first and how many more
+/// The apps' names in the lower lane's caption, at most `max` px wide: one
+/// name, two short ones ("Zoom, Discord"), else the first and how many more
 /// ("Zoom +3"); "No app right now" while none (false: not in use); none while
-/// HushMic is off or starting. True in `.2` when it says it all (else the
-/// label's tooltip lists every app).
+/// HushMic is off or starting. The last value: it says it all (else the
+/// caption's tooltip lists every app).
 fn app_label(ctx: &egui::Context, s: &AppState, max: f32) -> Option<((String, bool), bool)> {
-    let runs = s.mode != Mode::Off && s.engine.phase == Phase::Ready;
-    if !runs {
+    if !runs(s) {
         return None;
     }
     if !s.in_use() {
@@ -1844,10 +2036,21 @@ fn apps_all(s: &AppState) -> String {
     tr!("live-apps-all", apps = app_names(s).join(", "))
 }
 
+/// The picture's name while it shows nothing. On Windows stopped is told
+/// apart from turned off: mostly Windows or another app keeps the
+/// microphone, and the page says so.
+fn empty_name(s: &AppState) -> String {
+    if way_out::windows(s) && s.mode != Mode::Off {
+        tr!("live-pic-stopped-win")
+    } else {
+        tr!("live-pic-off")
+    }
+}
+
 /// First run's picture name outside filtering: what apps hear.
 pub fn state_name(s: &AppState) -> String {
     match LivePage::live_state(s) {
-        LiveState::Off => tr!("live-pic-off"),
+        LiveState::Off => empty_name(s),
         LiveState::Starting | LiveState::Reconnecting => tr!("live-pic-starting"),
         LiveState::Muted => tr!("live-pic-muted"),
         LiveState::Bypass => tr!("live-pic-bypass"),
@@ -1861,7 +2064,7 @@ pub fn state_name(s: &AppState) -> String {
 /// (the header's apps line; every app from three on).
 pub fn picture_name(s: &AppState) -> String {
     let what = match LivePage::live_state(s) {
-        LiveState::Off => return tr!("live-pic-off"),
+        LiveState::Off => return empty_name(s),
         LiveState::Starting | LiveState::Reconnecting => return tr!("live-pic-starting"),
         LiveState::Muted => tr!("live-pic-live-muted"),
         LiveState::Bypass => tr!("live-pic-live-bypass"),
@@ -1880,82 +2083,111 @@ pub fn picture_name(s: &AppState) -> String {
 
 // ---------------------------------------------------------------- attention
 
-/// HushMic can't work: the attention block's title and body (first run).
-fn attention_words(s: &AppState) -> (String, String) {
-    if !s.pipewire.reachable {
-        (tr!("live-pipewire-title"), tr!("live-pipewire-body"))
-    } else {
-        (tr!("live-down-title"), tr!("live-down-body"))
-    }
-}
-
 /// HushMic can't work: words and actions as a block at `(x, y)`, `w` wide
-/// (first run shows it in its steps; Live says it in its notice).
-/// Returns the block's bottom.
-pub(super) fn attention(ui: &mut Ui, cx: &mut Cx<'_>, x: f32, y: f32, w: f32) -> f32 {
+/// (first run shows it in its steps, with what it `heard` itself; Live says
+/// it in its notice). Returns the block's bottom.
+pub(super) fn attention(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    heard: ProbeState,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
     let ctx = ui.ctx().clone();
-    Attention::new(&ctx, cx, w, true).show(ui, cx, x, y)
+    Attention::of(cx.state, heard).show(ui, &ctx, cx, rect(x, y, w, 0.0))
 }
 
-/// The laid-out attention block: the title, body, Try again and Copy
-/// diagnostics, the troubleshooting guide.
+/// The attention block: a title, a body, the button that helps, and where
+/// nobody can know from here what is wrong, Copy diagnostics and the
+/// troubleshooting guide.
 struct Attention {
-    w: f32,
-    title: Option<TextBlock>,
-    body: TextBlock,
-    try_label: String,
-    diag_label: String,
-    buttons_wrap: bool,
+    title: String,
+    body: String,
+    /// A problem's own help, or Try again (None).
+    help: Option<(String, Option<Help>)>,
+    report: bool,
 }
 
 impl Attention {
-    fn new(ctx: &egui::Context, cx: &Cx<'_>, w: f32, with_title: bool) -> Attention {
-        let pal = crate::ui::kit(ctx).pal;
-        let (title, body) = attention_words(cx.state);
-        let title = with_title.then(|| text::layout(ctx, &title, Type::H, pal.ink, w));
-        let body = text::layout(ctx, &body, Type::SUB, pal.ink_muted, w);
-        let try_label = tr!("live-try-again");
-        let diag_label = cx.diag.label();
-        let try_w = Button::primary(&try_label).width(ctx);
-        let diag_w = Button::secondary(&diag_label).icon(Icon::Copy).width(ctx);
-        let buttons_wrap = try_w + 8.0 + diag_w > w;
+    fn of(s: &AppState, heard: ProbeState) -> Attention {
+        if let Some(p) = hears_nothing(s, heard) {
+            // no try helps a processor
+            let tries = no_engine(s) != Some(NoEngine::Processor);
+            return Attention {
+                title: p.lead,
+                body: p.body,
+                help: match p.help {
+                    Some((label, help)) => Some((label, Some(help))),
+                    None => tries.then(|| (tr!("live-try-again"), None)),
+                },
+                report: p.fixes.contains(&Fix::Diagnostics),
+            };
+        }
+        let (title, body) = if s.pipewire.reachable {
+            (down_title(s), tr!("live-down-body"))
+        } else {
+            (tr!("live-pipewire-title"), tr!("live-pipewire-body"))
+        };
         Attention {
-            w,
             title,
             body,
-            try_label,
-            diag_label,
-            buttons_wrap,
+            help: Some((tr!("live-try-again"), None)),
+            report: true,
         }
     }
 
-    fn show(self, ui: &mut Ui, cx: &mut Cx<'_>, x: f32, mut y: f32) -> f32 {
-        let ctx = ui.ctx().clone();
-        if let Some(title) = self.title {
-            y = text_at(ui, title, pos2(x, y)).bottom() + 14.0;
+    /// Draws it from the top left of `at`, as wide as it.
+    fn show(self, ui: &mut Ui, ctx: &egui::Context, cx: &mut Cx<'_>, at: Rect) -> f32 {
+        let pal = crate::ui::kit(ctx).pal;
+        let (x, w) = (at.left(), at.width());
+        let title = text::layout(ctx, &self.title, Type::H, pal.ink, w);
+        let mut y = text_at(ui, title, pos2(x, at.top())).bottom() + 14.0;
+        let body = text::layout(ctx, &self.body, Type::SUB, pal.ink_muted, w);
+        y = text_at(ui, body, pos2(x, y)).bottom();
+        let Some((label, help)) = self.help else {
+            return y;
+        };
+        y += 14.0 + 4.0;
+        let first = Button::primary(&label);
+        let first_w = first.width(ctx);
+        if util::put(ui, rect(x, y, first_w, 40.0), "takeover-retry", first).clicked() {
+            match help {
+                Some(help) => help.act(cx),
+                None => cx.send(Action::Retry),
+            }
         }
-        y = text_at(ui, self.body, pos2(x, y)).bottom() + 14.0 + 4.0;
-        let try_b = Button::primary(&self.try_label);
-        let diag_b = Button::secondary(&self.diag_label).icon(Icon::Copy);
-        let (try_w, diag_w) = (try_b.width(&ctx), diag_b.width(&ctx));
-        if util::put(ui, rect(x, y, try_w, 40.0), "takeover-retry", try_b).clicked() {
-            cx.send(Action::Retry);
+        if !self.report {
+            return y + 40.0;
         }
-        let (dx, dy) = if self.buttons_wrap {
+        let diag_label = cx.diag.label();
+        let diag = Button::secondary(&diag_label).icon(Icon::Copy);
+        let diag_w = diag.width(ctx);
+        let wrap = first_w + 8.0 + diag_w > w;
+        let (dx, dy) = if wrap {
             (x, y + 48.0)
         } else {
-            (x + try_w + 8.0, y)
+            (x + first_w + 8.0, y)
         };
-        if util::put(ui, rect(dx, dy, diag_w, 40.0), "takeover-diag", diag_b).clicked() {
+        if util::put(ui, rect(dx, dy, diag_w, 40.0), "takeover-diag", diag).clicked() {
             cx.diag.start();
         }
-        y += if self.buttons_wrap { 88.0 } else { 40.0 } + 14.0;
+        y += if wrap { 88.0 } else { 40.0 } + 14.0;
         let link_h = Type::LINK.line;
-        let mut c = child(ui, rect(x, y, self.w, link_h), "takeover-guide");
+        let mut c = child(ui, rect(x, y, w, link_h), "takeover-guide");
         if widgets::link(&mut c, &tr!("live-troubleshooting"), true, false).clicked() {
-            util::open_url(util::url::TROUBLESHOOTING);
+            util::open_url(guide(cx.state));
         }
         y + link_h
+    }
+}
+
+/// The troubleshooting page, at the part about this system.
+fn guide(s: &AppState) -> &'static str {
+    if way_out::windows(s) {
+        util::url::TROUBLESHOOTING_WINDOWS
+    } else {
+        util::url::TROUBLESHOOTING
     }
 }
 
@@ -2263,6 +2495,243 @@ mod tests {
                     notice.rect()
                 );
             }
+        }
+    }
+
+    /// Windows: what is wrong stands first on the page, whole at both
+    /// window sizes, with the one button that helps.
+    #[test]
+    fn windows_says_what_is_wrong_and_offers_one_button() {
+        use crate::appstate::mock::Windows as W;
+        use hushmic_live::proto::Output::{UsbMic, VbCable};
+        crate::i18n::pin_english();
+        let get = |o| Some(Action::SetupOutput(o));
+        // (state, the title, how the notice starts, its button, what that
+        // sends: nothing where it opens a page)
+        let unheard = "Your apps can’t hear HushMic.";
+        let stopped = "Noise suppression is stopped.";
+        #[rustfmt::skip]
+        let cases = [
+            (W::CableMissing, unheard, "VB-CABLE isn’t installed.", "Get VB-CABLE", None),
+            (W::CableBundled, unheard, "VB-CABLE isn’t installed.", "Install VB-CABLE", get(VbCable)),
+            (W::CableMissingOff, "HushMic is off.", "VB-CABLE isn’t installed.", "Get VB-CABLE", None),
+            (W::CableOld, unheard, "VB-CABLE 3.3.1.7 is too old.", "Get the new version", None),
+            (W::CableSwitchedOff, unheard, "VB-CABLE is switched off in Windows.", "Switch on VB-CABLE", get(VbCable)),
+            (W::CableStuck, unheard, "Windows can’t start VB-CABLE.", "Get VB-CABLE", None),
+            (W::CableRestart, unheard, "Restart Windows to finish.", "", None),
+            (W::CableTaken, unheard, "Voicemeeter has taken VB-CABLE for itself.", "", None),
+            (W::CableTakenNoName, unheard, "Another app has taken VB-CABLE for itself.", "", None),
+            (W::CableSetup, unheard, "Installing VB-CABLE…", "", None),
+            (W::CableDeclined, unheard, "VB-CABLE isn’t installed. Windows asked", "Install VB-CABLE", get(VbCable)),
+            (W::CableWrong, unheard, "VB-CABLE isn’t installed. The files", "Get VB-CABLE", None),
+            (W::CableFailed, unheard, "VB-CABLE isn’t installed. The setup ended", "Install VB-CABLE", get(VbCable)),
+            (W::CableRemoval, "Reconnecting.", "Removing VB-CABLE…", "", None),
+            (W::CableOutputFailed, unheard, "HushMic can’t play into VB-CABLE.", "", None),
+            (W::UsbMissing, unheard, "The HushMic microphone isn’t installed yet.", "Install microphone", get(UsbMic)),
+            (W::UsbMissingOff, "HushMic is off.", "The HushMic microphone isn’t installed yet.", "Install microphone", get(UsbMic)),
+            (W::UsbSetup, unheard, "Installing the HushMic microphone…", "", None),
+            (W::UsbDeclined, unheard, "The HushMic microphone isn’t installed yet. Windows asked", "Install microphone", get(UsbMic)),
+            (W::UsbWrong, unheard, "The HushMic microphone isn’t installed yet. The files", "Get HushMic", None),
+            (W::UsbFailed, unheard, "The HushMic microphone isn’t installed yet. The setup ended", "Install microphone", get(UsbMic)),
+            (W::UsbRemoval, "Reconnecting.", "Removing the HushMic microphone…", "", None),
+            (W::UsbRestart, unheard, "Restart Windows to finish.", "", None),
+            (W::UsbOld, unheard, "The driver of the HushMic microphone is too old.", "Use VB-CABLE", Some(Action::SetOutput(VbCable))),
+            (W::UsbNew, unheard, "The driver of the HushMic microphone is newer than HushMic knows.", "Use VB-CABLE", Some(Action::SetOutput(VbCable))),
+            (W::UsbSwitchedOff, unheard, "The driver of the HushMic microphone is switched off in Windows.", "", None),
+            (W::UsbMicOff, unheard, "The HushMic microphone is switched off in Windows.", "Open sound settings", None),
+            (W::UsbStuck, unheard, "Windows can’t start the driver of the HushMic microphone.", "Install microphone", get(UsbMic)),
+            (W::UsbOutputFailed, unheard, "The HushMic microphone doesn’t start.", "", None),
+            (W::MicDenied, stopped, "Windows doesn’t let HushMic use the microphone.", "Open privacy settings", None),
+            (W::MicTaken, stopped, "Audacity has taken Microphone (RODE NT-USB) for itself.", "", None),
+            (W::MicTakenNoName, stopped, "Another app has taken Microphone (RODE NT-USB) for itself.", "", None),
+            (W::MicGone, stopped, "There is no microphone.", "", None),
+            (W::MicFailed, stopped, "Microphone (RODE NT-USB) doesn’t open.", "", None),
+            (W::SoundGone, stopped, "HushMic can’t reach Windows’ sound service.", "", None),
+            (W::Processor, stopped, "HushMic can’t run on this processor.", "", None),
+            (W::EngineFailed, stopped, "The HushMic engine isn’t running. HushMic keeps trying. Installing", "", None),
+            (W::MicDeniedNoUsb, unheard, "The HushMic microphone isn’t installed yet.", "Install microphone", get(UsbMic)),
+            (W::MicDeniedNoCable, unheard, "VB-CABLE isn’t installed.", "Get VB-CABLE", None),
+            (W::ProcessorNoUsb, stopped, "HushMic can’t run on this processor.", "", None),
+            (W::ProcessorNoCable, stopped, "HushMic can’t run on this processor.", "", None),
+            (W::EngineFailedNoUsb, stopped, "The HushMic engine isn’t running. HushMic keeps trying. Installing", "", None),
+            (W::EngineFailedNoCable, stopped, "The HushMic engine isn’t running. HushMic keeps trying. Installing", "", None),
+        ];
+        for (at, title, lead, button, sends) in cases {
+            for size in [egui::vec2(960.0, 640.0), egui::vec2(720.0, 520.0)] {
+                let mut w = full(state(Scenario::Windows(at)), None, size);
+                let heading = testing::by_role(&w.harness, title, Role::Heading).rect();
+                let fig = fig_of(&w);
+                let notice = w.harness.get_by_label_contains(lead).rect();
+                assert!(notice.top() > heading.bottom(), "{at:?}");
+                assert!(fig.contains_rect(notice), "{at:?}: {notice:?} in {fig:?}");
+                // the words are whole: what they need at that width
+                let p = problem(&state(Scenario::Windows(at)), false, None).unwrap();
+                let words = problem_block(
+                    &w.harness.ctx,
+                    &p.lead,
+                    &p.body,
+                    notice.width() + 1.0,
+                    &crate::ui::kit(&w.harness.ctx).pal,
+                );
+                assert!(notice.height() + 0.5 >= words.size().y, "{at:?}");
+                assert_eq!(p.help.as_ref().map_or("", |h| &h.0), button, "{at:?}");
+                if button.is_empty() {
+                    continue;
+                }
+                let help = testing::by_role(&w.harness, button, Role::Button);
+                let r = help.rect();
+                assert!(fig.contains_rect(r), "{at:?}: {r:?} in {fig:?}");
+                assert!(r.top() >= notice.bottom(), "{at:?}");
+                help.click();
+                w.harness.run_steps(2);
+                assert_eq!(w.link.sent(), Vec::from_iter(sends.clone()), "{at:?}");
+            }
+        }
+    }
+
+    /// No way out helps an engine that can't run: that comes first, also
+    /// where the daemon has nothing but the failed start to go by.
+    #[test]
+    fn the_engine_comes_before_the_way_out() {
+        use crate::appstate::mock::Windows as W;
+        crate::i18n::pin_english();
+        let lead = |s: &AppState| problem(s, false, None).unwrap().lead;
+        let engine = "The HushMic engine isn’t running.";
+        let usb = "The HushMic microphone isn’t installed yet.";
+        let cable = "VB-CABLE isn’t installed.";
+        for (missing, way_out, engines) in [
+            (
+                W::UsbMissing,
+                usb,
+                [W::ProcessorNoUsb, W::EngineFailedNoUsb],
+            ),
+            (
+                W::CableMissing,
+                cable,
+                [W::ProcessorNoCable, W::EngineFailedNoCable],
+            ),
+        ] {
+            let mut s = state(Scenario::Windows(missing));
+            assert_eq!(lead(&s), way_out);
+            s.engine.error = Some("no model file".into());
+            assert_eq!(lead(&s), engine);
+            assert_eq!(head_copy(&s), "Noise suppression is stopped.");
+            assert!(!runs(&s), "its meter is one it left behind");
+            // another start is on its way
+            s.engine.phase = Phase::Starting;
+            assert_ne!(lead(&s), engine);
+            // turned off, the way out is what there is to do
+            for w in engines {
+                let mut s = state(Scenario::Windows(w));
+                s.mode = Mode::Off;
+                assert_eq!(lead(&s), way_out, "{w:?}");
+            }
+        }
+        // nothing of this on Linux
+        let mut s = state(Scenario::NeedsAttention);
+        assert_eq!(no_engine(&s), None);
+        s.daemon.platform = crate::appstate::Platform::Windows;
+        assert_eq!(no_engine(&s), Some(NoEngine::Down));
+    }
+
+    /// A microphone that was never chosen can't be unplugged, and one that
+    /// another program made may be all there is.
+    #[test]
+    fn no_microphone_is_not_an_unplugged_one() {
+        use crate::appstate::mock::Windows as W;
+        crate::i18n::pin_english();
+        let says = |s: &AppState| {
+            let p = problem(s, false, None).unwrap();
+            (p.lead, p.fixes)
+        };
+        let none = "There is no microphone.".to_string();
+        let mut s = state(Scenario::Windows(W::MicGone));
+        assert_eq!(says(&s), (none.clone(), vec![]));
+        let others = state(Scenario::Windows(W::InCall)).mic.devices;
+        s.mic.devices = others;
+        s.mic.selected = None;
+        assert_eq!(says(&s), (none, vec![Fix::ChooseMic]));
+        s.mic.selected = Some("{gone}".into());
+        let (lead, fixes) = says(&s);
+        assert!(lead.ends_with("is unplugged."), "{lead}");
+        assert_eq!(fixes, [Fix::ChooseMic]);
+    }
+
+    #[test]
+    fn the_guide_opens_at_the_part_about_this_system() {
+        use crate::appstate::mock::Windows as W;
+        let linux = guide(&state(Scenario::PipewireUnreachable));
+        assert_eq!(linux, util::url::TROUBLESHOOTING);
+        let windows = guide(&state(Scenario::Windows(W::EngineFailed)));
+        let (page, part) = windows.split_once('#').unwrap();
+        assert_eq!(page, linux);
+        let doc = include_str!("../../../../docs/troubleshooting.md");
+        let heading = format!("\n## <a name=\"{part}\"></a>Windows");
+        assert!(doc.contains(&heading), "{heading}");
+    }
+
+    /// Without a way to the apps everything on the page works, for the
+    /// microphone and the engine run: the picture moves, Mute and the
+    /// strength answer, the last ten seconds replay.
+    #[test]
+    fn without_a_way_out_the_page_works_as_usual() {
+        use crate::appstate::mock::Windows as W;
+        crate::i18n::pin_english();
+        let size = egui::vec2(960.0, 640.0);
+        for (at, words) in [
+            (W::UsbMissing, "The HushMic microphone isn’t installed yet."),
+            (W::CableMissing, "VB-CABLE isn’t installed."),
+        ] {
+            let mut w = full(state(Scenario::Windows(at)), None, size);
+            let show = show_of(&w);
+            assert!(show.mic.sound && show.apps.sound);
+            // the cleaned voice, not "Unfiltered"
+            assert_eq!(show.apps.name, "No app right now");
+            let enabled = |label: &str, role| {
+                !testing::by_role(&w.harness, label, role)
+                    .accesskit_node()
+                    .is_disabled()
+            };
+            assert!(enabled("Mute", Role::Button));
+            assert!(enabled("Maximum", Role::RadioButton));
+            assert!(enabled("Replay the last 10 seconds", Role::Button));
+            testing::by_role(&w.harness, "Mute", Role::Button).click();
+            w.harness.run_steps(2);
+            assert_eq!(w.link.sent(), vec![Action::SetMode(Mode::Mute)]);
+            // muted, it says so as ever, the way out still first
+            let mut s = state(Scenario::Windows(at));
+            s.mode = Mode::Mute;
+            let w = full(s, None, size);
+            assert_eq!(show_of(&w).apps.name, "Nothing, muted");
+            assert!(w.harness.query_by_label_contains(words).is_some());
+        }
+        // the microphone Windows keeps: nothing to hear, nothing to press,
+        // and still not turned off
+        let mut s = state(Scenario::Windows(W::MicDenied));
+        let w = full(s.clone(), None, size);
+        assert!(!show_of(&w).mic.sound);
+        assert!(testing::by_role(&w.harness, "Mute", Role::Button)
+            .accesskit_node()
+            .is_disabled());
+        testing::by_role(
+            &w.harness,
+            "HushMic gets no sound from your microphone.",
+            Role::Image,
+        );
+        s.mode = Mode::Off;
+        assert_eq!(picture_name(&s), "HushMic is off.");
+        // both at once: the page doesn't ask for a voice it can't hear
+        let shows = |w| {
+            let w = full(state(Scenario::Windows(w)), None, size);
+            let mute = testing::by_role(&w.harness, "Mute", Role::Button);
+            (show_of(&w).mic.sound, !mute.accesskit_node().is_disabled())
+        };
+        for (missing, both) in [
+            (W::UsbMissing, W::MicDeniedNoUsb),
+            (W::CableMissing, W::MicDeniedNoCable),
+        ] {
+            assert_eq!(shows(missing), (true, true), "{missing:?}");
+            assert_eq!(shows(both), (false, false), "{both:?}");
         }
     }
 
@@ -2607,7 +3076,7 @@ mod tests {
         }
     }
 
-    /// With no microphone chosen, the picture's mic end names the system
+    /// With no microphone chosen, the picture's description names the system
     /// default's device, as the microphone list does ("System default" only
     /// when it can't be named); with the chosen one unplugged, the
     /// stand-in in use.
@@ -2627,8 +3096,8 @@ mod tests {
         s.mic.system_default = None;
         assert_eq!(picture_mic(&s), tr!("live-system-default"));
 
-        // the chosen mic unplugged: the label and its description name the
-        // stand-in in use, not the chosen one (nor the system default)
+        // the chosen mic unplugged: the description names the stand-in in
+        // use, not the chosen one (nor the system default)
         let mut s = state(Scenario::MicUnplugged);
         let stand_in = s
             .mic
@@ -3018,9 +3487,9 @@ mod tests {
 
     #[test]
     fn an_unplugged_mic_reads_as_unplugged_not_as_no_sound() {
-        // UX panel round 2, A34: the chosen mic unplugged sends no sound,
-        // the daemon's look or the window's own (3 s of silence); it is
-        // still "unplugged", in the title and the notice alike
+        // the chosen mic unplugged sends no sound, the daemon's look or
+        // the window's own (3 s of silence); it is still "unplugged", in
+        // the title and the notice alike
         crate::i18n::pin_english();
         let base = state(Scenario::MicUnplugged);
         let chosen = mic_name(&base);
@@ -3058,8 +3527,8 @@ mod tests {
         let mut s = state(Scenario::MicUnplugged);
         s.mic.fallback = false;
         assert_eq!(head_copy(&s), format!("{chosen} is unplugged."));
-        // UX panel round 2, A15: the only microphone unplugged, the
-        // daemon on a fallback that names nobody (or the chosen one)
+        // the only microphone unplugged, the daemon on a fallback that
+        // names nobody (or the chosen one)
         for active in [None, s.mic.selected.clone(), Some("gone".to_string())] {
             let mut s = state(Scenario::MicUnplugged);
             s.mic
@@ -3094,7 +3563,7 @@ mod tests {
         s.mode = Mode::Mute;
         assert_eq!(head_copy(&s), "Muted.");
         // and the window shows the title: whole where it fits (960),
-        // else without the names (720, SF-B8a)
+        // else without the names (720)
         let w = testing::scenario(Scenario::MicUnplugged, Page::Live);
         assert_eq!(
             shown_title(&w),
@@ -3116,8 +3585,8 @@ mod tests {
 
     #[test]
     fn the_header_says_hushmics_state_alone() {
-        // round 3b: the title, no second line; a silent microphone or a
-        // problem is the notice's to say
+        // the title, no second line; a silent microphone or a problem
+        // is the notice's to say
         for (sc, title) in [
             (Scenario::OnInCall, "Removing background noise."),
             (Scenario::OnNoApp, "Ready."),
@@ -3202,8 +3671,8 @@ mod tests {
         assert!((on.right() - mute.right()).abs() < 0.5, "one end");
     }
 
-    /// UX panel D1: Live's figure is a card like Settings' groups: the
-    /// card fill under it, in both themes.
+    /// Live's figure is a card like Settings' groups: the card fill
+    /// under it, in both themes.
     #[test]
     fn the_figure_is_a_filled_card() {
         for theme in [crate::ui::Theme::Dark, crate::ui::Theme::Light] {
@@ -3264,15 +3733,15 @@ mod tests {
         assert_eq!(apps.accesskit_node().data().level(), Some(2));
     }
 
-    /// One header rule on every page (round 3b): a 40 px block, the card
-    /// 20 px under it (88 px from the top at 960, 80 at 720); the actions
-    /// beside the title while it keeps 320 px, else under it; a long title
-    /// is cut with its full text on hover. Live's Mute stands beside the
-    /// title at every size.
+    /// One header rule on every page: a 40 px block, the card 20 px under
+    /// it (88 px from the top at 960, 80 at 720); the actions beside the
+    /// title while it keeps 320 px, else under it; a long title is cut
+    /// with its full text on hover. Live's Mute stands beside the title at
+    /// every size.
     #[test]
     fn every_page_has_the_one_header_rule() {
         crate::i18n::pin_english();
-        // the title is a heading, read out when it changes (UX panel B16)
+        // the title is a heading, read out when it changes
         let title_top = |w: &testing::Window, label: &str| {
             let t = testing::by_role(&w.harness, label, Role::Heading);
             assert_eq!(t.accesskit_node().data().level(), Some(1), "{label}");
@@ -3360,9 +3829,9 @@ mod tests {
         assert_eq!(w.link.sent(), vec![Action::SetMode(Mode::Suppress)]);
     }
 
-    /// UX panel round 2, A14: a double-click on Turn on turns HushMic on
-    /// and leaves it on; its second click lands on Mute, which took the
-    /// button's place, and does nothing.
+    /// A double-click on Turn on turns HushMic on and leaves it on; its
+    /// second click lands on Mute, which took the button's place, and
+    /// does nothing.
     #[test]
     fn a_double_click_on_turn_on_never_turns_it_off_again() {
         let mut w = testing::at_60hz_with(
@@ -3405,7 +3874,7 @@ mod tests {
     fn muted_offers_unmute_and_the_group_sets_where_unmute_returns() {
         let mut w = testing::scenario(Scenario::Muted, Page::Live);
         let back = state(Scenario::Muted).unmute_to;
-        // "Muted", pressed (UX panel round 2, A7), at Mute's width
+        // "Muted", pressed, at Mute's width
         let mute = w.harness.get_by_label("Muted");
         assert_eq!(
             mute.accesskit_node().toggled(),
@@ -3482,7 +3951,7 @@ mod tests {
     /// Noise suppression is one radio group: Off, then the strengths. The
     /// checked step is the state, and the line screen readers get says
     /// what it does. While HushMic is off the group waits, disabled, on
-    /// the strength that applies when it is on (UX panel round 2, A6).
+    /// the strength that applies when it is on.
     #[test]
     fn noise_suppression_is_off_or_one_of_its_strengths() {
         crate::i18n::pin_english();
@@ -3652,8 +4121,8 @@ mod tests {
 
     #[test]
     fn holding_space_or_enter_on_mute_flips_it_exactly_once() {
-        // UX panel A31: the keyboard's auto-repeat is no press. A 1.3 s
-        // hold repeats at 30 Hz, well past the header's 0.5 s click guard.
+        // the keyboard's auto-repeat is no press. A 1.3 s hold repeats at
+        // 30 Hz, well past the header's 0.5 s click guard.
         for key in [egui::Key::Space, egui::Key::Enter] {
             let mut w = testing::at_60hz_with(
                 crate::window::Link::mock(state(Scenario::OnInCall), || {}),
@@ -3741,8 +4210,8 @@ mod tests {
 
     #[test]
     fn a_strength_the_window_did_not_pick_is_read_out_with_its_microphone() {
-        // UX panel round 2, A34: the chosen mic unplugged, its stand-in
-        // runs at its own Maximum; the caption tells screen readers so
+        // the chosen mic unplugged, its stand-in runs at its own
+        // Maximum; the caption tells screen readers so
         crate::i18n::pin_english();
         let mut a = state(Scenario::OnInCall);
         a.sound.current.strength = Strength::Medium;
@@ -3839,7 +4308,7 @@ mod tests {
         s.mic.fallback = false;
         let mut w = testing::window(s, Page::Live, egui::vec2(960.0, 900.0));
         assert!(w.harness.query_by_label("USB Headset").is_none());
-        // one line in the narrow card (UX panel round 2, A16)
+        // one line in the narrow card
         let link = w.harness.get_by_label("Choose a microphone").rect();
         assert!(link.height() <= Type::LINK.line + 1.0, "{link:?}");
         w.harness.get_by_label("Choose a microphone").click();
@@ -3870,7 +4339,7 @@ mod tests {
     fn the_mic_list_picks_a_device_or_the_system_default() {
         let mut w = testing::scenario(Scenario::OnInCall, Page::Live);
         // the dropdown: a combo box named for what it picks, its choice
-        // where Orca reads it (UX panel B16)
+        // where Orca reads it
         let combo = w
             .harness
             .get_by_role_and_label(Role::ComboBox, "Microphone");
@@ -3884,8 +4353,8 @@ mod tests {
         );
         combo.click();
         w.harness.run_steps(2);
-        // an option's second line is its description (UX panel round 2,
-        // A34: Orca read "System default" without "Now: …")
+        // an option's second line is its description (Orca read "System
+        // default" without "Now: …")
         let default = w
             .harness
             .get_by_role_and_label(Role::ListBoxOption, "System default");
@@ -3913,9 +4382,8 @@ mod tests {
 
     #[test]
     fn an_app_on_the_raw_microphone_brings_no_warning() {
-        // round 3b: the direct-mic warning, its links and its "Don't show
-        // again" went from the window (while muted it says one line:
-        // muted_says_which_app_still_hears_you)
+        // the window says nothing about it; only while muted it has one
+        // line (muted_says_which_app_still_hears_you)
         for sc in [
             Scenario::DirectMic,
             Scenario::DirectMicFollowsDefault,
@@ -3960,7 +4428,7 @@ mod tests {
     fn muted_says_which_app_still_hears_you() {
         crate::i18n::pin_english();
         let body = |s: &AppState| problem(s, false, None).map(|p| p.body);
-        // conflict ruling 2: only while muted
+        // only while muted
         let mut s = state(Scenario::DirectMic);
         assert_eq!(body(&s), None, "not muted: no word of it");
         s.mode = Mode::Mute;
@@ -3974,7 +4442,7 @@ mod tests {
         s.apps.direct[1].app.name = None;
         assert_eq!(
             body(&s).unwrap(),
-            "Zoom and An app use your microphone directly and still hear you."
+            "An app and Zoom use your microphone directly and still hear you."
         );
         // nobody on the raw microphone: muted as ever
         s.apps.direct.clear();
@@ -4068,8 +4536,8 @@ mod tests {
         (label, whole)
     }
 
-    /// UX panel SF-B8a: a degraded title never truncates; it names the
-    /// microphone only when the whole sentence fits on its line.
+    /// A degraded title never truncates; it names the microphone only
+    /// when the whole sentence fits on its line.
     #[test]
     fn a_degraded_title_is_never_cut() {
         crate::i18n::pin_english();
@@ -4165,9 +4633,9 @@ mod tests {
         }
     }
 
-    /// UX panel round 2, A13: picking a microphone with a long name moves
-    /// nothing: the caption stays one row, the name is shortened there and
-    /// whole in the choice's tooltip.
+    /// Picking a microphone with a long name moves nothing: the caption
+    /// stays one row, the name is shortened there and whole in the
+    /// choice's tooltip.
     #[test]
     fn a_long_name_picked_never_moves_the_card() {
         crate::i18n::pin_english();
@@ -4264,8 +4732,8 @@ mod tests {
     fn pipewire_unreachable_is_the_pages_problem() {
         crate::i18n::pin_english();
         let mut w = testing::scenario(Scenario::PipewireUnreachable, Page::Live);
-        // round 3b: the page stays, its title says HushMic is stopped and
-        // the notice at the card's top says why, with its way out
+        // the page stays, its title says HushMic is stopped and the
+        // notice at the card's top says why, with its way out
         assert!(w
             .harness
             .query_by_label("Noise suppression is stopped.")
@@ -4275,8 +4743,7 @@ mod tests {
             .query_by_label("HushMic can’t reach PipeWire, the sound system it works with.")
             .is_some());
         // the header's control stays where it is, disabled, and so is
-        // the noise suppression group: nothing looks at work (UX panel
-        // round 2, A16)
+        // the noise suppression group: nothing looks at work
         let mute = w.harness.get_by_label("Mute");
         assert!(mute.accesskit_node().is_disabled());
         for step in ["Off", "Maximum"] {
@@ -4290,8 +4757,8 @@ mod tests {
         w.harness.get_by_label("Try again").click();
         w.harness.run_steps(2);
         assert_eq!(w.link.sent(), vec![Action::Retry]);
-        // N-S1: the chooser still names the chosen microphone (no device
-        // is listed), as the picture does
+        // the chooser still names the chosen microphone (no device is
+        // listed), as the picture does
         let (names, _, idx) = mic_items(&state(Scenario::PipewireUnreachable));
         assert_eq!(names[idx], "RODE NT-USB");
         w.harness.get_by_label("Copy diagnostics").click();
@@ -4305,9 +4772,8 @@ mod tests {
         assert!(w.harness.query_by_label("Copied").is_some());
     }
 
-    /// SF-D2: Live claims, for the daemon's notifications, only the
-    /// problem its notice shows; it says so once, and again when the
-    /// pick changes.
+    /// Live claims, for the daemon's notifications, only the problem its
+    /// notice shows; it says so once, and again when the pick changes.
     #[test]
     fn live_tells_the_daemon_which_problem_it_shows() {
         crate::i18n::pin_english();
@@ -4362,7 +4828,8 @@ mod tests {
                 Scenario::PipewireUnreachable,
             ] {
                 let mut st = state(sc);
-                // a turn-on, not a launch (Launch B would cover the page)
+                // a turn-on, not a launch (its layer would cover the
+                // page)
                 st.engine.start_reason = st
                     .engine
                     .start_reason
@@ -4375,7 +4842,7 @@ mod tests {
                 "{width}: {tops:?}"
             );
             if width == 720.0 || width == 960.0 {
-                // round 3b: 20 + 40 + 20 at 720, 28 + 40 + 20 at 960
+                // 20 + 40 + 20 at 720, 28 + 40 + 20 at 960
                 let expect = if compact { 80.0 } else { 88.0 };
                 assert!((tops[0] - expect).abs() < 0.5, "{width}: {tops:?}");
             }

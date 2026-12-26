@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Repo-internal offline enhancer: run a 48 kHz mono WAV through the engine.
 //!
 //!   cargo run --release --example enhance -p hushmic-denoiser -- in.wav out.wav

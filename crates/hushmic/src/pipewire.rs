@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -17,8 +20,8 @@ pub struct Source {
 /// `pipewire`/`pipewire-bin` package set the project already depends on. They do
 /// NOT use PulseAudio's `pactl`, which lives in the separate `pulseaudio-utils`
 /// package that is absent on minimal installs and the Ubuntu live image; relying
-/// on it would make `hushmic_source_present()` silently return false there, and
-/// the watchdog would re-instantiate a perfectly healthy node forever.
+/// on it would find no HushMic node there, and the watchdog would re-instantiate
+/// a perfectly healthy one forever.
 ///
 /// Returns EVERY Audio/Source node (including monitors and our own
 /// `hushmic_source`); callers filter as needed. Pure function — no I/O.
@@ -506,7 +509,7 @@ pub fn node_state(stdout: &str, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Whether a `hushmic_source` [`node_state`] means PipeWire is not running
+/// Whether a [`CHAIN_INPUT`] [`node_state`] means PipeWire is not running
 /// the chain (no CPU): `idle`, then `suspended` after the session
 /// manager's suspend timeout. The capture stream is `node.passive`, so this
 /// is the normal state while no active stream reads from HushMic (a corked
@@ -679,8 +682,8 @@ impl StreamNode {
     }
 
     /// The same stream in another read: the same node id and name, and
-    /// the same process or the same serial (UX panel round 2, A107
-    /// SF-A1: a freed id may go to another app's stream).
+    /// the same process or the same serial (a freed id may go to another
+    /// app's stream).
     pub fn same(&self, other: &StreamNode) -> bool {
         self.id == other.id
             && self.node_name == other.node_name
@@ -1038,14 +1041,13 @@ fn keyfile_unescape(v: &str) -> String {
 }
 
 /// The mic to restore when the configured default is already ours at
-/// start (UX panel A26: a session that ended with the default on HushMic,
-/// before WirePlumber saved the restore): the newest entry of
-/// WirePlumber's history that is a real mic, plugged in or not. Unplugged
-/// at login, it is still the user's choice: restored, WirePlumber falls
-/// back by itself and switches to it when it is plugged in, as it would
-/// have without HushMic. A stand-in restored instead would stay the
-/// default for good (A118 SF-T1). The chain and Live follow the mic that
-/// feeds the chain meanwhile. Pure.
+/// start (a session that ended with the default on HushMic, before
+/// WirePlumber saved the restore): the newest entry of WirePlumber's
+/// history that is a real mic, plugged in or not. Unplugged at login, it
+/// is still the user's choice: restored, WirePlumber falls back by itself
+/// and switches to it when it is plugged in, as it would have without
+/// HushMic. A stand-in restored instead would stay the default for good.
+/// The chain and Live follow the mic that feeds the chain meanwhile. Pure.
 pub fn prior_from_history(history: &[String]) -> Option<String> {
     history
         .iter()
@@ -1079,8 +1081,8 @@ pub fn wp_history(key: &str) -> Vec<String> {
 
 /// The mic the capture stream is EXPECTED to be fed by: the pinned mic,
 /// else the default source — except when the default is our own output
-/// ("Set as default microphone" on), where the chain follows the
-/// pre-takeover default (the controller's restore target). `None` = no
+/// ("Use HushMic as the default microphone" on), where the chain follows
+/// the pre-takeover default (the controller's restore target). `None` = no
 /// safe expectation, so no re-pin: a healer must never point the chain at
 /// its own output (that is issue #5's silent loop, self-inflicted).
 pub fn repin_want(
@@ -1392,7 +1394,7 @@ impl Repin {
 /// The mic we want gone with nothing feeding us is a mic that left (a
 /// pinned USB mic unplugged, nothing to fall back to), not a look to skip:
 /// skipped, it would leave the healer's state as it was, with a look owed
-/// in the past and a "does not connect" that is no longer so (review A83).
+/// in the past and a "does not connect" that is no longer so.
 pub fn capture_look(feeders: &[String], want: &str, input: bool, mic: bool) -> Option<Look> {
     match (input, mic) {
         (true, true) if feeders.is_empty() => Some(Look::Unlinked),
@@ -1447,10 +1449,10 @@ pub fn repin_capture(id: u32, target: &str) -> bool {
 /// What in `pw-mon`'s report makes the graph worth a read now: a node or
 /// a device added, changed or removed (a microphone plugged in or out, an
 /// app's stream coming or going), and a link added. Clients, ports, the
-/// other link changes, modules and the rest are left out: each read is a `pw-dump`, a client of its own that
-/// `pw-mon` reports as added and removed, so reacting to clients would
-/// read the graph again for every read (UX panel round 2, A107 SF-G1).
-/// Fed `pw-mon`'s lines one at a time.
+/// other link changes, modules and the rest are left out: each read is a
+/// `pw-dump`, a client of its own that `pw-mon` reports as added and
+/// removed, so reacting to clients would read the graph again for every
+/// read. Fed `pw-mon`'s lines one at a time.
 #[derive(Debug, Default)]
 pub struct GraphEvents {
     /// The record being read: its kind, and its id once seen.
@@ -1553,11 +1555,11 @@ const MONITOR_GAP: Duration = Duration::from_secs(1);
 /// Watch the graph with `pw-mon` and call `poke` (at most once per burst,
 /// at most once a second) when a node or device is added, changed or
 /// removed ([`GraphEvents`]), so an unplugged microphone is seen in a
-/// moment rather than at the next 5 s look (UX panel round 2, A5). Runs
-/// for the life of the process on a thread of its own (the child is bound
-/// to it by `PR_SET_PDEATHSIG`); a `pw-mon` that ends (PipeWire restarted)
-/// is started again after a pause, and without `pw-mon` nothing changes
-/// but the speed.
+/// moment rather than at the next 5 s look. Runs for the life of the
+/// process on a thread of its own (the child is bound to it by
+/// `PR_SET_PDEATHSIG`); a `pw-mon` that ends (PipeWire restarted) is
+/// started again after a pause, and without `pw-mon` nothing changes but
+/// the speed.
 pub fn watch_graph(poke: impl Fn() + Send + 'static) {
     // true: a link added (due at once)
     let (tx, rx) = std::sync::mpsc::channel::<bool>();
@@ -1590,19 +1592,12 @@ pub fn watch_graph(poke: impl Fn() + Send + 'static) {
         .name("graph-watch".into())
         .spawn(move || loop {
             use std::io::BufRead;
-            use std::os::unix::process::CommandExt;
             let mut cmd = std::process::Command::new("pw-mon");
             cmd.stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null());
-            // SAFETY: prctl is async-signal-safe; nothing else runs here.
-            unsafe {
-                cmd.pre_exec(|| {
-                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
-                    Ok(())
-                });
-            }
-            let Ok(mut child) = cmd.spawn() else {
+            let bound = crate::sys::spawn_bound(&mut cmd, crate::sys::End::Asked);
+            let Ok(mut child) = bound else {
                 return;
             };
             let mut events = GraphEvents::default();
@@ -2026,10 +2021,10 @@ pub fn resolve_effective_mic(cfg_mic: Option<&str>, snapshot: Option<&[Source]>)
 /// far as per-mic profiles go: the snapshot's effective default (the one
 /// WirePlumber links streams to), else the configured one. When the
 /// CONFIGURED default is our own node, the answer is `fallback` (with
-/// "Set as default microphone" on, the pre-takeover device the chain
-/// follows) if the snapshot has it, or nobody: the effective key may name any device while our
-/// node comes and goes, and which one would be a race. Never a node that
-/// cannot own a profile. Pure.
+/// "Use HushMic as the default microphone" on, the pre-takeover device the
+/// chain follows) if the snapshot has it, or nobody: the effective key may
+/// name any device while our node comes and goes, and which one would be a
+/// race. Never a node that cannot own a profile. Pure.
 pub fn followed_default(dump: &str, fallback: Option<&str>) -> Option<String> {
     let usable = |d: &String| crate::config::can_own_profile(d);
     // Only a device that is there: an unplugged pre-takeover default is
@@ -2284,18 +2279,14 @@ pub fn pw_version_at_least(text: &str, min: (u32, u32, u32)) -> bool {
     true
 }
 
-/// Whether our virtual mic node `hushmic_source` is currently a live PipeWire
-/// source. Used by the watchdog: the host child can linger after a daemon
-/// restart while the node itself is gone, so node presence (not child PID) is
-/// the real liveness signal. `None` = the probe itself failed (unknown).
 /// Retry a definitive-answer probe across transient failures. `pw-dump`
 /// exits non-zero (or emits unparseable JSON) under graph churn — several
 /// concurrent clients plus node registration at once, which is exactly
 /// when a window gets (re)opened — and one transient probe failure
-/// must not decline a user-visible action (observed live: tag pipeline
-/// 3158's declined window reopen). First `Some` wins; `delay` between
-/// attempts; all-`None` after `attempts` stays `None` (unknown is still
-/// not a verdict). Pure over the injected probe — unit-tested.
+/// must not decline a user-visible action (observed live: a declined
+/// window reopen). First `Some` wins; `delay` between attempts;
+/// all-`None` after `attempts` stays `None` (unknown is still not a
+/// verdict). Pure over the injected probe — unit-tested.
 pub fn retry_probe<F: FnMut() -> Option<bool>>(
     mut probe: F,
     attempts: u32,
@@ -2342,8 +2333,8 @@ const FLATPAK_MANAGER_DROPIN: &str = "/app/share/pipewire/client.conf.d/50-hushm
 /// Native installs always can. Inside a Flatpak it works exactly when the
 /// Manager drop-in ships next to the bundled tools — a rebuild that strips
 /// it would otherwise leave every takeover to fail invisibly, so the whole
-/// take-the-default feature (menu entry included) is gated on the actual
-/// capability rather than attempted blindly.
+/// take-the-default feature (the window's switch included) is gated on the
+/// actual capability rather than attempted blindly.
 pub fn can_set_default() -> bool {
     !crate::sandbox::is_flatpak() || std::path::Path::new(FLATPAK_MANAGER_DROPIN).exists()
 }

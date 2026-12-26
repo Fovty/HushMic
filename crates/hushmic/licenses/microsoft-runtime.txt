@@ -1,0 +1,8 @@
+hushmic.exe contains parts of the Microsoft C and C++ runtime libraries
+(libcmt, libvcruntime, libucrt), linked into it by the Microsoft linker.
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+They are part of this program only and may not be taken out of it. The
+licence terms of Visual Studio and of the Windows SDK apply to them:
+https://visualstudio.microsoft.com/license-terms/

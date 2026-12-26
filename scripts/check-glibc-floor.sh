@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 # Fail if a built binary requires a glibc newer than the floor (default 2.35 =
 # ubuntu:22.04). Artifacts inherit the BUILD host's glibc requirement: built on
 # a newer base, every artifact — tarball, .deb, even the "self-contained"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! CLI control surface: the request/response protocol spoken over the
 //! control socket, the toggle state machine, and the status renderers.
 //! The tray's main loop owns all state; this module is pure except for
@@ -5,6 +8,7 @@
 
 use crate::controller::RunMode;
 pub use crate::diagnostics::EngineTier;
+use hushmic_live::proto::{Fault, Output, Stats};
 
 /// A validated control request. `SetMode(None)` = Off (the persisted
 /// disable path, exactly like the tray radio).
@@ -17,8 +21,7 @@ pub enum Request {
     SetMode(Option<RunMode>),
     Toggle(RunMode), // Bypass or Mute only
     /// What unmuting returns to (Suppress or Bypass): while muted, now,
-    /// staying muted; otherwise kept for the next mute (UX panel round 2,
-    /// A11).
+    /// staying muted; otherwise kept for the next mute.
     UnmuteTo(RunMode),
     /// Stop the daemon (orderly: the previous default mic is restored).
     /// Without `force` it refuses while files are cleaning or cleaned and
@@ -42,7 +45,7 @@ pub enum Request {
         /// action, a Mute, must not wait behind a slow disk).
         written: bool,
         /// `config set --defaults`: `model`/`attn_limit` for every
-        /// microphone without its own, not the one in use (F13).
+        /// microphone without its own, not the one in use.
         defaults: bool,
     },
     /// Keep the connection open and stream `AppState` snapshots (see
@@ -53,8 +56,26 @@ pub enum Request {
     Refresh,
     /// A chain that should run but does not: try again now.
     Retry,
-    /// Open the desktop's shortcut dialog (the tray's "Set up shortcuts…").
+    /// Open the desktop's shortcut dialog (Settings' "Set up shortcuts").
     SetupShortcuts,
+    /// `shortcuts set ACTION KEYS|none`: Windows, where HushMic keeps the
+    /// keys itself.
+    #[cfg(windows)]
+    SetShortcut {
+        action: crate::shortcuts::Action,
+        keys: Option<String>,
+    },
+    /// `output`: the ways out, and what each still needs.
+    #[cfg(windows)]
+    Outputs {
+        json: bool,
+    },
+    /// `output setup WAY`: install or update what it needs.
+    #[cfg(windows)]
+    SetupOutput(hushmic_live::proto::Output),
+    /// `output remove WAY`: take away again what HushMic installed for it.
+    #[cfg(windows)]
+    RemoveOutput(hushmic_live::proto::Output),
     /// The notification-driven mic check: record a few seconds, play them
     /// back raw, then cleaned. For setups where no window can open.
     MicCheck,
@@ -299,6 +320,9 @@ pub enum UiRequest {
     /// The answer to the question the daemon had the window ask
     /// (`AppState::ask`): yes acts (Quit, Turn off).
     Answer(bool),
+    /// The window listens ([`Action::Listen`](crate::appstate::Action)).
+    #[cfg(windows)]
+    Listen(bool),
 }
 
 fn parse_ui(words: &[&str]) -> Option<UiRequest> {
@@ -320,6 +344,10 @@ fn parse_ui(words: &[&str]) -> Option<UiRequest> {
         ["shows", w] => crate::notify::Problem::parse(w).map(|p| UiRequest::Shows(Some(p))),
         ["file", "none"] => Some(UiRequest::File(None)),
         ["file", id, at] => Some(UiRequest::File(Some((id.parse().ok()?, at.parse().ok()?)))),
+        #[cfg(windows)]
+        ["listen", "on"] => Some(UiRequest::Listen(true)),
+        #[cfg(windows)]
+        ["listen", "off"] => Some(UiRequest::Listen(false)),
         _ => None,
     }
 }
@@ -327,7 +355,7 @@ fn parse_ui(words: &[&str]) -> Option<UiRequest> {
 /// Parse subcommand words (CLI argv tail or a socket request line) into a
 /// `Request`. `Err` carries a one-line usage message (CLI exit 1).
 pub fn parse_request(words: &[&str]) -> Result<Request, String> {
-    // a known command's own usage, else every command's (F12)
+    // a known command's own usage, else every command's
     let all = || {
         let all = ALL_USAGE.to_string();
         #[cfg(feature = "speakers")]
@@ -338,9 +366,16 @@ pub fn parse_request(words: &[&str]) -> Result<Request, String> {
         .first()
         .and_then(|w| crate::cli_help::usage(w))
         .unwrap_or_else(all);
+    #[cfg(unix)]
     const ALL_USAGE: &str = "usage: hushmic status [--json] | mode [suppress|bypass|mute|off] | \
                          toggle mute|bypass | unmute-to suppress|bypass | quit [--force] | config [get KEY|set [--defaults] KEY VALUE] [--json] | \
                          watch | refresh | retry | shortcuts setup | miccheck | notice hide APP [NAME] | \
+                         notice show APP | profile reset DEVICE";
+    #[cfg(windows)]
+    const ALL_USAGE: &str = "usage: hushmic status [--json] | mode [suppress|bypass|mute|off] | \
+                         toggle mute|bypass | unmute-to suppress|bypass | quit [--force] | config [get KEY|set [--defaults] KEY VALUE] [--json] | \
+                         output [--json|setup WAY|remove WAY] | watch | refresh | retry | \
+                         shortcuts set ACTION KEYS|none | miccheck | notice hide APP [NAME] | \
                          notice show APP | profile reset DEVICE";
     match words {
         ["watch"] => Ok(Request::Watch),
@@ -377,7 +412,27 @@ pub fn parse_request(words: &[&str]) -> Result<Request, String> {
         ["speakers", ..] => Err(own),
         ["refresh"] => Ok(Request::Refresh),
         ["retry"] => Ok(Request::Retry),
+        #[cfg(not(windows))]
         ["shortcuts", "setup"] => Ok(Request::SetupShortcuts),
+        #[cfg(windows)]
+        ["shortcuts", "set", action, keys] => crate::shortcuts::Action::from_id(action)
+            .map(|action| Request::SetShortcut {
+                action,
+                keys: (*keys != "none").then(|| keys.to_string()),
+            })
+            .ok_or(own),
+        #[cfg(windows)]
+        ["output"] => Ok(Request::Outputs { json: false }),
+        #[cfg(windows)]
+        ["output", "--json"] => Ok(Request::Outputs { json: true }),
+        #[cfg(windows)]
+        ["output", verb @ ("setup" | "remove"), way] => {
+            let way = hushmic_live::proto::Output::parse(way).ok_or(own)?;
+            Ok(match *verb {
+                "setup" => Request::SetupOutput(way),
+                _ => Request::RemoveOutput(way),
+            })
+        }
         ["miccheck"] => Ok(Request::MicCheck),
         ["miccheck", "state"] => Ok(Request::MicCheckState),
         ["notice", "hide", app, name @ ..] => Ok(Request::HideNotice {
@@ -431,7 +486,7 @@ pub fn parse_request(words: &[&str]) -> Result<Request, String> {
             defaults: true,
         }),
         // a flag is never a key: `set --defaults attn_limit` (no value) is
-        // a usage error, not "unknown key '--defaults'" (A106 N-C2)
+        // a usage error, not "unknown key '--defaults'"
         ["config", "set", WRITTEN, key, rest @ ..]
             if !rest.is_empty() && !key.starts_with("--") =>
         {
@@ -474,16 +529,13 @@ pub fn parse_request(words: &[&str]) -> Result<Request, String> {
     }
 }
 
-/// `config set KEY VALUE…`: the value exactly as typed after the key
-/// (interior whitespace kept), from the raw request line. None when the
-/// line is not a `config set` with a value.
 /// The word after `config set` that asks for the answer once the change
 /// is written (the CLI's `config set` sends it; see
 /// [`Request::ConfigSet`]).
 pub const WRITTEN: &str = "--written";
 
 /// `config set --defaults KEY VALUE`: the defaults, not the microphone in
-/// use (F13).
+/// use.
 pub const DEFAULTS: &str = "--defaults";
 
 /// A request that sets a mode outright (`mode mute`, `mode suppress` …):
@@ -498,6 +550,9 @@ pub fn runs_late(line: &str) -> bool {
     )
 }
 
+/// `config set KEY VALUE…`: the value exactly as typed after the key
+/// (interior whitespace kept), from the raw request line. None when the
+/// line is not a `config set` with a value.
 pub fn config_set_value(line: &str) -> Option<String> {
     let mut rest = line.trim_start();
     for word in ["config", "set"] {
@@ -570,12 +625,12 @@ pub fn update_prev_alive(prev: RunMode, old: Option<RunMode>, new: Option<RunMod
 
 /// [`update_prev_alive`], then a preference `unmute-to` stored while not
 /// muted takes over as the mute begins (and is used up). Returns the new
-/// memory and what stays stored (UX panel round 2, A11).
+/// memory and what stays stored.
 ///
 /// `hold`: the mute is push-to-mute's press. Its release returns to the
 /// mode before the press whatever is stored, and what is stored waits for
-/// the next mute (A115 SF-U1: the cough key with `unmute-to bypass`
-/// stored let go into Bypass).
+/// the next mute (else the cough key with `unmute-to bypass` stored would
+/// let go into Bypass).
 pub fn after_transition(
     prev: RunMode,
     stored: Option<RunMode>,
@@ -597,8 +652,8 @@ pub struct Status {
     pub mode: Option<RunMode>,
     pub mic_configured: Option<String>,
     pub mic_active: Option<String>,
-    /// The two above by display name, for the human form (UX panel round
-    /// 2, A11); None where none is known.
+    /// The two above by display name, for the human form; None where none
+    /// is known.
     pub mic_names: [Option<String>; 2],
     pub fallback_active: bool,
     /// The model and strength in effect: the active profile's (see
@@ -617,15 +672,14 @@ pub struct Status {
     pub defaults_attn_limit: f32,
     pub chain_running: bool,
     /// A microphone feeds the chain's capture; false once none has for
-    /// [`NOT_LINKED_AFTER`] (UX panel round 2, A11); None before the
-    /// first graph read.
+    /// [`NOT_LINKED_AFTER`]; None before the first graph read.
     pub linked: Option<bool>,
     pub node_present: Option<bool>,
-    /// PipeWire's scheduling state for `hushmic_source` (`running`,
-    /// `idle`, `suspended`, ...); None = unknown or the chain is down. Idle
-    /// means PipeWire is not running the chain, so it costs no CPU (see
-    /// `pipewire::state_is_idle`); it says nothing about which apps hold a
-    /// stream open (a corked one does not count).
+    /// PipeWire's scheduling state for `hushmic_input`, the chain's
+    /// capture (`running`, `idle`, `suspended`, ...); None = unknown or the
+    /// chain is down. Idle means PipeWire is not running the chain, so it
+    /// costs no CPU (see `pipewire::state_is_idle`); it says nothing about
+    /// which apps hold a stream open (a corked one does not count).
     pub node_state: Option<String>,
     /// Whether the chain's plugin takes mode and strength from its control
     /// file (`Some(true)`), has not mapped it (yet: it does when it first
@@ -646,7 +700,7 @@ pub struct Status {
     /// with the chain down.
     pub inference: Option<crate::diagnostics::Inference>,
     /// The apps recording HushMic, and the apps recording the microphone
-    /// it cleans directly, as `watch` has them (UX panel A1).
+    /// it cleans directly, as `watch` has them.
     pub apps_using: Vec<crate::appstate::AppRef>,
     pub apps_direct: Vec<crate::appstate::DirectUse>,
     /// App playbacks HushMic keeps off its microphone input: they keep
@@ -655,6 +709,26 @@ pub struct Status {
     /// The speakers cleaner.
     #[cfg(feature = "speakers")]
     pub speakers: crate::speakers::Status,
+    /// What there is to say on Windows only; None on Linux.
+    pub windows: Option<WindowsStatus>,
+}
+
+/// How the sound gets to the programs on Windows, and what keeps it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WindowsStatus {
+    pub phase: crate::appstate::Phase,
+    /// What is wrong, as `watch` has it, and in words with what helps.
+    pub fault: Option<Fault>,
+    pub problem: Option<String>,
+    pub output: Output,
+    /// The name of HushMic's microphone in other programs.
+    pub microphone: Option<String>,
+    /// What the sound process measures; None while it has nothing open.
+    pub stats: Option<Stats>,
+    /// The shortcuts, and whether HushMic got their keys. (None: a version
+    /// that does not say it.)
+    #[serde(default)]
+    pub shortcuts: Option<crate::appstate::ShortcutsState>,
 }
 
 /// The model file the live tier runs: the chain's own model, or the light
@@ -726,7 +800,7 @@ fn apps_words(s: &Status) -> String {
 
 /// The device the chain captures from, and why when it is not the one
 /// chosen: `status`'s and the doctor's words, e.g. `usbmic (fallback;
-/// headset is unplugged)` (UX panel round 2, A9).
+/// headset is unplugged)`.
 pub fn mic_words(configured: Option<&str>, active: Option<&str>, fallback: bool) -> String {
     match (configured, active, fallback) {
         (Some(m), Some(a), true) => format!("{a} (fallback; {m} is unplugged)"),
@@ -798,8 +872,12 @@ pub fn render_status_human(s: &Status) -> String {
             .unwrap_or_default(),
         _ => String::new(),
     };
+    let chain = match &s.windows {
+        None => format!("chain: {chain}"),
+        Some(w) => windows_words(s, w),
+    };
     let out = format!(
-        "hushmic {} — mode: {}\nmic: {}\nmodel: {}  strength: {} dB{} ({})\n{}latency: {} ms added\ntray: {}\nchain: {}\napps: {}\n",
+        "hushmic {} — mode: {}\nmic: {}\nmodel: {}  strength: {} dB{} ({})\n{}latency: {}\ntray: {}\n{}\napps: {}\n",
         s.version,
         mode,
         mic,
@@ -812,7 +890,7 @@ pub fn render_status_human(s: &Status) -> String {
             None => "defaults".to_string(),
         },
         engine,
-        crate::controller::LATENCY_SAMPLES * 1000 / 48_000,
+        latency_words(s),
         tray_word(s.tray),
         chain,
         apps_words(s)
@@ -820,6 +898,60 @@ pub fn render_status_human(s: &Status) -> String {
     #[cfg(feature = "speakers")]
     let out = format!("{out}speakers: {}\n", s.speakers.words());
     out
+}
+
+/// The delay HushMic adds, in samples at 48 kHz. The filter chain's is fixed
+/// on Linux; on Windows it is the engine's own and what waits before the way
+/// out, which is known while sound flows.
+fn latency_samples(s: &Status) -> u32 {
+    let Some(w) = &s.windows else {
+        return crate::controller::LATENCY_SAMPLES;
+    };
+    let queued_ms = w.stats.as_ref().map_or(0.0, |s| s.queued_ms);
+    hushmic_denoiser::LATENCY_SAMPLES as u32 + (queued_ms.max(0.0) * 48.0) as u32
+}
+
+/// The delay in words. On Windows it is known while an app records, and
+/// without the devices' own, which nobody measures.
+fn latency_words(s: &Status) -> String {
+    let ms = latency_samples(s) * 1000 / 48_000;
+    match &s.windows {
+        None => format!("{ms} ms added"),
+        Some(w) if w.stats.is_some() => format!("{ms} ms added, and the devices' own"),
+        Some(_) => format!("at least {ms} ms added (measured while an app records)"),
+    }
+}
+
+/// Where the chain line is on Linux: the way out, and how the sound does.
+fn windows_words(s: &Status, w: &WindowsStatus) -> String {
+    use crate::appstate::Phase;
+    let way = match w.output {
+        Output::VbCable => "VB-CABLE",
+        Output::UsbMic => "HushMic microphone",
+    };
+    let choose = w
+        .microphone
+        .as_ref()
+        .map_or(String::new(), |m| format!("; in your apps, choose: {m}"));
+    let sound = match w.phase {
+        Phase::Off => "off".into(),
+        Phase::Starting => "starting".into(),
+        Phase::Ready if s.apps_using.is_empty() => {
+            "running, idle (no app records HushMic right now)".into()
+        }
+        Phase::Ready => "running".into(),
+        Phase::Reconnecting | Phase::Down => {
+            let state = match w.phase {
+                Phase::Down => "not working",
+                _ => "reconnecting",
+            };
+            match &w.problem {
+                Some(p) => format!("{state}: {p}"),
+                None => state.into(),
+            }
+        }
+    };
+    format!("output: {way}{choose}\nsound: {sound}")
 }
 
 /// `watch`'s words for the tray, in `status` too.
@@ -862,7 +994,7 @@ pub fn render_status_json(s: &Status) -> String {
             "engine": i.engine,
             "reason": i.reason,
         })),
-        "latency_samples": crate::controller::LATENCY_SAMPLES,
+        "latency_samples": latency_samples(s),
         "tray": tray_word(s.tray),
         "apps": {
             "using": s.apps_using,
@@ -888,13 +1020,20 @@ pub fn render_status_json(s: &Status) -> String {
         v["speakers"] = s.speakers.json();
         v
     };
+    let v = match &s.windows {
+        None => v,
+        Some(w) => {
+            let mut v = v;
+            v["windows"] = serde_json::json!(w);
+            v
+        }
+    };
     v.to_string()
 }
 
 /// What starts a line of a reply that the command line writes to stderr
 /// rather than stdout: `mode off` says which apps now hear the raw
-/// microphone (UX panel A1), and a script reading the mode word is not
-/// thrown by it.
+/// microphone, and a script reading the mode word is not thrown by it.
 const NOTE: &str = "note: ";
 
 /// `payload` with `note` on lines of its own (see [`split_notes`]).
@@ -943,8 +1082,8 @@ pub fn decode_response(raw: &str) -> (bool, String) {
 
 // --- socket plumbing --------------------------------------------------------
 
+use crate::sys::net::{self, Listener, Stream};
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
@@ -966,7 +1105,7 @@ pub struct ControlReq {
     /// Who has the request: see [`ControlReq::claim`].
     state: Arc<AtomicU8>,
     /// The connection, to see whether the client still waits.
-    conn: Option<UnixStream>,
+    conn: Option<Stream>,
     /// See [`runs_late`]: claimed even after the listener said it was late
     /// or its client hung up.
     late_ok: bool,
@@ -989,7 +1128,7 @@ impl ControlReq {
             self.state.store(RUNNING, Ordering::Release);
             return true;
         }
-        if self.conn.as_ref().is_some_and(hung_up) {
+        if self.conn.as_ref().is_some_and(net::hung_up) {
             self.state.store(ABANDONED, Ordering::Release);
             return false;
         }
@@ -999,26 +1138,14 @@ impl ControlReq {
     }
 }
 
-/// The other end closed the connection (a client that gave up).
-fn hung_up(stream: &UnixStream) -> bool {
-    use std::os::fd::AsRawFd;
-    let mut p = libc::pollfd {
-        fd: stream.as_raw_fd(),
-        events: 0,
-        revents: 0,
-    };
-    // SAFETY: one valid pollfd, zero timeout.
-    let n = unsafe { libc::poll(&mut p, 1, 0) };
-    n > 0 && p.revents & (libc::POLLHUP | libc::POLLERR) != 0
-}
-
 /// Per-connection socket I/O budget. A peer that connects and stalls gets
 /// dropped after this, so the (serial) listener can serve the next client.
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the listener waits for the main loop to take a request. A
 /// request not taken by then is answered "did not answer in time" and never
-/// runs (see [`ControlReq::claim`]).
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// runs (see [`ControlReq::claim`]). (On Windows the loop waits for nothing
+/// longer than the end of a sound process, some 3 s.)
+const REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 5 } else { 10 });
 /// How long the listener waits for a request the loop has taken. The loop
 /// bounds every PipeWire call it makes; a restart stays well inside this.
 const RUN_LIMIT: Duration = Duration::from_secs(20);
@@ -1032,30 +1159,29 @@ const BUSY: &str = "HushMic is busy; try again in a moment";
 /// The answer to a mode set outright that the loop has not taken in time:
 /// it runs once the loop gets there ([`runs_late`]).
 const LATE: &str = "HushMic is busy; it applies this as soon as it can";
+/// The answer when the loop has not taken a request in time, or does not
+/// come to an end with it.
+const TOO_LATE: &str = "HushMic did not answer in time";
 /// Longest request line we accept; real requests are tens of bytes.
 const MAX_REQUEST: usize = 4096;
 
 /// Serve the control socket on a background thread: one request line per
 /// connection, delivered as `ControlReq` into `tx`; exits when the main
 /// loop's receiver is gone. No `watch` (see [`spawn_listener_with`]).
-pub fn spawn_listener(listener: UnixListener, tx: Sender<ControlReq>) {
+pub fn spawn_listener(listener: Listener, tx: Sender<ControlReq>) {
     spawn_listener_with(listener, tx, None)
 }
 
 /// [`spawn_listener`] with its own wait for the loop to take a request
 /// (tests).
-pub fn spawn_listener_timed(
-    listener: UnixListener,
-    tx: Sender<ControlReq>,
-    reply_timeout: Duration,
-) {
+pub fn spawn_listener_timed(listener: Listener, tx: Sender<ControlReq>, reply_timeout: Duration) {
     serve(listener, tx, None, reply_timeout)
 }
 
 /// [`spawn_listener`], plus `watch`: such a connection is handed to `hub`
 /// (which keeps it open and streams snapshots) instead of the main loop.
 pub fn spawn_listener_with(
-    listener: UnixListener,
+    listener: Listener,
     tx: Sender<ControlReq>,
     hub: Option<crate::watch::Hub>,
 ) {
@@ -1063,7 +1189,7 @@ pub fn spawn_listener_with(
 }
 
 fn serve(
-    listener: UnixListener,
+    listener: Listener,
     tx: Sender<ControlReq>,
     hub: Option<crate::watch::Hub>,
     reply_timeout: Duration,
@@ -1074,7 +1200,7 @@ fn serve(
             let Ok(mut stream) = conn else { continue };
             // Only our own user's processes (in the /tmp fallback the
             // socket is reachable by anyone the umask lets in).
-            let Some(peer) = peer_of_ours(&stream) else {
+            let Some(peer) = net::peer_of_ours(&stream) else {
                 continue;
             };
             let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
@@ -1142,7 +1268,7 @@ fn serve(
             // this one thread, in accept order: a release never reaches
             // the loop before its press. Only the wait moves.
             let mut answer = move || {
-                let late = || encode_err("HushMic did not answer in time");
+                let late = || encode_err(TOO_LATE);
                 let reply = match rrx.recv_timeout(reply_timeout) {
                     Ok(r) => r,
                     // A mode set outright is never dropped: not taken yet,
@@ -1189,44 +1315,71 @@ fn serve(
     });
 }
 
-/// The pid on the other end, if it runs as our user (SO_PEERCRED).
-fn peer_of_ours(stream: &UnixStream) -> Option<u32> {
-    use std::os::fd::AsRawFd;
-    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    };
-    (rc == 0 && cred.uid == unsafe { libc::getuid() }).then_some(cred.pid as u32)
-}
-
 /// `client_run`'s output when the tray took the request but never
 /// answered (exit 1, like a refused request — this tells them apart).
 pub const NO_REPLY: &str = "no reply from HushMic";
 
+/// `client_run`'s output says that HushMic runs and does not answer.
+pub fn is_unanswered(out: &str) -> bool {
+    [NO_REPLY, TOO_LATE].contains(&out.trim_end())
+}
+
+/// How long a HushMic that runs may do nothing at all about a request until
+/// it counts as one that hangs.
+#[cfg(windows)]
+const STILL: Duration = Duration::from_secs(5);
+
+/// Whether HushMic hangs, all of it: it has just taken a connection at
+/// `path`. (Linux has no way to tell: there the answer is missing.)
+pub fn hangs(path: &Path) -> bool {
+    #[cfg(unix)]
+    let hangs = {
+        let _ = path;
+        false
+    };
+    #[cfg(windows)]
+    let hangs = net::stands_still(path, STILL);
+    hangs
+}
+
+/// The exit code and the words when nobody takes the connection. On Windows
+/// one that hangs takes one, and no more after it.
+pub fn unreachable(e: &std::io::Error) -> (i32, &'static str) {
+    match e.kind() {
+        std::io::ErrorKind::ConnectionRefused => (2, NOT_RUNNING),
+        _ if cfg!(windows) => (1, NO_REPLY),
+        _ => (2, NOT_RUNNING),
+    }
+}
+
+/// What a client says when no instance answers (the unit's start too).
+#[cfg(unix)]
+pub const NOT_RUNNING: &str = "hushmic is not running (start it with hushmic --tray or hushmic \
+     --headless, or with systemctl --user start hushmic when its service is installed)";
+#[cfg(windows)]
+pub const NOT_RUNNING: &str =
+    "hushmic is not running (start it from the Start menu, or with hushmic --tray)";
+
+/// What `output setup` and `output remove` answer while the setup runs; the
+/// client then waits for its end.
+#[cfg(windows)]
+pub const SETUP_RUNS: &str = "Windows asks for your permission now";
+
 /// Run one CLI command against the socket at `path`. Returns
 /// `(exit code, output)`; the caller prints the output (stdout on 0,
 /// stderr otherwise) and exits with the code. Usage errors exit 1 without
-/// touching the socket; connect failure is exit 2 ("tray not running").
-/// What a client says when no instance answers (UX panel round 2, A11:
-/// the unit's start too).
-pub const NOT_RUNNING: &str = "hushmic is not running (start it with hushmic --tray or hushmic \
-     --headless, or with systemctl --user start hushmic when its service is installed)";
-
+/// touching the socket; a connect failure exits as [`unreachable()`] says.
 pub fn client_run_at(path: &Path, words: &[String]) -> (i32, String) {
     let refs: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
     if let Err(usage) = parse_request(&refs) {
         return (1, usage);
     }
-    let mut stream = match UnixStream::connect(path) {
+    let mut stream = match Stream::connect(path) {
         Ok(s) => s,
-        Err(_) => return (2, NOT_RUNNING.to_string()),
+        Err(e) => {
+            let (code, why) = unreachable(&e);
+            return (code, why.to_string());
+        }
     };
     // The listener answers within REPLY_TIMEOUT, or RUN_LIMIT more once
     // the loop has taken the request, counted from when it read the line;
@@ -1238,26 +1391,15 @@ pub fn client_run_at(path: &Path, words: &[String]) -> (i32, String) {
     if stream.write_all(line.as_bytes()).is_err() {
         return (2, NOT_RUNNING.to_string());
     }
-    let _ = stream.shutdown(std::net::Shutdown::Write);
+    net::asked(&stream);
     let mut raw = String::new();
-    if stream.read_to_string(&mut raw).is_err() || raw.is_empty() {
+    if hangs(path) || stream.read_to_string(&mut raw).is_err() || raw.is_empty() {
         return (1, NO_REPLY.to_string());
     }
     let (ok, payload) = decode_response(&raw);
     (if ok { 0 } else { 1 }, payload)
 }
 
-/// The socket at `path` is ours to talk to: our uid, a real socket (no
-/// symlink). The show socket's check (in the /tmp fallback the predictable
-/// path could be squatted by another local user).
-pub fn socket_is_ours(path: &Path) -> bool {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    matches!(std::fs::symlink_metadata(path),
-        Ok(md) if md.uid() == unsafe { libc::getuid() } && md.file_type().is_socket())
-}
-
-/// `client_run_at` on the default socket path, with the same
-/// ownership check the show socket does before connecting.
 /// The command line's words as sent: its `config set` waits for the
 /// write, to report one that fails (the window's doesn't: see
 /// [`Request::ConfigSet`]).
@@ -1293,16 +1435,16 @@ pub fn cli_run_at(path: &Path, words: &[String]) -> (i32, String) {
 /// it refused.
 pub fn ask_within(words: &[&str], limit: Duration) -> Option<String> {
     let path = crate::lock::default_control_socket_path();
-    if !socket_is_ours(&path) {
+    if !net::is_ours(&path) {
         return None;
     }
-    let mut stream = UnixStream::connect(&path).ok()?;
+    let mut stream = Stream::connect(&path).ok()?;
     stream.set_read_timeout(Some(limit)).ok()?;
     stream.set_write_timeout(Some(limit)).ok()?;
     stream
         .write_all(format!("{}\n", words.join(" ")).as_bytes())
         .ok()?;
-    let _ = stream.shutdown(std::net::Shutdown::Write);
+    net::asked(&stream);
     let mut raw = String::new();
     stream.read_to_string(&mut raw).ok()?;
     match decode_response(&raw) {
@@ -1311,22 +1453,60 @@ pub fn ask_within(words: &[&str], limit: Duration) -> Option<String> {
     }
 }
 
+/// [`cli_run_at`] on the default socket path, with the same ownership
+/// check the show socket does before connecting.
 pub fn client_run(words: &[String]) -> (i32, String) {
     let path = crate::lock::default_control_socket_path();
-    if !socket_is_ours(&path) {
+    if !net::is_ours(&path) {
         // still validate usage locally so `hushmic frobnicate` is exit 1
         let refs: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
         if let Err(usage) = parse_request(&refs) {
             return (1, usage);
+        }
+        #[cfg(windows)]
+        match listens_soon(&path) {
+            Ok(true) => return cli_run_at(&path, words),
+            Ok(false) => {}
+            Err(()) => return (1, NO_REPLY.to_string()),
         }
         return (2, NOT_RUNNING.to_string());
     }
     cli_run_at(&path, words)
 }
 
+/// HushMic has the lock and does not listen at `path`: so it is for a moment
+/// when it begins and when it ends. False: it is gone. Err: it stays so.
+#[cfg(windows)]
+fn listens_soon(path: &Path) -> Result<bool, ()> {
+    let lock = crate::lock::default_lock_path();
+    let end = std::time::Instant::now() + STILL;
+    while crate::lock::running(&lock).is_some() {
+        if net::is_ours(path) {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= end {
+            return Err(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app that hangs takes no more callers once the first one waits.
+    #[cfg(windows)]
+    #[test]
+    fn an_app_that_hangs_does_run() {
+        let path = std::env::temp_dir().join(format!("hm-hangs-{}", std::process::id()));
+        let words = ["status".to_string()];
+        assert_eq!(client_run_at(&path, &words).0, 2);
+        let _hangs = net::Listener::bind(&path).unwrap();
+        let _waits = Stream::connect(&path).unwrap();
+        assert_eq!(client_run_at(&path, &words), (1, NO_REPLY.to_string()));
+    }
 
     #[test]
     fn a_note_goes_apart_from_the_answer() {
@@ -1407,6 +1587,7 @@ mod tests {
         );
         assert_eq!(parse_request(&["refresh"]), Ok(Request::Refresh));
         assert_eq!(parse_request(&["retry"]), Ok(Request::Retry));
+        #[cfg(not(windows))]
         assert_eq!(
             parse_request(&["shortcuts", "setup"]),
             Ok(Request::SetupShortcuts)
@@ -1721,8 +1902,8 @@ mod tests {
 
     #[test]
     fn our_own_processes_may_talk_to_the_socket() {
-        let (a, _b) = UnixStream::pair().unwrap();
-        assert_eq!(peer_of_ours(&a), Some(std::process::id()));
+        let (a, _b) = Stream::pair().unwrap();
+        assert_eq!(net::peer_of_ours(&a), Some(std::process::id()));
     }
 
     #[test]
@@ -1807,7 +1988,7 @@ mod tests {
                 defaults: false,
             })
         );
-        // A106 N-H1: the files usage names every form parse_files takes
+        // the files usage names every form parse_files takes
         for w in [
             "add",
             "remove",
@@ -1837,7 +2018,7 @@ mod tests {
             parse_request(&["files", "bogus"]),
             Err(FILES_USAGE.to_string())
         );
-        // F12: a known command's bad word gets its own usage only
+        // a known command's bad word gets its own usage only
         assert_eq!(
             parse_request(&["status", "--bogus"]),
             Err("usage: hushmic status [--json]".to_string())
@@ -1846,7 +2027,7 @@ mod tests {
             parse_request(&["mode", "loud"]),
             Err("unknown mode 'loud'\nusage: hushmic mode [suppress|bypass|mute|off]".to_string())
         );
-        // F13: the defaults, not the microphone in use
+        // the defaults, not the microphone in use
         assert_eq!(
             parse_request(&["config", "set", DEFAULTS, "attn_limit", "12"]),
             Ok(Request::ConfigSet {
@@ -1856,7 +2037,7 @@ mod tests {
                 defaults: true,
             })
         );
-        // A106 N-C2: no value after --defaults: config's own usage
+        // no value after --defaults: config's own usage
         let e = parse_request(&["config", "set", DEFAULTS, "attn_limit"]).unwrap_err();
         assert!(e.starts_with("usage: hushmic config [--json]"), "{e}");
         assert!(e.contains("config set [--defaults] KEY VALUE"), "{e}");
@@ -2001,8 +2182,8 @@ mod tests {
         assert_eq!(toggle_next(Some(Bypass), Bypass, Bypass), Some(Suppress));
     }
 
-    /// UX panel round 2, A11: `unmute-to` while not muted is kept, and the
-    /// next mute returns to it, once.
+    /// `unmute-to` while not muted is kept, and the next mute returns to
+    /// it, once.
     #[test]
     fn unmute_to_while_not_muted_waits_for_the_next_mute() {
         use RunMode::*;
@@ -2033,9 +2214,9 @@ mod tests {
         );
     }
 
-    /// A115 SF-U1: `unmute-to` is for toggling and unmuting. Push to
-    /// mute's release always returns to the mode before the press, and
-    /// what is stored waits for the next mute.
+    /// `unmute-to` is for toggling and unmuting. Push to mute's release
+    /// always returns to the mode before the press, and what is stored
+    /// waits for the next mute.
     #[test]
     fn the_cough_key_lets_go_to_the_mode_before_its_press() {
         use crate::shortcuts::{shortcut_transition, Action, Holds};
@@ -2109,6 +2290,82 @@ mod tests {
             apps_kept_off: Vec::new(),
             #[cfg(feature = "speakers")]
             speakers: demo_speakers(),
+            windows: None,
+        }
+    }
+
+    /// The same on Windows, where a program records the cable.
+    fn demo_windows() -> Status {
+        use crate::appstate::{AppRef, Phase};
+        Status {
+            linked: None,
+            control_file: None,
+            apps_using: vec![AppRef {
+                name: Some("Zoom".into()),
+                ..AppRef::default()
+            }],
+            windows: Some(WindowsStatus {
+                phase: Phase::Ready,
+                fault: None,
+                problem: None,
+                output: Output::VbCable,
+                microphone: Some("CABLE Output (VB-Audio Virtual Cable)".into()),
+                stats: Some(Stats {
+                    way_out: "exclusive, 5 ms".into(),
+                    queued_ms: 11.6,
+                    ..Stats::default()
+                }),
+                shortcuts: None,
+            }),
+            ..demo_status()
+        }
+    }
+
+    #[test]
+    fn status_on_windows_says_what_to_choose_and_how_the_sound_does() {
+        use crate::appstate::Phase;
+        let line = |s: &Status, name: &str| {
+            let text = render_status_human(s);
+            let mut lines = text.lines().map(str::to_string);
+            lines.find(|l| l.starts_with(name)).unwrap()
+        };
+        let mut s = demo_windows();
+        let choose = "in your apps, choose: CABLE Output (VB-Audio Virtual Cable)";
+        assert_eq!(line(&s, "output:"), format!("output: VB-CABLE; {choose}"));
+        assert_eq!(line(&s, "sound:"), "sound: running");
+        assert_eq!(
+            line(&s, "latency:"),
+            "latency: 61 ms added, and the devices' own"
+        );
+        assert_eq!(line(&s, "apps:"), "apps: Zoom");
+        assert!(!render_status_human(&s).contains("chain"));
+
+        s.apps_using.clear();
+        assert!(line(&s, "sound:").contains("idle (no app records HushMic"));
+        let w = s.windows.as_mut().unwrap();
+        w.stats = None;
+        w.phase = Phase::Down;
+        w.fault = Some(Fault::CableMissing);
+        w.problem = Some("VB-CABLE is not installed".into());
+        assert_eq!(
+            line(&s, "latency:"),
+            "latency: at least 50 ms added (measured while an app records)"
+        );
+        assert_eq!(
+            line(&s, "sound:"),
+            "sound: not working: VB-CABLE is not installed"
+        );
+        let v: serde_json::Value = serde_json::from_str(&render_status_json(&s)).unwrap();
+        assert_eq!(v["windows"]["phase"], "down");
+        assert_eq!(v["windows"]["fault"]["what"], "cable-missing");
+        assert_eq!(v["windows"]["output"], "vb-cable");
+        // The keys scripts know are there as on Linux, and on Linux there is
+        // nothing of all this.
+        let linux: serde_json::Value =
+            serde_json::from_str(&render_status_json(&demo_status())).unwrap();
+        assert!(linux.get("windows").is_none());
+        for key in linux.as_object().unwrap().keys() {
+            assert!(v.get(key).is_some(), "{key}");
         }
     }
 
@@ -2308,8 +2565,8 @@ mod tests {
         assert!(v["speakers"]["chain"]["node_state"].is_null());
     }
 
-    /// The reported bug: the RODE profile runs, and `status` must say so
-    /// instead of showing the defaults.
+    /// The RODE profile runs, and `status` must say so instead of showing
+    /// the defaults.
     #[test]
     fn status_shows_the_settings_in_effect_and_whose_they_are() {
         let mut s = demo_status();
@@ -2388,8 +2645,8 @@ mod tests {
         assert!(render_status_human(&u).contains("chain: running\n"));
         let v: serde_json::Value = serde_json::from_str(&render_status_json(&u)).unwrap();
         assert!(v["chain"]["idle"].is_null());
-        // UX panel round 2, A11: no microphone on the link for a while is
-        // "not linked", idle or not, never "idle" alone
+        // no microphone on the link for a while is "not linked", idle or
+        // not, never "idle" alone
         for st in [Some("idle"), Some("running"), None] {
             let mut n = demo_status();
             n.node_state = st.map(str::to_string);
@@ -2443,8 +2700,7 @@ mod tests {
         }
     }
 
-    /// UX panel A1: `status` says which apps hear HushMic and which the
-    /// raw microphone.
+    /// `status` says which apps hear HushMic and which the raw microphone.
     #[test]
     fn status_names_the_apps_on_hushmic_and_on_the_raw_mic() {
         use crate::appstate::{AppRef, DirectUse};
@@ -2512,7 +2768,7 @@ mod tests {
         assert!(render_status_human(&f).contains("mic: laptop_mic (system default)\n"));
         f.mic_active = None;
         assert!(render_status_human(&f).contains("mic: system default\n"));
-        // UX panel round 2, A11: by display name, the node names in --json
+        // by display name, the node names in --json
         let mut n = demo_status();
         n.mic_configured = Some("usb_mic".into());
         n.mic_active = Some("laptop_mic".into());
@@ -2527,7 +2783,6 @@ mod tests {
         assert_eq!(v["mic"]["configured"], "usb_mic");
         assert_eq!(v["mic"]["active"], "laptop_mic");
         // and by name beside them: the doctor names an unplugged mic so
-        // (A115 N-D1)
         assert_eq!(
             crate::diagnostics::parse_mic_names(&render_status_json(&n)),
             vec![

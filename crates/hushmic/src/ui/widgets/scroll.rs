@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A scroll area's vertical bar as a keyboard control. egui makes the bar a
 //! Tab stop (it can be dragged) but gives it no keys, so a page without
 //! controls further down (About's credits) could not be read from the
@@ -100,11 +103,11 @@ pub fn bar<R>(ui: &Ui, out: &ScrollAreaOutput<R>, name: &str) {
 /// Room kept between a control the keyboard moved to and the view's edge.
 const FOCUS_MARGIN: f32 = 16.0;
 
-/// The keyboard's focus stays in view (UX panel A7): when it moves to a
-/// control of this area that lies (partly) outside the visible part, the
-/// area scrolls just enough to show it, with a margin. Only on a change of
-/// focus: a mouse wheel may still scroll the focused control away. The
-/// new offset, if it moved.
+/// The keyboard's focus stays in view: when it moves to a control of this
+/// area that lies (partly) outside the visible part, the area scrolls just
+/// enough to show it, with a margin. Only on a change of focus: a mouse
+/// wheel may still scroll the focused control away. The new offset, if it
+/// moved.
 fn follow_focus<R>(
     ui: &Ui,
     out: &ScrollAreaOutput<R>,
@@ -124,6 +127,12 @@ fn follow_focus<R>(
     let view = out.inner_rect;
     // a control of this area: its layer, within its columns
     if r.layer_id != ui.layer_id() || r.rect.max.x <= view.min.x || r.rect.min.x >= view.max.x {
+        return None;
+    }
+    // One that shows outside the view stands beside the area (a footer
+    // under it): the area shows nothing of its own there.
+    let shows = r.interact_rect;
+    if shows.is_positive() && !view.intersect(shows).is_positive() {
         return None;
     }
     let to = scroll_to_show(offset, view.y_range(), r.rect.y_range(), max)?;
@@ -283,5 +292,35 @@ mod tests {
             view.contains_rect(seen),
             "the focused control shows: {seen:?} in {view:?}"
         );
+    }
+
+    /// First run's buttons stand under its steps, in the same columns.
+    #[test]
+    fn a_control_under_the_area_does_not_scroll_it() {
+        let ctx = egui::Context::default();
+        install(&ctx, Theme::Dark);
+        let footer = egui::Id::new("continue");
+        for focus in [false, true, false, false] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = egui::ScrollArea::vertical()
+                        .max_height(200.0)
+                        .show(ui, |ui| ui.allocate_space(vec2(300.0, 1200.0)));
+                    let at = ui.allocate_space(vec2(120.0, 32.0)).1;
+                    ui.interact(at, footer, egui::Sense::click());
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(footer));
+                    }
+                    bar(ui, &out, "Steps");
+                    let after = egui::scroll_area::State::load(ui.ctx(), out.id);
+                    assert_eq!(after.unwrap().offset.y, 0.0);
+                });
+            });
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), Some(footer));
     }
 }

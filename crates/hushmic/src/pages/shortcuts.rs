@@ -1,13 +1,20 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Shortcuts, a section of Settings: the four actions, each with a small
 //! press/hold diagram and the key the desktop bound to it (its own text,
 //! "Not set", or "Not shown by your desktop"), and the one button that
-//! opens the desktop's shortcut window. The desktop keeps the keys; HushMic
-//! never records them itself.
+//! opens the desktop's shortcut window. The desktop keeps the keys, and
+//! HushMic never records them itself but on Windows, where nobody else
+//! does ([`record`]).
+
+pub mod record;
 
 use eframe::egui::{self, pos2, vec2, Rect, Shape, Stroke, Ui};
+use hushmic_live::proto::Output;
 
 use super::util::{self, child, rect, text_as, text_at, Speak};
-use super::Cx;
+use super::{way_out, Cx};
 use crate::appstate::{Action, Keys, ShortcutsBackend};
 use crate::shortcuts::Action as Shortcut;
 use crate::tr;
@@ -24,7 +31,7 @@ pub enum KeyText {
     Chip(String),
     Note(String),
     /// Where shortcuts can't be registered: the commands to bind to the
-    /// key's press and to its release (UX panel round 2, A12).
+    /// key's press and to its release.
     Hold {
         press: String,
         release: String,
@@ -36,14 +43,13 @@ pub enum KeyText {
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub button: Option<String>,
-    /// The button is a white primary: setting the keys up is the step
-    /// that moves you on; changing them (or opening Plasma's settings) is
-    /// not (round 3).
+    /// The button is a white primary: setting the keys up is the step that
+    /// moves you on; changing them (or opening Plasma's settings) is not.
     pub primary: bool,
     pub unavailable: bool,
     pub keys: Vec<(Shortcut, KeyText)>,
     /// Said once under the rows in place of a note repeated on each
-    /// ("Not shown by your desktop", UX panel B15).
+    /// ("Not shown by your desktop").
     pub notice: Option<String>,
 }
 
@@ -95,8 +101,10 @@ pub fn view(s: &crate::appstate::AppState) -> View {
                 KeyText::Note(tr!("sc-not-set"))
             } else {
                 match key_of(*a) {
-                    Keys::Text(t) if !t.trim().is_empty() => KeyText::Chip(t),
-                    Keys::Text(_) | Keys::NotSet => KeyText::Note(tr!("sc-not-set")),
+                    Keys::Text(t) | Keys::Taken(t) if !t.trim().is_empty() => KeyText::Chip(t),
+                    Keys::Text(_) | Keys::Taken(_) | Keys::NotSet => {
+                        KeyText::Note(tr!("sc-not-set"))
+                    }
                     Keys::NotReported => KeyText::Note(tr!("sc-not-reported")),
                 }
             };
@@ -132,8 +140,16 @@ fn row_copy(a: Shortcut) -> (String, String) {
 
 /// The section in Settings: its heading, the legend that reads the
 /// diagrams, the row with the button that opens the desktop's shortcut
-/// window, the four actions, and what Mute silences. Returns its bottom.
-pub fn section(ui: &mut Ui, cx: &mut Cx<'_>, x: f32, y: f32, w: f32) -> f32 {
+/// window (or, on Windows, a key to set on each row), the four actions, and
+/// what Mute silences. Returns its bottom.
+pub fn section(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    keys: &mut record::Recorder,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
     let ctx = ui.ctx().clone();
     let pal = crate::ui::kit(&ctx).pal;
     let v = view(cx.state);
@@ -174,6 +190,9 @@ pub fn section(ui: &mut Ui, cx: &mut Cx<'_>, x: f32, y: f32, w: f32) -> f32 {
 
     // ---- the legend that reads the diagrams, then the rows
     y = legend(ui, x, y, w, &pal) + 12.0;
+    if !v.unavailable && cx.state.shortcuts.backend == ShortcutsBackend::App {
+        return own_rows(ui, cx, keys, rect(x, y, w, 2000.0), &pal);
+    }
     let mut setup = false;
     let mut c = child(ui, rect(x, y, w, 2000.0), "sc-rows");
     widgets::group(&mut c, |g| {
@@ -217,12 +236,103 @@ pub fn section(ui: &mut Ui, cx: &mut Cx<'_>, x: f32, y: f32, w: f32) -> f32 {
     .bottom()
 }
 
-/// One row: the action, its diagram, its key. What the action does is the
-/// diagram's to show; the sentence is the name's tooltip and description.
-fn shortcut_row(ui: &mut Ui, a: Shortcut, k: &KeyText, pal: &Palette, compact: bool) {
+/// The rows where HushMic keeps the keys itself, and under them what
+/// Windows hides from it and what Mute silences. Returns the bottom.
+fn own_rows(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    keys: &mut record::Recorder,
+    at: Rect,
+    pal: &Palette,
+) -> f32 {
+    let ctx = ui.ctx().clone();
+    let mut c = child(ui, at, "sc-rows");
+    widgets::group(&mut c, |g| {
+        let fit = keys.fit(g.ui().ctx(), cx, at.width() - ROW_PAD);
+        for a in Shortcut::ALL {
+            g.row(|ui| keys.row(ui, cx, a, fit, pal));
+        }
+    });
+    let mut y = c.min_rect().bottom() + 10.0;
+    let mute = match cx.state.outputs.chosen {
+        Output::UsbMic => tr!("sc-mute-note"),
+        Output::VbCable => tr!("sc-mute-note-win", device = way_out::microphone(cx.state)),
+    };
+    for words in [tr!("sc-admin-note-win"), mute] {
+        let b = text::layout(&ctx, &words, Type::CAP, pal.ink_subtle, at.width());
+        y = text_at(ui, b, pos2(at.left(), y)).bottom() + 6.0;
+    }
+    y - 6.0
+}
+
+/// What a row of a group has around its content: the border and the padding
+/// on both sides.
+const ROW_PAD: f32 = 34.0;
+
+/// Where a row's key goes: its column ends at `right` and is centred on
+/// `cy`. `row` is what the action and that column take.
+struct KeyPlace {
+    right: f32,
+    cy: f32,
+    row: Rect,
+}
+
+/// The part every row has: the action and its diagram, beside a key column
+/// of `key` or, `stacked`, over it. What the action does is the diagram's to
+/// show; the sentence is the name's tooltip and description.
+fn action_part(
+    ui: &mut Ui,
+    a: Shortcut,
+    key: egui::Vec2,
+    stacked: bool,
+    pal: &Palette,
+) -> KeyPlace {
     let ctx = ui.ctx().clone();
     let w = ui.available_width();
     let (title, desc) = row_copy(a);
+    let text_w = if stacked {
+        w
+    } else {
+        (w - DIAGRAM.x - key.x - 40.0).max(80.0)
+    };
+    let tb = text::layout(&ctx, &title, Type::LABEL, pal.ink, text_w);
+    let text_h = tb.size().y;
+    let o = ui.cursor().min;
+    let row_h = if stacked {
+        text_h + 8.0 + DIAGRAM.y.max(key.y)
+    } else {
+        text_h.max(DIAGRAM.y).max(key.y)
+    };
+    let ty = if stacked {
+        o.y
+    } else {
+        o.y + (row_h - text_h) / 2.0
+    };
+    let title_at = Rect::from_min_size(pos2(o.x, ty), tb.size());
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(title_at));
+    let named = text::show(&mut c, tb).on_hover_text(&desc);
+    ctx.accesskit_node_builder(named.id, |n| n.set_description(desc.clone()));
+    let (dx, dy) = if stacked {
+        (o.x, o.y + text_h + 8.0)
+    } else {
+        (o.x + text_w + 20.0, o.y + (row_h - DIAGRAM.y) / 2.0)
+    };
+    diagram(ui.painter(), pos2(dx, dy), a, pal);
+    KeyPlace {
+        right: o.x + w,
+        cy: if stacked {
+            dy + DIAGRAM.y.max(key.y) / 2.0
+        } else {
+            o.y + row_h / 2.0
+        },
+        row: Rect::from_min_size(o, vec2(w, row_h)),
+    }
+}
+
+/// One row: the action, its diagram, its key.
+fn shortcut_row(ui: &mut Ui, a: Shortcut, k: &KeyText, pal: &Palette, compact: bool) {
+    let ctx = ui.ctx().clone();
+    let w = ui.available_width();
     // the key column: at least 150 px, as wide as its content
     let key_block = match k {
         KeyText::Chip(t) => Some(text::layout_elided(
@@ -263,14 +373,6 @@ fn shortcut_row(ui: &mut Ui, a: Shortcut, k: &KeyText, pal: &Palette, compact: b
     .max(150.0);
     // narrow windows put the diagram and the key under the text
     let stacked = compact && w < 132.0 + 150.0 + 40.0 + 200.0;
-    let text_w = if stacked {
-        w
-    } else {
-        (w - DIAGRAM.x - key_w - 40.0).max(80.0)
-    };
-    let tb = text::layout(&ctx, &title, Type::LABEL, pal.ink, text_w);
-    let text_h = tb.size().y;
-    let o = ui.cursor().min;
     // the two lines of a press and a release
     let hold_line = Type::MONO.line.max(Type::CAP.line) + 2.0;
     let key_h = if hold.is_some() {
@@ -278,32 +380,7 @@ fn shortcut_row(ui: &mut Ui, a: Shortcut, k: &KeyText, pal: &Palette, compact: b
     } else {
         26.0
     };
-    let row_h = if stacked {
-        text_h + 8.0 + DIAGRAM.y.max(key_h)
-    } else {
-        text_h.max(DIAGRAM.y).max(key_h)
-    };
-    let ty = if stacked {
-        o.y
-    } else {
-        o.y + (row_h - text_h) / 2.0
-    };
-    let title_at = Rect::from_min_size(pos2(o.x, ty), tb.size());
-    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(title_at));
-    let named = text::show(&mut c, tb).on_hover_text(&desc);
-    ctx.accesskit_node_builder(named.id, |n| n.set_description(desc.clone()));
-    let (dx, dy) = if stacked {
-        (o.x, o.y + text_h + 8.0)
-    } else {
-        (o.x + text_w + 20.0, o.y + (row_h - DIAGRAM.y) / 2.0)
-    };
-    diagram(ui.painter(), pos2(dx, dy), a, pal);
-    let right = o.x + w;
-    let cy = if stacked {
-        dy + DIAGRAM.y.max(key_h) / 2.0
-    } else {
-        o.y + row_h / 2.0
-    };
+    let KeyPlace { right, cy, row } = action_part(ui, a, vec2(key_w, key_h), stacked, pal);
     match (k, key_block) {
         (KeyText::Chip(t), Some(_)) => {
             let mut c = child(
@@ -333,7 +410,7 @@ fn shortcut_row(ui: &mut Ui, a: Shortcut, k: &KeyText, pal: &Palette, compact: b
         }
         _ => {}
     }
-    ui.advance_cursor_after_rect(Rect::from_min_size(o, vec2(w, row_h)));
+    ui.advance_cursor_after_rect(row);
 }
 
 /// The static press/hold diagram: the key on top, what apps hear below.
@@ -484,7 +561,7 @@ fn legend(ui: &mut Ui, x: f32, y: f32, w: f32, pal: &Palette) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::appstate::mock::{state, Scenario};
+    use crate::appstate::mock::{state, Scenario, Windows};
     use crate::appstate::Page;
     use crate::pages::testing;
     use egui_kittest::kittest::Queryable;
@@ -505,7 +582,7 @@ mod tests {
             .keys
             .iter()
             .all(|k| k.1 == KeyText::Note("Not set".into())));
-        // none shown: said once under the rows, not on each (UX panel B15)
+        // none shown: said once under the rows, not on each
         let v = view(&state(Scenario::KeysNotReported));
         assert!(v.keys.iter().all(|k| k.1 == KeyText::Nothing));
         assert_eq!(
@@ -519,7 +596,6 @@ mod tests {
         let v = view(&state(Scenario::ShortcutsUnavailable));
         assert!(v.unavailable && v.button.is_none());
         // holding a key: the commands for its press and its release
-        // (UX panel round 2, A12)
         assert_eq!(v.keys[0].1, KeyText::Nothing);
         assert_eq!(
             v.keys[2].1,
@@ -597,5 +673,24 @@ mod tests {
         assert!(w.harness.query_by_label("hushmic toggle mute").is_some());
         assert!(w.harness.query_by_label("Change shortcuts").is_none());
         assert!(w.harness.query_by_label("Toggle mute").is_some());
+    }
+
+    #[test]
+    fn the_note_on_mute_names_the_microphone_the_apps_have() {
+        for (on, name) in [
+            (Windows::InCall, "the HushMic microphone"),
+            // the same while it is not there
+            (Windows::UsbMissing, "the HushMic microphone"),
+            (
+                Windows::CableInCall,
+                "CABLE Output (VB-Audio Virtual Cable)",
+            ),
+        ] {
+            let w = testing::scenario(Scenario::Windows(on), Page::Shortcuts);
+            let note = format!(
+                "Mute only silences {name}. Apps that use your microphone directly still hear you."
+            );
+            assert!(w.harness.query_by_label(&note).is_some(), "{on:?}");
+        }
     }
 }

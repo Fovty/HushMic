@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 # Fail if the LADSPA plugin would not load or exports more than LADSPA
 # needs. Every symbol it imports must come from glibc (libc, libm, ld.so)
 # or libgcc, i.e. carry a GLIBC_/GCC_ version: an unversioned undefined

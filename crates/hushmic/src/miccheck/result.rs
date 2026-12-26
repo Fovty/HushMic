@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The result of a frozen take, in words first and a number second:
 //! "Between your words: much quieter (26 dB)", "Your voice: kept".
 //!

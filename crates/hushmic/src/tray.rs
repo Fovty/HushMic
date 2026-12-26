@@ -1,6 +1,9 @@
-// ksni menu literals already set every field; the trailing `..Default::default()`
-// is kept intentionally as forward-compat across ksni versions.
-#![allow(clippy::needless_update)]
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! What the tray icon shows and what its menu says and does, the same on
+//! every system. On Linux the desktop draws it (`tray/sni.rs`), on Windows
+//! the taskbar (`win/traylink.rs`).
 
 use crate::appstate::{AppState, JobState, Mode, Phase};
 use crate::config::{ActiveProfile, Config, TrayIcon};
@@ -8,9 +11,10 @@ use crate::controller::RunMode;
 use crate::diagnostics::EngineTier;
 use crate::pipewire::Source;
 use crate::tr;
-use ksni::menu::{RadioGroup, RadioItem, StandardItem, SubMenu};
-use ksni::{MenuItem, Tray};
 use std::sync::mpsc::Sender;
+
+#[cfg(unix)]
+mod sni;
 
 #[derive(Debug)]
 pub enum TrayCmd {
@@ -21,7 +25,7 @@ pub enum TrayCmd {
     SetAttn(f32),
     /// "Open HushMic" (and a left click on the icon): the window.
     Open,
-    /// "Show" on "3 recordings cleaned.": the window, on Files.
+    /// "Show" on "3 recordings are ready.": the window, on Files.
     OpenFiles,
     Quit,
     /// "Quit HushMic" in the menu: quits, unless files are cleaning or an
@@ -73,7 +77,7 @@ pub fn notice_for(s: &AppState) -> Option<TrayNotice> {
         .find(|d| !d.present && s.mic.selected.as_deref() == Some(d.name.as_str()))
     {
         // a stand-in counts only when it is another microphone that is
-        // there and has a name (as Live's, UX panel round 2, A15)
+        // there and has a name (as Live's)
         let standin = s
             .mic
             .active
@@ -262,32 +266,14 @@ pub fn resolve_icon_style(pref: TrayIcon, desktop: Option<&str>) -> IconStyle {
 }
 
 /// The style for a config in THIS session (the env read `auto` needs).
+/// Windows has no such variable and recolours no icon; what `auto` means
+/// there goes by the taskbar (`win/icon.rs`).
 pub fn icon_style_for(cfg: &Config) -> IconStyle {
-    resolve_icon_style(
-        cfg.tray_icon,
-        std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-    )
-}
-
-/// The name handed to the SNI host, for a status, a style and a sandbox.
-///
-/// Inside a Flatpak only app-ID-prefixed icon names are exported to the host
-/// theme (~/.local/share/flatpak/exports/share/icons on the host
-/// XDG_DATA_DIRS), so the host can resolve
-/// `<app-id>-tray[-state]` and `<app-id>-mono[-state]-symbolic` but never the bare `hushmic-tray`
-/// set — the manifest installs both ladders under the prefixed names only.
-/// The pixmap fallback stays the safety net for hosts that resolve nothing.
-fn sni_icon_name(status: TrayStatus, style: IconStyle, app_id: Option<&str>) -> String {
-    let name = status.themed_icon_name(style);
-    match app_id {
-        Some(id) => {
-            let suffix = name
-                .strip_prefix("hushmic")
-                .expect("tray icon names start with 'hushmic'");
-            format!("{id}{suffix}")
-        }
-        None => name,
-    }
+    let desktop = match cfg!(windows) {
+        true => None,
+        false => std::env::var("XDG_CURRENT_DESKTOP").ok(),
+    };
+    resolve_icon_style(cfg.tray_icon, desktop.as_deref())
 }
 
 pub struct HushMicTray {
@@ -338,14 +324,13 @@ impl HushMicTray {
         self.status == TrayStatus::Active && self.engine == Some(EngineTier::Passthrough)
     }
 
-    fn shown_status(&self) -> TrayStatus {
+    pub(crate) fn shown_status(&self) -> TrayStatus {
         if self.unfiltered() {
             return TrayStatus::Bypass;
         }
         // the attention badge (red) only while apps hear nothing: an
-        // unplugged microphone with none standing in, or a silent one (UX
-        // panel B6). A stand-in keeps the calls clean: no badge, the
-        // status line says it (round 2, A4).
+        // unplugged microphone with none standing in, or a silent one. A
+        // stand-in keeps the calls clean: no badge, the status line says it.
         let badge = matches!(
             self.extras.notice,
             Some(TrayNotice::Unplugged(_) | TrayNotice::Silent(_))
@@ -357,9 +342,9 @@ impl HushMicTray {
         }
     }
 
-    /// The tooltip (UX panel B6): "HushMic: on · Zoom · Jabra headset",
-    /// the state, who uses it, and the microphone.
-    fn tip(&self) -> String {
+    /// The tooltip: "HushMic: on · Zoom · Jabra headset", the state, who
+    /// uses it, and the microphone.
+    pub(crate) fn tip(&self) -> String {
         let state = match self.status {
             TrayStatus::Off => tr!("tray-tip-off"),
             TrayStatus::Mute => tr!("tray-tip-muted"),
@@ -396,294 +381,173 @@ impl HushMicTray {
     }
 }
 
-impl Tray for HushMicTray {
-    fn id(&self) -> String {
-        "hushmic".into()
-    }
-    fn title(&self) -> String {
-        match self.status {
-            TrayStatus::Bypass => tr!("tray-title-bypass"),
-            TrayStatus::Mute => tr!("tray-title-muted"),
-            TrayStatus::Error => tr!("tray-title-attention"),
-            TrayStatus::Active => match self.engine {
-                Some(EngineTier::Passthrough) => tr!("tray-title-unfiltered"),
-                Some(EngineTier::Light) if !self.engine_light_configured => {
-                    tr!("tray-title-light")
-                }
-                _ => tr!("tray-title"),
-            },
-            TrayStatus::Off => tr!("tray-title"),
-        }
-    }
-    fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip {
-            title: self.tip(),
-            ..Default::default()
-        }
-    }
-    fn icon_name(&self) -> String {
-        sni_icon_name(
-            self.shown_status(),
-            self.icon_style,
-            crate::sandbox::flatpak_app_id(),
-        )
-    }
-    fn icon_theme_path(&self) -> String {
-        // Read per call, not cached: ksni re-queries on every property fetch
-        // and the var is set once by the AppImage wrapper before launch.
-        // Unset => empty string => the host falls back to the system theme.
-        std::env::var("HUSHMIC_TRAY_THEME_DIR").unwrap_or_default()
-    }
-    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        // Embedded copies of the coloured icons, for setups where the named
-        // lookup cannot resolve (raw cargo-build runs without the installed
-        // ladder, SNI hosts that ignore IconThemePath). These stay coloured
-        // whatever `tray_icon` says: a pixmap is pixels, so nothing on the
-        // host side could recolor a symbolic one for the panel it lands on.
-        // Hosts prefer IconName whenever it resolves.
-        crate::branding::tray_icon_rgba(self.shown_status().icon_name())
-            .into_iter()
-            .map(|(w, h, mut data)| {
-                // RGBA -> the SNI spec's network-order ARGB32.
-                for px in data.as_chunks_mut::<4>().0.iter_mut() {
-                    px.rotate_right(1);
-                }
-                ksni::Icon {
-                    width: w as i32,
-                    height: h as i32,
-                    data,
-                }
-            })
-            // A switch of the desktop's light or dark style changes the
-            // pixmaps by one clear pixel, so the host is told the icon
-            // changed and draws the named one again in the panel's new
-            // colours (Plasma kept the old colour until a restart).
-            .chain(
-                (self.extras.system_theme == Some(crate::appstate::Theme::Light)).then(|| {
-                    ksni::Icon {
-                        width: 1,
-                        height: 1,
-                        data: vec![0; 4],
-                    }
-                }),
-            )
-            .collect()
-    }
+/// A line of the menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    /// To read, not to click.
+    Note(String),
+    Separator,
+    Command(String, Pick),
+    Choice(Radio),
+    Submenu(String, Radio),
+}
 
-    /// A left click, where the host sends Activate: the window.
-    fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.cmd_tx.send(TrayCmd::Open);
-    }
+/// Entries of which one is checked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Radio {
+    pub options: Vec<(String, Pick)>,
+    /// None: none of them (a strength set elsewhere).
+    pub marked: Option<usize>,
+}
 
-    fn menu(&self) -> Vec<MenuItem<Self>> {
-        // mic radio: index 0 = "System default", then each real source
-        let mut mic_opts = vec![RadioItem {
-            label: match &self.extras.default_name {
-                Some(device) => tr!("tray-system-default-named", device = device.as_str()),
-                None => tr!("tray-system-default"),
-            },
-            ..Default::default()
-        }];
-        mic_opts.extend(self.mics.iter().map(|m| {
-            RadioItem {
-                label: self
-                    .extras
-                    .mic_names
-                    .iter()
-                    .find(|(name, _)| *name == m.name)
-                    .map_or_else(|| m.description.clone(), |(_, shown)| shown.clone()),
-                ..Default::default()
-            }
-        }));
-        // A configured mic that is currently absent (unplugged USB device) must
-        // not be displayed as "System default": the rendered conf still pins
-        // target.object to it. Show it truthfully as an extra, selected entry,
-        // where it was last seen (else last).
-        let missing_mic = match &self.cfg.mic {
-            Some(name) if !self.mics.iter().any(|m| &m.name == name) => Some(name.clone()),
-            _ => None,
-        };
-        // Its radio index ("System default" is 0).
-        let absent_at = missing_mic.as_ref().map(|_| {
-            1 + self
-                .extras
-                .absent_slot
-                .map_or(self.mics.len(), |i| i.min(self.mics.len()))
-        });
-        if let (Some(name), Some(at)) = (&missing_mic, absent_at) {
-            let device = self.extras.absent_name.as_deref().unwrap_or(name);
-            mic_opts.insert(
-                at,
-                RadioItem {
-                    label: tr!("tray-mic-absent", device = device),
-                    ..Default::default()
-                },
-            );
-        }
-        let mic_selected = match &self.cfg.mic {
-            None => 0,
-            Some(name) => self
-                .mics
-                .iter()
-                .position(|m| &m.name == name)
-                .map(|i| i + 1)
-                .or(absent_at)
-                .unwrap_or(0),
-        };
-        let mics_for_select = self.mics.clone();
+/// What a click on an entry does ([`HushMicTray::pick`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pick {
+    Open,
+    Mode(RunMode),
+    Off,
+    /// None: the system's default.
+    Mic(Option<String>),
+    /// The chosen microphone while it is not plugged in: chosen already,
+    /// nothing to change.
+    AbsentMic,
+    Strength(f32),
+    Quit,
+}
 
-        // A strength set elsewhere (18 dB from the CLI) selects nothing:
-        // an index past the end checks no entry.
-        let strength_selected = STRENGTHS
-            .iter()
-            .position(|v| (*v - self.profile.attn_limit).abs() < 0.5)
-            .unwrap_or(STRENGTHS.len());
-
-        let mode_selected = if !self.cfg.enabled {
-            3
-        } else {
-            match self.mode {
-                RunMode::Suppress => 0,
-                RunMode::Bypass => 1,
-                RunMode::Mute => 2,
-            }
-        };
-
-        let mut items: Vec<MenuItem<Self>> = Vec::new();
+impl HushMicTray {
+    /// The menu as it is now: (a status line,) Open HushMic, the modes, the
+    /// two submenus, Quit.
+    pub fn entries(&self) -> Vec<Entry> {
         // The status line: only while something is unusual (the mode
         // radio already says the usual states).
         let cleaning = (self.extras.cleaning > 0)
             .then(|| tr!("tray-status-cleaning", count = self.extras.cleaning));
-        let lines: Vec<String> = self.status_text().into_iter().chain(cleaning).collect();
-        for text in &lines {
-            items.push(
-                StandardItem {
-                    label: text.clone(),
-                    enabled: false,
-                    ..Default::default()
-                }
-                .into(),
-            );
+        let mut entries: Vec<Entry> = self
+            .status_text()
+            .into_iter()
+            .chain(cleaning)
+            .map(Entry::Note)
+            .collect();
+        if !entries.is_empty() {
+            entries.push(Entry::Separator);
         }
-        if !lines.is_empty() {
-            items.push(MenuItem::Separator);
-        }
-        items.extend([
-            StandardItem {
-                label: tr!("tray-open"),
-                activate: Box::new(|t: &mut Self| {
-                    let _ = t.cmd_tx.send(TrayCmd::Open);
-                }),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-            RadioGroup {
-                selected: mode_selected,
-                select: Box::new(|t: &mut Self, idx| {
-                    let sel = match idx {
-                        0 => Some(RunMode::Suppress),
-                        1 => Some(RunMode::Bypass),
-                        2 => Some(RunMode::Mute),
-                        _ => None, // Off
-                    };
-                    // Optimistic local update, same pattern as the other
-                    // items; the main loop pushes authoritative state back.
-                    // Off may be asked about first (an app uses HushMic):
-                    // it shows once it happens.
-                    match sel {
-                        Some(m) => {
-                            t.cfg.enabled = true;
-                            t.mode = m;
-                            let _ = t.cmd_tx.send(TrayCmd::SetMode(sel));
-                        }
-                        None => {
-                            let _ = t.cmd_tx.send(TrayCmd::AskOff);
-                        }
-                    }
-                }),
-                options: [
-                    tr!("tray-mode-suppress"),
-                    tr!("tray-mode-bypass"),
-                    tr!("tray-mode-mute"),
-                    tr!("tray-mode-off"),
-                ]
-                .into_iter()
-                .map(|label| RadioItem {
-                    label,
-                    ..Default::default()
-                })
-                .collect(),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-            SubMenu {
-                label: tr!("tray-microphone"),
-                submenu: vec![RadioGroup {
-                    selected: mic_selected,
-                    select: Box::new(move |t: &mut Self, idx| {
-                        let pick = match (idx, absent_at) {
-                            (0, _) => None,
-                            // the "· unplugged" entry: already selected,
-                            // nothing to change
-                            (i, Some(at)) if i == at => return,
-                            (i, Some(at)) if i > at => match mics_for_select.get(i - 2) {
-                                Some(m) => Some(m.name.clone()),
-                                None => return,
-                            },
-                            (i, _) => match mics_for_select.get(i - 1) {
-                                Some(m) => Some(m.name.clone()),
-                                None => return,
-                            },
-                        };
-                        t.cfg.mic = pick.clone();
-                        let _ = t.cmd_tx.send(TrayCmd::SelectMic(pick));
-                    }),
-                    options: mic_opts,
-                    ..Default::default()
-                }
-                .into()],
-                ..Default::default()
-            }
-            .into(),
-            SubMenu {
-                label: tr!("tray-strength-menu"),
-                submenu: vec![RadioGroup {
-                    selected: strength_selected,
-                    select: Box::new(|t: &mut Self, idx| {
-                        let v = STRENGTHS[idx];
-                        t.profile.attn_limit = v;
-                        let _ = t.cmd_tx.send(TrayCmd::SetAttn(v));
-                    }),
-                    options: (0..STRENGTHS.len())
-                        .map(|i| RadioItem {
-                            label: strength_label(i),
-                            ..Default::default()
-                        })
-                        .collect(),
-                    ..Default::default()
-                }
-                .into()],
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
-            StandardItem {
-                label: tr!("tray-quit-hushmic"),
-                activate: Box::new(|t: &mut Self| {
-                    let _ = t.cmd_tx.send(TrayCmd::AskQuit);
-                }),
-                ..Default::default()
-            }
-            .into(),
+        entries.extend([
+            Entry::Command(tr!("tray-open"), Pick::Open),
+            Entry::Separator,
+            Entry::Choice(self.modes()),
+            Entry::Separator,
+            Entry::Submenu(tr!("tray-microphone"), self.microphones()),
+            Entry::Submenu(tr!("tray-strength-menu"), self.strengths()),
+            Entry::Separator,
+            Entry::Command(tr!("tray-quit-hushmic"), Pick::Quit),
         ]);
-        items
+        entries
+    }
+
+    fn modes(&self) -> Radio {
+        let marked = match self.mode {
+            _ if !self.cfg.enabled => 3,
+            RunMode::Suppress => 0,
+            RunMode::Bypass => 1,
+            RunMode::Mute => 2,
+        };
+        Radio {
+            options: vec![
+                (tr!("tray-mode-suppress"), Pick::Mode(RunMode::Suppress)),
+                (tr!("tray-mode-bypass"), Pick::Mode(RunMode::Bypass)),
+                (tr!("tray-mode-mute"), Pick::Mode(RunMode::Mute)),
+                (tr!("tray-mode-off"), Pick::Off),
+            ],
+            marked: Some(marked),
+        }
+    }
+
+    /// "System default", then each real microphone.
+    fn microphones(&self) -> Radio {
+        let default = match &self.extras.default_name {
+            Some(device) => tr!("tray-system-default-named", device = device.as_str()),
+            None => tr!("tray-system-default"),
+        };
+        let mut options = vec![(default, Pick::Mic(None))];
+        options.extend(self.mics.iter().map(|m| {
+            let label = self
+                .extras
+                .mic_names
+                .iter()
+                .find(|(name, _)| *name == m.name)
+                .map_or_else(|| m.description.clone(), |(_, shown)| shown.clone());
+            (label, Pick::Mic(Some(m.name.clone())))
+        }));
+        let marked = match &self.cfg.mic {
+            None => 0,
+            Some(name) => match self.mics.iter().position(|m| &m.name == name) {
+                Some(i) => i + 1,
+                // A configured mic that is currently absent (unplugged USB
+                // device) must not be displayed as "System default": the
+                // rendered conf still pins target.object to it. Show it
+                // truthfully as an extra, selected entry, where it was last
+                // seen (else last).
+                None => {
+                    let slot = self.extras.absent_slot.unwrap_or(self.mics.len());
+                    let at = 1 + slot.min(self.mics.len());
+                    let device = self.extras.absent_name.as_deref().unwrap_or(name);
+                    let label = tr!("tray-mic-absent", device = device);
+                    options.insert(at, (label, Pick::AbsentMic));
+                    at
+                }
+            },
+        };
+        Radio {
+            options,
+            marked: Some(marked),
+        }
+    }
+
+    fn strengths(&self) -> Radio {
+        Radio {
+            options: STRENGTHS
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (strength_label(i), Pick::Strength(*v)))
+                .collect(),
+            // A strength set elsewhere (18 dB from the CLI) checks none.
+            marked: STRENGTHS
+                .iter()
+                .position(|v| (*v - self.profile.attn_limit).abs() < 0.5),
+        }
+    }
+
+    /// A click on an entry. What it changes shows at once; the main loop
+    /// pushes the authoritative state back.
+    pub fn pick(&mut self, pick: Pick) {
+        let cmd = match pick {
+            Pick::AbsentMic => return,
+            Pick::Open => TrayCmd::Open,
+            Pick::Mode(m) => {
+                self.cfg.enabled = true;
+                self.mode = m;
+                TrayCmd::SetMode(Some(m))
+            }
+            // Off may be asked about first (an app uses HushMic): it shows
+            // once it happens.
+            Pick::Off => TrayCmd::AskOff,
+            Pick::Mic(mic) => {
+                self.cfg.mic = mic.clone();
+                TrayCmd::SelectMic(mic)
+            }
+            Pick::Strength(v) => {
+                self.profile.attn_limit = v;
+                TrayCmd::SetAttn(v)
+            }
+            Pick::Quit => TrayCmd::AskQuit,
+        };
+        let _ = self.cmd_tx.send(cmd);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -708,8 +572,8 @@ mod tests {
         }
     }
 
-    /// Every status, in one list, for the name tests below.
-    const ALL_STATUS: [TrayStatus; 5] = [
+    /// Every status, in one list, for the name tests.
+    pub const ALL_STATUS: [TrayStatus; 5] = [
         TrayStatus::Off,
         TrayStatus::Active,
         TrayStatus::Bypass,
@@ -811,33 +675,6 @@ mod tests {
     }
 
     #[test]
-    fn inside_a_flatpak_both_ladders_use_the_app_id_prefix() {
-        let id = "io.github.fovty.HushMic";
-        assert_eq!(
-            sni_icon_name(TrayStatus::Active, IconStyle::Symbolic, Some(id)),
-            "io.github.fovty.HushMic-mono-symbolic"
-        );
-        assert_eq!(
-            sni_icon_name(TrayStatus::Mute, IconStyle::Symbolic, Some(id)),
-            "io.github.fovty.HushMic-mono-mute-symbolic"
-        );
-        assert_eq!(
-            sni_icon_name(TrayStatus::Mute, IconStyle::Color, Some(id)),
-            "io.github.fovty.HushMic-tray-mute"
-        );
-        // Outside a sandbox the name is handed over unchanged.
-        for style in [IconStyle::Color, IconStyle::Symbolic] {
-            for s in ALL_STATUS {
-                assert_eq!(
-                    sni_icon_name(s, style, None),
-                    s.themed_icon_name(style),
-                    "{s:?}/{style:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn auto_follows_the_desktop_and_the_two_words_pin_it() {
         use super::IconStyle::*;
         for (desktop, want) in [
@@ -863,286 +700,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_tray_hands_the_host_its_resolved_style() {
-        let mut tray = test_tray();
-        tray.status = TrayStatus::Active;
-        assert_eq!(tray.icon_name(), "hushmic-tray");
-        tray.icon_style = IconStyle::Symbolic;
-        assert_eq!(tray.icon_name(), "hushmic-mono-symbolic");
-        // The embedded pixmap fallback stays the coloured set either way.
-        assert!(!tray.icon_pixmap().is_empty());
-    }
-
-    #[test]
-    fn the_tooltip_says_the_state_the_apps_and_the_mic() {
-        use crate::appstate::mock::{state, Scenario};
-        let mut tray = test_tray();
-        tray.status = TrayStatus::Active;
-        let mut s = state(Scenario::OnInCall);
-        s.apps.using.truncate(1);
-        tray.extras = TrayExtras::of(&s);
-        let app = s.apps.using[0].name.clone().unwrap();
-        let mic = s
-            .description_of(s.mic.active.as_deref().unwrap())
-            .unwrap()
-            .to_owned();
-        assert_eq!(tray.tip(), format!("HushMic: on · {app} · {mic}"));
-        tray.status = TrayStatus::Mute;
-        assert!(tray.tip().starts_with("HushMic: muted · "));
-        tray.status = TrayStatus::Bypass;
-        assert!(tray.tip().starts_with("HushMic: noise suppression off · "));
-        tray.status = TrayStatus::Off;
-        assert_eq!(tray.tip(), "HushMic: off", "off: nothing else to say");
-        // no app: the state and the mic
-        tray.status = TrayStatus::Active;
-        tray.extras.apps = None;
-        assert_eq!(tray.tip(), format!("HushMic: on · {mic}"));
-        assert_eq!(tray.tool_tip().title, tray.tip());
-    }
-
-    #[test]
-    fn an_unplugged_or_silent_mic_badges_the_icon() {
-        let mut tray = test_tray();
-        tray.status = TrayStatus::Active;
-        let on = tray.icon_name();
-        for notice in [
-            TrayNotice::Unplugged("RODE NT-USB".into()),
-            TrayNotice::Silent("RODE NT-USB".into()),
-        ] {
-            tray.extras.notice = Some(notice.clone());
-            assert_eq!(tray.shown_status(), TrayStatus::Error, "{notice:?}");
-            assert_ne!(tray.icon_name(), on);
-            // the title still says the state; the status line says why
-            assert_eq!(tray.title(), "HushMic");
-        }
-        // another microphone stands in: the calls are clean, no red
-        // (UX panel round 2, A4)
-        tray.extras.notice = Some(TrayNotice::StandIn("RODE NT-USB".into(), "Jabra".into()));
-        assert_eq!(tray.shown_status(), TrayStatus::Active);
-        assert_eq!(tray.icon_name(), on);
-        assert_eq!(
-            tray.status_text().unwrap(),
-            "RODE NT-USB unplugged · using Jabra"
-        );
-        // off stays off
-        tray.status = TrayStatus::Off;
-        assert_eq!(tray.shown_status(), TrayStatus::Off);
-        // a light model or reconnecting is no badge
-        tray.status = TrayStatus::Active;
-        tray.extras.notice = Some(TrayNotice::Light);
-        assert_eq!(tray.shown_status(), TrayStatus::Active);
-    }
-
-    #[test]
-    fn a_theme_switch_tells_the_host_the_icon_changed() {
-        use crate::appstate::Theme;
-        let mut tray = test_tray();
-        tray.status = TrayStatus::Active;
-        tray.extras.system_theme = Some(Theme::Dark);
-        let dark = tray.icon_pixmap();
-        tray.extras.system_theme = Some(Theme::Light);
-        let light = tray.icon_pixmap();
-        assert_ne!(
-            dark.iter().map(|i| (i.width, i.height)).collect::<Vec<_>>(),
-            light
-                .iter()
-                .map(|i| (i.width, i.height))
-                .collect::<Vec<_>>(),
-            "the pixmaps differ, so ksni sends NewIcon"
-        );
-        // the drawn ones are the same
-        assert_eq!(dark.len() + 1, light.len());
-    }
-
-    #[test]
-    fn title_reflects_status() {
-        let mut tray = test_tray();
-        for (status, want) in [
-            (TrayStatus::Active, "HushMic"),
-            (TrayStatus::Off, "HushMic"),
-            (TrayStatus::Bypass, "HushMic (noise suppression off)"),
-            (TrayStatus::Mute, "HushMic (muted)"),
-            (TrayStatus::Error, "HushMic (needs attention)"),
-        ] {
-            tray.status = status;
-            assert_eq!(tray.title(), want, "{status:?}");
-        }
-        // The engine tier shows only while suppressing, and a light tier
-        // only when the quality model was asked for.
-        tray.status = TrayStatus::Active;
-        tray.engine = Some(EngineTier::Light);
-        assert_eq!(tray.title(), "HushMic (light model)");
-        tray.engine = Some(EngineTier::Passthrough);
-        assert_eq!(tray.title(), "HushMic (noise suppression paused)");
-        tray.status = TrayStatus::Mute;
-        assert_eq!(tray.title(), "HushMic (muted)");
-        tray.status = TrayStatus::Active;
-        tray.engine = Some(EngineTier::Light);
-        tray.engine_light_configured = true;
-        assert_eq!(tray.title(), "HushMic");
-    }
-
-    /// Unfiltered for now: the call hears raw voice, so the icon is the
-    /// bypass one (the board's tray), in the name and in the pixmaps.
-    #[test]
-    fn an_unfiltered_chain_shows_the_bypass_icon() {
-        let mut tray = test_tray();
-        tray.status = TrayStatus::Active;
-        tray.engine = Some(EngineTier::Passthrough);
-        assert_eq!(tray.icon_name(), "hushmic-tray-bypass");
-        assert_eq!(
-            tray.icon_pixmap().len(),
-            crate::branding::tray_icon_rgba("hushmic-tray-bypass").len()
-        );
-        tray.engine = Some(EngineTier::Quality);
-        assert_eq!(tray.icon_name(), "hushmic-tray");
-        // Muted stays muted whatever the engine does.
-        tray.status = TrayStatus::Mute;
-        tray.engine = Some(EngineTier::Passthrough);
-        assert_eq!(tray.icon_name(), "hushmic-tray-mute");
-    }
-
-    fn submenu<'a>(menu: &'a [MenuItem<HushMicTray>], label: &str) -> &'a RadioGroup<HushMicTray> {
-        let sub = menu
-            .iter()
-            .find_map(|i| match i {
-                MenuItem::SubMenu(s) if s.label == label => Some(s),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{label} submenu"));
-        match sub.submenu.first() {
-            Some(MenuItem::RadioGroup(g)) => g,
-            _ => panic!("{label} submenu must hold a radio group"),
-        }
-    }
-
-    fn labels(g: &RadioGroup<HushMicTray>) -> Vec<String> {
-        g.options.iter().map(|o| o.label.clone()).collect()
-    }
-
-    /// The reported bug: the defaults say 24 dB, the RODE profile in
-    /// effect says maximum — the radio must show the profile.
-    #[test]
-    fn strength_shows_the_active_profile_weakest_first() {
-        let mut tray = test_tray();
-        tray.cfg.attn_limit = 24.0;
-        tray.profile = ActiveProfile {
-            device: Some("alsa_input.test".into()),
-            saved: true,
-            model: "dpdfnet8_48khz_hr".into(),
-            attn_limit: 100.0,
-            noise_gate: false,
-            noise_gate_level: -60.0,
-        };
-        let menu = tray.menu();
-        let g = submenu(&menu, "Strength");
-        assert_eq!(labels(g), ["Gentle", "Medium", "Strong", "Maximum"]);
-        assert_eq!(g.selected, 3);
-        tray.profile.attn_limit = 6.0;
-        assert_eq!(submenu(&tray.menu(), "Strength").selected, 0);
-        // A strength set elsewhere matches no entry: none is checked.
-        tray.profile.attn_limit = 18.0;
-        assert_eq!(submenu(&tray.menu(), "Strength").selected, STRENGTHS.len());
-    }
-
-    #[test]
-    fn a_strength_click_updates_the_profile_shown_not_the_defaults() {
-        let (mut tray, rx) = tray_with_rx();
-        let defaults = tray.cfg.attn_limit;
-        let menu = tray.menu();
-        (submenu(&menu, "Strength").select)(&mut tray, 2);
-        assert_eq!(tray.profile.attn_limit, 24.0);
-        assert_eq!(tray.cfg.attn_limit, defaults);
-        assert!(matches!(rx.try_recv(), Ok(TrayCmd::SetAttn(v)) if v == 24.0));
-        assert!(rx.try_recv().is_err(), "exactly one command per activation");
-    }
-
-    fn mode_radio(menu: &[MenuItem<HushMicTray>]) -> &RadioGroup<HushMicTray> {
-        menu.iter()
-            .find_map(|i| match i {
-                MenuItem::RadioGroup(g) => Some(g),
-                _ => None,
-            })
-            .expect("the mode radio sits in the top level")
-    }
-
-    #[test]
-    fn mode_radio_labels_and_selection() {
-        let mut tray = test_tray(); // Config::default() is enabled
-        let menu = tray.menu();
-        let g = mode_radio(&menu);
-        assert_eq!(
-            labels(g),
-            [
-                "Noise suppression",
-                "Noise suppression off",
-                "Mute",
-                "Turn off HushMic"
-            ]
-        );
-        assert_eq!(g.selected, 0, "enabled + Suppress selects the first entry");
-
-        tray.mode = RunMode::Bypass;
-        assert_eq!(mode_radio(&tray.menu()).selected, 1);
-        tray.mode = RunMode::Mute;
-        assert_eq!(mode_radio(&tray.menu()).selected, 2);
-
-        // Disabled wins over whatever mode is remembered.
-        tray.cfg.enabled = false;
-        assert_eq!(mode_radio(&tray.menu()).selected, 3);
-    }
-
-    #[test]
-    fn mode_radio_select_sends_commands() {
-        let (mut tray, rx) = tray_with_rx();
-        tray.status = TrayStatus::Active;
-        let menu = tray.menu();
-        let g = mode_radio(&menu);
-
-        (g.select)(&mut tray, 2);
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(TrayCmd::SetMode(Some(RunMode::Mute)))
-        ));
-        assert!(tray.cfg.enabled, "mute is a chain-alive state");
-        assert_eq!(tray.mode, RunMode::Mute, "optimistic local state update");
-
-        (g.select)(&mut tray, 3);
-        assert!(matches!(rx.try_recv(), Ok(TrayCmd::AskOff)));
-        // the daemon may ask first (an app uses HushMic): Off shows once
-        // it happens
-        assert!(tray.cfg.enabled, "no optimistic Off");
-        tray.cfg.enabled = false;
-
-        // From Off, picking a chain-alive state re-enables with that mode.
-        (g.select)(&mut tray, 1);
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(TrayCmd::SetMode(Some(RunMode::Bypass)))
-        ));
-        assert!(tray.cfg.enabled);
-        assert!(rx.try_recv().is_err(), "exactly one command per activation");
-    }
-
-    #[test]
-    fn icon_theme_path_follows_the_env_var() {
-        // Set + unset probed inside ONE test: the var is process-global and
-        // the test harness runs tests on parallel threads.
-        let tray = test_tray();
-        std::env::remove_var("HUSHMIC_TRAY_THEME_DIR");
-        assert_eq!(tray.icon_theme_path(), "");
-        std::env::set_var("HUSHMIC_TRAY_THEME_DIR", "/opt/hushmic/icons");
-        assert_eq!(tray.icon_theme_path(), "/opt/hushmic/icons");
-        std::env::remove_var("HUSHMIC_TRAY_THEME_DIR");
-        assert_eq!(tray.icon_theme_path(), "");
-    }
-
-    fn test_tray() -> HushMicTray {
+    pub fn test_tray() -> HushMicTray {
         tray_with_rx().0
     }
 
-    fn tray_with_rx() -> (HushMicTray, std::sync::mpsc::Receiver<TrayCmd>) {
+    pub fn tray_with_rx() -> (HushMicTray, std::sync::mpsc::Receiver<TrayCmd>) {
         // Labels are asserted in English; pin the catalog before the
         // process-global loader initializes lazily.
         crate::i18n::pin_english();
@@ -1165,169 +727,94 @@ mod tests {
         (tray, rx)
     }
 
-    #[test]
-    fn the_microphone_submenu_names_the_default_and_an_absent_choice() {
-        let mut tray = test_tray();
-        assert_eq!(
-            labels(submenu(&tray.menu(), "Microphone")),
-            ["System default", "Test Mic"]
-        );
-        tray.extras.default_name = Some("Built-in Audio".into());
-        assert_eq!(
-            labels(submenu(&tray.menu(), "Microphone"))[0],
-            "System default (Built-in Audio)"
-        );
-        // The chosen mic is unplugged: an extra entry, selected, by its
-        // display name once the snapshot knows it, else by node name.
-        tray.cfg.mic = Some("alsa_input.rode".into());
-        let menu = tray.menu();
-        let g = submenu(&menu, "Microphone");
-        assert_eq!(labels(g).last().unwrap(), "alsa_input.rode · unplugged");
-        assert_eq!(g.selected, 2);
-        tray.extras.absent_name = Some("RODE NT-USB".into());
-        assert_eq!(
-            labels(submenu(&tray.menu(), "Microphone")).last().unwrap(),
-            "RODE NT-USB · unplugged"
-        );
-        // Seen first in the list last time: it keeps that place.
-        tray.extras.absent_slot = Some(0);
-        let menu = tray.menu();
-        let g = submenu(&menu, "Microphone");
-        assert_eq!(
-            labels(g),
-            [
-                "System default (Built-in Audio)",
-                "RODE NT-USB · unplugged",
-                "Test Mic"
-            ]
-        );
-        assert_eq!(g.selected, 1);
-        tray.extras.absent_slot = None;
-        // A present mic gets no extra entry.
-        tray.cfg.mic = Some("alsa_input.test".into());
-        let menu = tray.menu();
-        let g = submenu(&menu, "Microphone");
-        assert_eq!(g.options.len(), 2);
-        assert_eq!(g.selected, 1);
-    }
-
-    #[test]
-    fn picking_a_microphone_sends_it_and_the_absent_entry_does_nothing() {
-        let (mut tray, rx) = tray_with_rx();
-        tray.cfg.mic = Some("alsa_input.rode".into());
-        let menu = tray.menu();
-        let g = submenu(&menu, "Microphone");
-        (g.select)(&mut tray, 2);
-        assert!(
-            rx.try_recv().is_err(),
-            "the unplugged entry is already chosen"
-        );
-        (g.select)(&mut tray, 1);
-        assert!(matches!(rx.try_recv(), Ok(TrayCmd::SelectMic(Some(m))) if m == "alsa_input.test"));
-        (g.select)(&mut tray, 0);
-        assert!(matches!(rx.try_recv(), Ok(TrayCmd::SelectMic(None))));
-        assert_eq!(tray.cfg.mic, None);
-        // The unplugged entry in its own place, before "Test Mic".
-        tray.cfg.mic = Some("alsa_input.rode".into());
-        tray.extras.absent_slot = Some(0);
-        let menu = tray.menu();
-        let g = submenu(&menu, "Microphone");
-        (g.select)(&mut tray, 1);
-        assert!(rx.try_recv().is_err(), "already chosen");
-        (g.select)(&mut tray, 2);
-        assert!(matches!(rx.try_recv(), Ok(TrayCmd::SelectMic(Some(m))) if m == "alsa_input.test"));
-    }
-
-    /// The menu's top level as the board has it: (status line,) Open
-    /// HushMic, the modes, the two submenus, Quit.
-    fn layout(menu: &[MenuItem<HushMicTray>]) -> Vec<Vec<String>> {
-        let mut groups: Vec<Vec<String>> = vec![vec![]];
-        for item in menu {
+    /// The groups of the menu, a submenu by its name.
+    fn layout(tray: &HushMicTray) -> Vec<Vec<String>> {
+        let labels = |r: Radio| r.options.into_iter().map(|(l, _)| l);
+        let mut groups = vec![vec![]];
+        for e in tray.entries() {
             let g = groups.last_mut().unwrap();
-            match item {
-                MenuItem::Separator => groups.push(vec![]),
-                MenuItem::Standard(s) => g.push(s.label.clone()),
-                MenuItem::Checkmark(c) => g.push(c.label.clone()),
-                MenuItem::SubMenu(m) => g.push(format!("{} ▸", m.label)),
-                MenuItem::RadioGroup(r) => g.extend(labels(r)),
+            match e {
+                Entry::Separator => groups.push(vec![]),
+                Entry::Note(l) => g.push(format!("({l})")),
+                Entry::Command(l, _) => g.push(l),
+                Entry::Choice(r) => g.extend(labels(r)),
+                Entry::Submenu(l, r) => g.push(format!("{l}: {}", labels(r).count())),
             }
         }
         groups
     }
 
     #[test]
-    fn the_menu_is_tray_a() {
-        let menu = test_tray().menu();
-        assert_eq!(
-            layout(&menu),
-            [
-                vec!["Open HushMic"],
-                vec![
-                    "Noise suppression",
-                    "Noise suppression off",
-                    "Mute",
-                    "Turn off HushMic"
-                ],
-                vec!["Microphone ▸", "Strength ▸"],
-                vec!["Quit HushMic"],
-            ]
-        );
-    }
-
-    #[test]
-    fn the_status_line_shows_only_when_something_is_unusual() {
+    fn the_menu_is_the_same_on_every_system() {
         let mut tray = test_tray();
-        for (notice, text) in [
-            (TrayNotice::Attention, "Needs attention"),
-            (TrayNotice::Reconnecting, "Reconnecting…"),
-            (
-                TrayNotice::Unplugged("RODE NT-USB".into()),
-                "RODE NT-USB unplugged",
-            ),
-            (TrayNotice::Unfiltered, "Noise suppression paused for now"),
-            (TrayNotice::Light, "Using Light for now"),
-        ] {
-            tray.extras.notice = Some(notice);
-            let menu = tray.menu();
-            let MenuItem::Standard(line) = &menu[0] else {
-                panic!("the status line comes first")
-            };
-            assert_eq!(line.label, text);
-            assert!(!line.enabled, "a line to read, not a command");
-            assert!(matches!(menu[1], MenuItem::Separator));
-            assert_eq!(layout(&menu)[1], ["Open HushMic"]);
-        }
-        tray.extras.notice = None;
-        assert_eq!(layout(&tray.menu())[0], ["Open HushMic"]);
-        // Files cleaning: a line of its own, under any other.
-        tray.extras.cleaning = 2;
-        assert_eq!(layout(&tray.menu())[0], ["Cleaning 2 files…"]);
-        tray.extras.cleaning = 1;
+        let usual = [
+            vec!["Open HushMic"],
+            vec![
+                "Noise suppression",
+                "Noise suppression off",
+                "Mute",
+                "Turn off HushMic",
+            ],
+            vec!["Microphone: 2", "Strength: 4"],
+            vec!["Quit HushMic"],
+        ];
+        assert_eq!(layout(&tray), usual);
         tray.extras.notice = Some(TrayNotice::Reconnecting);
-        let menu = tray.menu();
-        assert_eq!(layout(&menu)[0], ["Reconnecting…", "Cleaning 1 file…"]);
-        assert_eq!(layout(&menu)[1], ["Open HushMic"]);
+        tray.extras.cleaning = 2;
+        let with_lines = layout(&tray);
+        assert_eq!(with_lines[0], ["(Reconnecting…)", "(Cleaning 2 files…)"]);
+        assert_eq!(with_lines[1..], usual);
     }
 
     #[test]
-    fn open_and_a_left_click_ask_for_the_window_and_quit_quits() {
+    fn a_pick_shows_at_once_and_goes_to_the_main_loop() {
         let (mut tray, rx) = tray_with_rx();
-        let menu = tray.menu();
-        let item = |label: &str| {
-            menu.iter()
-                .find_map(|i| match i {
-                    MenuItem::Standard(s) if s.label == label => Some(s),
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("{label}"))
-        };
-        (item("Open HushMic").activate)(&mut tray);
+        tray.pick(Pick::Mode(RunMode::Mute));
+        assert_eq!(tray.modes().marked, Some(2));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(TrayCmd::SetMode(Some(RunMode::Mute)))
+        ));
+        // the window may ask first: the mark stays until it happens
+        tray.pick(Pick::Off);
+        assert_eq!(tray.modes().marked, Some(2));
+        assert!(matches!(rx.try_recv(), Ok(TrayCmd::AskOff)));
+        tray.pick(Pick::Mic(Some("alsa_input.test".into())));
+        assert_eq!(tray.microphones().marked, Some(1));
+        assert!(matches!(rx.try_recv(), Ok(TrayCmd::SelectMic(Some(m))) if m == "alsa_input.test"));
+        tray.pick(Pick::Mic(None));
+        assert_eq!(tray.microphones().marked, Some(0));
+        assert!(matches!(rx.try_recv(), Ok(TrayCmd::SelectMic(None))));
+        tray.pick(Pick::Strength(12.0));
+        assert_eq!(tray.strengths().marked, Some(1));
+        assert!(matches!(rx.try_recv(), Ok(TrayCmd::SetAttn(v)) if v == 12.0));
+        tray.pick(Pick::Open);
         assert!(matches!(rx.try_recv(), Ok(TrayCmd::Open)));
-        tray.activate(0, 0);
-        assert!(matches!(rx.try_recv(), Ok(TrayCmd::Open)));
-        (item("Quit HushMic").activate)(&mut tray);
+        tray.pick(Pick::Quit);
         assert!(matches!(rx.try_recv(), Ok(TrayCmd::AskQuit)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_unplugged_choice_is_listed_marked_and_does_nothing() {
+        let (mut tray, rx) = tray_with_rx();
+        tray.cfg.mic = Some("alsa_input.rode".into());
+        tray.extras.absent_name = Some("RODE NT-USB".into());
+        for (slot, at) in [(None, 2), (Some(0), 1), (Some(9), 2)] {
+            tray.extras.absent_slot = slot;
+            let r = tray.microphones();
+            assert_eq!(r.marked, Some(at), "{slot:?}");
+            assert_eq!(
+                r.options[at],
+                ("RODE NT-USB · unplugged".into(), Pick::AbsentMic)
+            );
+        }
+        tray.pick(Pick::AbsentMic);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(tray.cfg.mic.as_deref(), Some("alsa_input.rode"));
+        // a strength from elsewhere marks none
+        tray.profile.attn_limit = 18.0;
+        assert_eq!(tray.strengths().marked, None);
     }
 
     #[test]
@@ -1366,7 +853,7 @@ mod tests {
         s.mic.silent = true;
         assert!(matches!(notice_for(&s), Some(TrayNotice::StandIn(..))));
         // With none standing in (the daemon's fallback names nobody, or
-        // the chosen one), apps hear nothing (round 2, A4).
+        // the chosen one), apps hear nothing.
         for active in [None, s.mic.selected.clone()] {
             let mut s = state(Scenario::MicUnplugged);
             s.mic.active = active;
@@ -1383,28 +870,6 @@ mod tests {
         let mut s = state(Scenario::LightForNow);
         s.engine.configured_light = true;
         assert_eq!(notice_for(&s), None);
-    }
-
-    #[test]
-    fn the_microphone_submenu_uses_the_snapshot_names() {
-        let mut tray = test_tray();
-        tray.mics.push(Source {
-            name: "alsa_input.other".into(),
-            description: "Test Mic".into(),
-        });
-        // Before the first snapshot: PipeWire's names.
-        assert_eq!(
-            labels(submenu(&tray.menu(), "Microphone")),
-            ["System default", "Test Mic", "Test Mic"]
-        );
-        tray.extras.mic_names = vec![
-            ("alsa_input.other".into(), "Test Mic (2)".into()),
-            ("alsa_input.test".into(), "Test Mic".into()),
-        ];
-        assert_eq!(
-            labels(submenu(&tray.menu(), "Microphone")),
-            ["System default", "Test Mic", "Test Mic (2)"]
-        );
     }
 
     #[test]

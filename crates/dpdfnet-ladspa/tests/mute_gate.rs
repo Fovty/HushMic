@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The mute gate through the plugin's LADSPA interface, real model and real
 //! worker (asset-gated): a mute cuts what is queued within the cycle that
 //! sees it, an unmute plays nothing captured while muted and opens with a

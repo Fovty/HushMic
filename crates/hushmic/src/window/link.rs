@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! What a page holds: the state to draw ([`Link::state`]) and the way to
 //! ask for a change ([`Link::send`]). Three kinds, one interface:
 //! - [`Link::daemon`]: the running daemon (the watch feed, and one control
 //!   connection per action on a worker thread, in order);
-//! - [`Link::mock`]: a board scenario that answers actions the way the
+//! - [`Link::mock`]: a made-up scenario that answers actions the way the
 //!   daemon would (`appstate::mock::apply`), for building and screenshots;
 //! - [`Link::recording`]: a fixed state that only records actions (UI
 //!   tests: click, then assert what was sent).
@@ -60,7 +63,7 @@ impl Link {
                     .map(str::to_string)
                     .collect();
                 // The same ownership check the feed makes before connecting.
-                let (code, out) = if crate::control::socket_is_ours(&path) {
+                let (code, out) = if crate::sys::net::is_ours(&path) {
                     crate::control::client_run_at(&path, &words)
                 } else {
                     (2, "hushmic is not running".to_string())

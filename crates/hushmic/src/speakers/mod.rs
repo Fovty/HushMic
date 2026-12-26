@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The speakers cleaner: a selectable virtual output, "HushMic Speakers"
 //! (`hushmic_sink`), whose sound reaches a real output cleaned. A second
 //! filter-chain process next to the microphone's, sharing only the spawn
@@ -336,7 +339,7 @@ pub struct Speakers {
     /// "Hold to hear the original": the chain passes its input through.
     bypass: bool,
     /// The chain is muted through its control file: its playback landed
-    /// on an output that feeds the microphone (N-S1: never played to).
+    /// on an output that feeds the microphone (never played to).
     gagged: bool,
     /// Until when the hold lasts without a renewal.
     lease: HoldLease,
@@ -647,7 +650,7 @@ pub fn send_back_plan(carried: &[u64], g: &Graph, fallback: &[&str], hold: bool)
 /// [`send_back_plan`]): None to wait for a later look, while the new sink is
 /// not up or the snapshot is not `current` (asked for before the chain
 /// started: it shows the old sink with the apps still on it, and taken as
-/// it is it would bring nothing back, A127). Pure.
+/// it is it would bring nothing back). Pure.
 pub fn reattach_plan(
     carried: &[u64],
     g: &Graph,
@@ -876,8 +879,8 @@ impl Speakers {
     /// falling back) still shows the old sink with the apps on it, and the
     /// metadata HushMic deleted at the stop: it brings nothing back, takes
     /// over no one and lists no one, or the apps the restart moved off
-    /// would be taken for still there and never come back (A127). The next
-    /// look, a second later while streams are to come back, decides.
+    /// would be taken for still there and never come back. The next look, a
+    /// second later while streams are to come back, decides.
     pub fn look_asked(&mut self, cfg: &Config, dump: Option<&str>, asked: u64) {
         let current = asked == crate::diagnostics::engine_generation_of(Chain::Speakers);
         if let Some(d) = dump {

@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! What the Files page shows and asks for: the boundary between the page
-//! and whatever cleans the files. The page talks only to a [`Source`]: the
-//! demo (`demo.rs`, the boards' file model) until the daemon's jobs and the
-//! window's player land, then a source that adapts them.
+//! and whatever cleans the files. The page talks only to a [`Source`]:
+//! `daemon.rs`, which adapts the daemon's jobs and the window's player, or
+//! the demo (`demo.rs`) in mock windows, screenshots and tests.
 //!
 //! The page keeps its own state: the latch of the hold, the drag-over
 //! look, the motion. A source keeps the files, their passes, the playhead
@@ -16,11 +19,11 @@ pub enum Kind {
     /// The picture is kept; only the sound is cleaned.
     Video,
     /// Neither by its name, and it never opened ("notes.txt"): no sound
-    /// icon (F15).
+    /// icon.
     Other,
 }
 
-/// The page's one strength (every file here): a mix of the pass and the
+/// A file's strength (each file has its own): a mix of the pass and the
 /// original, so a change needs no new pass. Files starts at Strong (Live
 /// at Maximum): a recording keeps a little of its room, no dead air.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,11 +69,11 @@ impl Strength {
     }
 
     /// What it does to a recording, in one line: Live's own words (its
-    /// Maximum says that the pauses between words go silent, F9), but
+    /// Maximum says that the pauses between words go silent), but
     /// Strong says why Files starts there.
     pub fn files_line(self) -> String {
         match self {
-            // why Files starts here, not at Live's Maximum (F17)
+            // why Files starts here, not at Live's Maximum
             Strength::Strong => crate::tr!("files-strength-strong"),
             s => s.line(),
         }
@@ -87,8 +90,8 @@ impl Strength {
     }
 }
 
-/// Why a file needs attention (PLAN §3; the daemon's
-/// `files::worker::Problem`, plus what the window finds itself).
+/// Why a file needs attention (the daemon's `files::worker::Problem`,
+/// plus what the window finds itself).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reason {
     /// HushMic (and ffmpeg) don't open files of this type (`ext` without
@@ -109,6 +112,10 @@ pub enum Reason {
     Silent,
     /// The model or the runtime wouldn't load.
     Engine,
+    /// Windows: the processor can't run the engine. No try helps.
+    Processor,
+    /// Windows: the engine's files are missing or damaged.
+    EngineFiles,
     /// The cleaned sound can't be kept while the file is open: its folder
     /// can't be written, or there's not enough free space (`bytes`: about
     /// what it needs, when known).
@@ -174,7 +181,8 @@ impl Reason {
 /// A file's cleaning pass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pass {
-    /// In the queue, not started (the pass works one file at a time).
+    /// In the queue: its turn has not come, or it was stopped partway
+    /// (another file is played, or an app uses HushMic).
     Waiting,
     Cleaning,
     /// Paused while the live engine has stepped down (yield on overload).
@@ -194,7 +202,7 @@ pub enum Save {
         secs_left: f64,
     },
     Saved,
-    /// Saved at another strength (`was`) than the page's `now`: the row
+    /// Saved at another strength (`was`) than the file's `now`: the row
     /// offers Save at the new one ("Saved at Maximum · Save Strong").
     Stale {
         was: Strength,
@@ -251,6 +259,11 @@ pub struct Row {
     /// until the file opened.
     pub tracks: usize,
     pub dropped: usize,
+    /// A video that Save writes without its picture.
+    pub sound_only: bool,
+    /// Windows: the advice for a missing ffmpeg names the command that
+    /// installs it.
+    pub winget: bool,
     /// The sound track it cleans (0: the first) and every track's title
     /// (empty without one; none before it opened, or without ffmpeg).
     pub track: usize,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! What counts as a recording before anything is opened: by its name's
 //! extension (the Files page's icon at once, what a drop takes, the file
 //! chooser's filter) and by its first bytes (a drop of something that only

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 """packaging/flatpak/cargo-sources.json from Cargo.lock, offline.
 
 The same output as flatpak-cargo-generator for a lockfile whose packages

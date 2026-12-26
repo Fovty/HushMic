@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! What a drop or the chooser hands the page, sorted before the daemon
 //! sees it: folders open into the recordings in them, what surely isn't a
 //! recording stays out (with a short note), a file already on the page
@@ -45,7 +48,7 @@ impl Note {
     /// The note's sentence.
     pub fn words(&self) -> String {
         match self {
-            // named, so a file that went is not missed (F4)
+            // named, so a file that went is not missed
             Note::NotMedia(n) => match n.as_slice() {
                 [one] => tr!("files-note-not-media", name = one.clone()),
                 [a, b] => tr!("files-note-not-media-two", a = a.clone(), b = b.clone()),

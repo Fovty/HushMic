@@ -1,12 +1,14 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The screenshot harness: renders any registered scene (a page in a state,
 //! a gallery sheet, a painter frozen at a moment) in a real eframe window
-//! (glow, the app's renderer) and writes PNGs. It runs under Xvfb for the
-//! parity loop (`scripts/ui-parity/`); the scale comes from the X server
-//! (`WINIT_X11_SCALE_FACTOR=2` for 2x).
+//! (glow, the app's renderer) and writes PNGs. It runs under Xvfb; the scale
+//! comes from the X server (`WINIT_X11_SCALE_FACTOR=2` for 2x).
 //!
-//! A scene is deterministic: no wall-clock input, live levels prefilled from
-//! the demo clips, moments frozen with `scrub`. Pages add their scenes to
-//! [`registry`].
+//! A scene is deterministic: a clock that takes the same step every frame,
+//! live levels prefilled from the demo clips, moments frozen with `scrub`.
+//! Pages add their scenes to [`registry`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,7 +39,7 @@ impl SceneArgs {
     pub fn flag(&self, key: &str) -> bool {
         matches!(self.get(key), Some("1" | "true" | "yes" | "on"))
     }
-    /// The boards' "Minimum 720 × 520": the compact layout.
+    /// The compact layout, as at the minimum size (720 × 520).
     pub fn compact(&self) -> bool {
         self.size.x < super::tokens::window::COMPACT_BELOW
     }
@@ -108,6 +110,12 @@ impl Job {
     }
 }
 
+/// Seconds from one frame of a scene to the next. By the wall clock a fast
+/// computer's picture showed a fade half way that was over in a slow one's;
+/// at this step also the longest movement, a page that scrolls to one of
+/// its groups (0.3 s), ends before the picture is taken.
+const STEP: f64 = 0.25;
+
 enum Phase {
     Start,
     Resize(u32),
@@ -126,6 +134,21 @@ struct Runner {
     software: bool,
     hold: f64,
     errors: Vec<String>,
+    /// The scenes' clock, and what the wall clock showed at that frame.
+    clock: [f64; 2],
+}
+
+impl Runner {
+    /// The time of the next frame. A held window has real seconds.
+    fn tick(&mut self, wall: f64) -> f64 {
+        let [now, before] = self.clock;
+        let step = match self.phase {
+            Phase::Hold(_) => wall - before,
+            _ => STEP,
+        };
+        self.clock = [now + step, wall];
+        self.clock[0]
+    }
 }
 
 fn write_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
@@ -179,21 +202,38 @@ impl eframe::App for Runner {
         }
         let job = self.jobs[self.i].clone();
         if matches!(self.phase, Phase::Start) {
+            // nothing of the scene before: an open menu, a scrolled page
+            let kit = super::kit(ctx);
+            ctx.data_mut(|d| d.clear());
+            super::update_kit(ctx, |k| *k = kit);
             super::set_theme(ctx, job.args.theme);
             super::set_software(ctx, self.software);
-            match self.defs.iter().find(|d| d.name == job.scene) {
-                Some(d) => self.scene = Some((d.make)(&job.args)),
-                None => {
-                    self.errors.push(format!("unknown scene {}", job.scene));
-                    self.i += 1;
-                    ctx.request_repaint();
-                    return;
-                }
-            }
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(job.args.size));
             self.phase = Phase::Resize(0);
         }
         let size = ctx.content_rect().size();
+        if let Phase::Resize(n) = self.phase {
+            // the scene begins at its own size: a page that scrolls to one
+            // of its groups does so in its first frame
+            let fits = (size - job.args.size).length() < 0.5;
+            if !fits && n > 120 {
+                self.errors
+                    .push(format!("{}: window stayed at {size:?}", job.out.display()));
+            }
+            if fits || n > 120 {
+                match self.defs.iter().find(|d| d.name == job.scene) {
+                    Some(d) => self.scene = Some((d.make)(&job.args)),
+                    None => {
+                        self.errors.push(format!("unknown scene {}", job.scene));
+                        self.i += 1;
+                        self.phase = Phase::Start;
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+                self.phase = Phase::Settle(0);
+            }
+        }
         let pal = super::kit(ctx).pal;
         let mut light = LightLayer::new();
         egui::CentralPanel::default()
@@ -204,14 +244,8 @@ impl eframe::App for Runner {
         }
         light.paint(ctx, ctx.content_rect());
         self.phase = match self.phase {
-            Phase::Resize(_) if (size - job.args.size).length() < 0.5 => Phase::Settle(0),
-            Phase::Resize(n) if n > 120 => {
-                self.errors
-                    .push(format!("{}: window stayed at {size:?}", job.out.display()));
-                Phase::Settle(0)
-            }
             Phase::Resize(n) => Phase::Resize(n + 1),
-            Phase::Settle(n) if n >= 3 => {
+            Phase::Settle(n) if n >= 4 => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
                 Phase::Shoot
             }
@@ -259,6 +293,7 @@ pub fn run(jobs: Vec<Job>, software: bool, hold: f64) -> Result<(), String> {
                 // and would hover whatever lands there. A held window (after
                 // its shot) takes it, for hover and click checks.
                 fn raw_input_hook(&mut self, _: &Context, raw: &mut egui::RawInput) {
+                    raw.time = raw.time.map(|wall| self.0.tick(wall));
                     if matches!(self.0.phase, Phase::Hold(_)) {
                         return;
                     }
@@ -289,6 +324,7 @@ pub fn run(jobs: Vec<Job>, software: bool, hold: f64) -> Result<(), String> {
                     software,
                     hold,
                     errors: Vec::new(),
+                    clock: [0.0; 2],
                 },
                 errs,
             )))
@@ -316,6 +352,26 @@ mod tests {
         assert!(j.args.compact());
         assert_eq!(j.args.num("cols", 0.0), 180.0);
         assert!(Job::parse("x dusk 1x1 a.png").is_err());
+    }
+
+    #[test]
+    fn the_scenes_clock_does_not_know_how_fast_the_computer_is() {
+        let mut r = Runner {
+            jobs: Vec::new(),
+            defs: Vec::new(),
+            i: 0,
+            phase: Phase::Start,
+            scene: None,
+            software: false,
+            hold: 0.0,
+            errors: Vec::new(),
+            clock: [0.0; 2],
+        };
+        assert_eq!(r.tick(0.004), STEP);
+        assert_eq!(r.tick(3.0), 2.0 * STEP);
+        // a held window goes on from there, in real seconds
+        r.phase = Phase::Hold(9.0);
+        assert_eq!(r.tick(3.5), 2.0 * STEP + 0.5);
     }
 
     #[test]

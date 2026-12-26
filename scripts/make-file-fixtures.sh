@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 # Rebuild tests/fixtures/files/: one-second clips in every format the "Clean a
 # file" decoder opens, cut from the public fixtures (tests/fixtures/README.md).
 # The masters are the truth the decode tests compare against; every other

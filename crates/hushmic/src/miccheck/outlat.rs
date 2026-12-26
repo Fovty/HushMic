@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The output latency of a `pw-cat` playback stream, measured while it
 //! plays, for its [`PlayClock`]: from when the stream hands audio to the
 //! graph until it is heard.
@@ -160,7 +163,7 @@ fn run(pid: u32, clock: &PlayClock, stop: &AtomicBool) {
                 }
                 // a reading that failed once (an xrun, the device being
                 // reopened) keeps the last one at the same quantum: the
-                // port's figure is a guess (VM 107: 90 ms short)
+                // port's figure is a guess (in a virtual machine: 90 ms short)
                 None => last_ring.filter(|r| r.1 == q).map(|r| r.0),
             },
             _ => None,
@@ -388,8 +391,8 @@ pub fn driver_quantum(top: &str, node: u32) -> Option<f64> {
 mod tests {
     use super::*;
 
-    /// pw-top -b -n 2 on VM 107 during a replay (trimmed): the first screen
-    /// has no quanta yet, the second has them.
+    /// pw-top -b -n 2 during a replay (trimmed): the first screen has no
+    /// quanta yet, the second has them.
     const TOP: &str = "\
 S   ID  QUANT   RATE    WAIT    BUSY   W/Q   B/Q  ERR FORMAT           NAME
 C   47      0      0    ---     ---   ---   ---     0                  alsa_output.pci-0000_08_0c.0.analog-stereo

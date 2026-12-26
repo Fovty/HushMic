@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The rolling last 10 seconds of aligned raw and clean audio, its
 //! timeline columns, and the frozen take a replay plays.
 //!

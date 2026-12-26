@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The daemon's file jobs with real worker processes (fake ones: no
 //! engine, 1 s per file, see `files::worker::fake`): the played file goes
 //! first while the other is stopped, and workers die with the thread that
@@ -9,7 +12,9 @@ use hushmic::files::worker::{Msg, Problem};
 use hushmic_denoiser::Inference;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 fn jobs(name: &str) -> (Jobs, Receiver<JobEvent>, PathBuf) {
     let root =
@@ -136,6 +141,7 @@ fn save_prepares_the_output_and_puts_it_next_to_the_original() {
 /// The cleaning workers of ours that run with `cache` in their arguments.
 /// A waiting file's first look (`--probe`) is a worker process too, there
 /// for a moment and gone by itself: not one of these.
+#[cfg(unix)]
 fn workers_with(cache: &str) -> Vec<i32> {
     let me = std::process::id().to_string();
     let mut out = Vec::new();
@@ -158,6 +164,7 @@ fn workers_with(cache: &str) -> Vec<i32> {
     out
 }
 
+#[cfg(unix)]
 fn state_of(pid: i32) -> char {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
     stat.rsplit(')')
@@ -166,6 +173,7 @@ fn state_of(pid: i32) -> char {
         .unwrap_or('?')
 }
 
+#[cfg(unix)]
 #[test]
 fn workers_die_with_the_thread_that_started_them_even_stopped() {
     let (root_tx, root_rx) = channel();
@@ -211,6 +219,7 @@ fn workers_die_with_the_thread_that_started_them_even_stopped() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[cfg(unix)]
 #[test]
 fn quit_cancels_a_copy_under_way_and_leaves_no_partial_file() {
     use std::os::unix::fs::MetadataExt;

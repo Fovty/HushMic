@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! ffmpeg for Save: writing the cleaned sound in the original's format,
 //! and a video with its picture untouched. Found on PATH (the Flatpak
 //! runtime ships one); without it, Save writes FLAC (WAV stays WAV) and a
@@ -74,6 +77,11 @@ pub struct Sound {
     pub title: String,
 }
 
+/// The ffprobe that belongs to `ffmpeg`: the one next to it.
+pub fn ffprobe_of(ffmpeg: &Path) -> PathBuf {
+    ffmpeg.with_file_name(crate::sys::program("ffprobe"))
+}
+
 impl Ffmpeg {
     /// The one on PATH, with its ffprobe next to it.
     pub fn find() -> Option<Ffmpeg> {
@@ -91,7 +99,7 @@ impl Ffmpeg {
             return None;
         }
         let encoders = parse_encoders(&String::from_utf8_lossy(&out.stdout));
-        let probe = ffmpeg.with_file_name("ffprobe");
+        let probe = ffprobe_of(ffmpeg);
         // The raw input's own options say which name this ffmpeg takes.
         let raw = Command::new(ffmpeg)
             .args(["-hide_banner", "-h", "demuxer=f32le"])
@@ -136,22 +144,46 @@ impl Ffmpeg {
 /// When an original's sound starts, in seconds of the file's own time:
 /// ffmpeg moves every stream of an input by `file` (its first moment), so
 /// a Save gives the cleaned sound each track's first decoded sample's time
-/// and the original its own, and nothing moves (F10).
+/// and the original its own, and nothing moves.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Starts {
     pub file: f64,
-    /// Each sound track's first decoded sample (None: none in its first
-    /// second, or no time stated), in the probe's order.
+    /// Each sound track's first decoded sample (None: it begins more than a
+    /// second after the first one and is not cleaned, or no time stated),
+    /// in the probe's order.
     pub sounds: Vec<Option<f64>>,
+    /// Its times may jump (MPEG-TS, a DVD's VOB): ffmpeg counts such a file
+    /// from the first moment of what is used of it, not of the whole file.
+    pub jumps: bool,
 }
 
 impl Ffmpeg {
-    /// [`Starts`]: the file's first second of sound decoded.
-    pub fn starts(&self, path: &Path) -> Option<Starts> {
-        let out = Command::new(self.ffprobe.as_ref()?)
-            .args(["-v", "error", "-select_streams", "a", "-show_entries"])
+    /// [`Starts`]: the file's first second of sound decoded, and of each
+    /// track in `cleaned` that begins later. With `delay` the first track
+    /// counts from its encoder's delay on, which newer ffmpeg leaves out
+    /// where the container states it.
+    pub fn starts(&self, path: &Path, delay: bool, cleaned: &[usize]) -> Option<Starts> {
+        let mut starts = self.starts_of(path, "a", delay)?;
+        for &n in cleaned {
+            if let Some(first @ None) = starts.sounds.get_mut(n) {
+                *first = self
+                    .starts_of(path, &format!("a:{n}"), delay && n == 0)
+                    .and_then(|s| s.sounds.first().copied().flatten());
+            }
+        }
+        Some(starts)
+    }
+
+    fn starts_of(&self, path: &Path, streams: &str, delay: bool) -> Option<Starts> {
+        let mut probe = Command::new(self.ffprobe.as_ref()?);
+        probe
+            .args(["-v", "error", "-select_streams", streams, "-show_entries"])
             .arg("stream=index:frame=stream_index,best_effort_timestamp_time:format=start_time")
-            .args(["-read_intervals", "%+1", "-of", "default=nw=1"])
+            .args(["-read_intervals", "%+1", "-of", "default=nw=1"]);
+        if delay {
+            probe.args(["-flags2:a:0", "+skip_manual"]);
+        }
+        let out = probe
             .arg(path)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -197,6 +229,7 @@ fn parse_starts(text: &str) -> Option<Starts> {
     Some(Starts {
         file: file.filter(|f| f.is_finite())?,
         sounds,
+        jumps: false,
     })
 }
 
@@ -547,8 +580,8 @@ mod tests {
         assert_eq!(encoder_for("alac"), "alac");
     }
 
-    /// F10: an AAC track in Matroska starts with its encoder's delay
-    /// before the file's zero; ffprobe 4.4 and 6.1 say it alike.
+    /// An AAC track in Matroska starts with its encoder's delay before the
+    /// file's zero; ffprobe 4.4 and 6.1 say it alike.
     #[test]
     fn the_sound_starts_where_the_probe_says() {
         let text = "stream_index=1\nbest_effort_timestamp_time=-0.021000\n\
@@ -560,6 +593,7 @@ mod tests {
             Some(Starts {
                 file: -0.021,
                 sounds: vec![Some(-0.021), None, None],
+                jumps: false,
             })
         );
         assert_eq!(parse_starts("index=0\nstart_time=N/A\n"), None);

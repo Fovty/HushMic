@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Save: the cleaned file, in the original's format at its rate and
 //! channels, from the cache and a fresh decode of the original, mixed at
 //! the strength on screen (see [`super::mix`]). The cleaned sound is
@@ -14,10 +17,11 @@
 //! so on, never over a file that is there.
 
 use super::cache::Cache;
-use super::decode::{Container, DecodeError, Decoder, Info};
+use super::decode::{Container, DecodeError, Decoder, Info, Via};
 use super::ffmpeg::{encoder_for, Counts, Ffmpeg, Sound, Starts};
 use super::mix::Blend;
 use super::resample::Converter;
+use crate::sys::{rename_new, End};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -65,9 +69,10 @@ impl std::error::Error for SaveError {}
 
 impl From<io::Error> for SaveError {
     fn from(e: io::Error) -> SaveError {
-        match e.raw_os_error() {
-            Some(libc::ENOSPC) | Some(libc::EDQUOT) => SaveError::NoSpace,
-            _ => SaveError::Io(e),
+        if crate::sys::is_disk_full(&e) {
+            SaveError::NoSpace
+        } else {
+            SaveError::Io(e)
         }
     }
 }
@@ -84,11 +89,10 @@ impl From<DecodeError> for SaveError {
 /// A write into `dir` that was refused: the folder can't be written (its
 /// permissions, or a read-only file system). Anything else as it is.
 fn into_folder(e: io::Error, dir: &Path) -> SaveError {
-    match e.raw_os_error() {
-        Some(libc::EACCES) | Some(libc::EPERM) | Some(libc::EROFS) => {
-            SaveError::NoWrite(dir.to_path_buf())
-        }
-        _ => e.into(),
+    if crate::sys::is_refused(&e) {
+        SaveError::NoWrite(dir.to_path_buf())
+    } else {
+        e.into()
     }
 }
 
@@ -268,7 +272,7 @@ impl MoreTrack {
     }
 }
 
-/// What Save writes for an original: the Output card words it.
+/// What Save writes for an original.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub writer: Writer,
@@ -362,6 +366,40 @@ fn layout_of(channels: usize) -> String {
     }
 }
 
+/// Where a file whose times may jump begins further from zero than this, in
+/// seconds, its copy begins at zero. A TV recording or a DVD's second part
+/// begins at any time; ffmpeg takes more than 10 s for a jump and moves the
+/// picture to zero, but not the cleaned sound.
+const LATE: f64 = 5.0;
+
+/// When the first sample of each sound track plays, as the tracks are read
+/// here. ffprobe answers for ffmpeg's reading; ours (`info`, the track
+/// cleaned: only the first can be ours) keeps the encoder's delay in
+/// Matroska, and begins an MP4 with the silence before a late sound.
+/// `cleaned`: the tracks that need a time.
+fn starts(ff: &Ffmpeg, path: &Path, info: &Info, cleaned: &[usize]) -> Option<Starts> {
+    let ours = |c| info.via == Via::Native && info.container == c;
+    let delay = ours(Container::Matroska) && matches!(info.codec.as_str(), "aac" | "mp3");
+    let mut starts = ff.starts(path, delay, cleaned)?;
+    starts.jumps = matches!(info.container, Container::Other | Container::Ogg);
+    if starts.jumps && starts.file.abs() > LATE {
+        let file = std::mem::take(&mut starts.file);
+        for first in starts.sounds.iter_mut().flatten() {
+            *first -= file;
+        }
+    }
+    if ours(Container::Mp4) {
+        let lead = std::fs::File::open(path)
+            .ok()
+            .and_then(|mut f| super::mp4::sound_edit(&mut f, info.rate))
+            .map_or(0, |e| e.lead);
+        if let Some(Some(first)) = starts.sounds.first_mut() {
+            *first -= lead as f64 / f64::from(info.rate.max(1));
+        }
+    }
+    Some(starts)
+}
+
 /// What Save writes for `path`, whose track `tracks.main` decodes as
 /// `info` (without ffmpeg only the first can be: `main` is then 0).
 pub fn plan(path: &Path, info: &Info, ff: Option<&Ffmpeg>, tracks: Tracks) -> Plan {
@@ -424,7 +462,9 @@ pub fn plan(path: &Path, info: &Info, ff: Option<&Ffmpeg>, tracks: Tracks) -> Pl
         .map(|(at, s)| MoreTrack::of(s, at, tracks.all, ff))
         .collect();
     // what is copied (a picture, other tracks, chapters) keeps its time
-    let starts = ff.starts(path);
+    let mut cleaned = vec![main];
+    cleaned.extend(more.iter().filter(|t| t.cleaned()).map(|t| t.at));
+    let starts = starts(ff, path, info, &cleaned);
     let writer = |encoder: &str, same| Plan {
         writer: Writer::Ffmpeg {
             encoder: encoder.to_string(),
@@ -709,24 +749,13 @@ pub fn write_tracks(
             let ff = ff.ok_or_else(|| SaveError::Ffmpeg("no ffmpeg".into()))?;
             let mut cmd = Command::new(&ff.ffmpeg);
             cmd.args(ffmpeg_args(plan, rate, ff.layout_option, mixed, original));
-            // It dies with this thread: a cancelled worker is killed, and
-            // its encoder must not write on.
-            // SAFETY: one plain syscall between fork and exec.
-            unsafe {
-                use std::os::unix::process::CommandExt;
-                cmd.pre_exec(|| {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            let mut child = cmd
-                .arg(out)
+            cmd.arg(out)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
+                .stderr(Stdio::piped());
+            // It dies with this thread: a cancelled worker is killed, and
+            // its encoder must not write on.
+            let mut child = crate::sys::spawn_bound(&mut cmd, End::Killed)
                 .map_err(|e| SaveError::Ffmpeg(e.to_string()))?;
             let mut err = child.stderr.take();
             let said = std::thread::spawn(move || {
@@ -802,14 +831,14 @@ fn ffmpeg_args(
     else {
         return Vec::new();
     };
-    // F10: ffmpeg moves each input to start at zero; the cleaned sound
-    // goes where its track's first sample was and the original stays
-    // where it was, so a picture, the tracks copied and the chapters keep
-    // their times to the sample
-    let at = |track: usize| -> Option<String> {
-        let st = starts.as_ref()?;
-        let t = st.sounds.get(track).copied().flatten().unwrap_or(st.file);
-        (t != 0.0).then(|| format!("{t:.6}"))
+    // ffmpeg moves each input to start at zero; the cleaned sound goes
+    // where its track's first sample was and the original stays where it
+    // was, so a picture, the tracks copied and the chapters keep their
+    // times to the sample
+    let time = |track: usize| -> f64 {
+        starts.as_ref().map_or(0.0, |st| {
+            st.sounds.get(track).copied().flatten().unwrap_or(st.file)
+        })
     };
     let file_at = starts
         .as_ref()
@@ -832,9 +861,6 @@ fn ffmpeg_args(
             layout,
         ],
     );
-    if let Some(t) = at(plan.main) {
-        add(&mut a, &["-itsoffset", &t]);
-    }
     add(&mut a, &["-i", "pipe:0"]);
     // the other cleaned tracks, each an input of its own (by slot)
     let mut input = Vec::with_capacity(more.len());
@@ -843,9 +869,6 @@ fn ffmpeg_args(
         match mixed.get(k).cloned().flatten().filter(|_| t.cleaned()) {
             Some(m) => {
                 let l = t.layout.clone().unwrap_or_else(|| layout_of(m.channels));
-                if let Some(s) = at(t.at) {
-                    add(&mut a, &["-itsoffset", &s]);
-                }
                 add(&mut a, &["-f", "f32le", "-ar", &m.rate.to_string()]);
                 add(&mut a, &[layout_option, &l, "-i"]);
                 a.push(m.file.into_os_string());
@@ -861,6 +884,16 @@ fn ffmpeg_args(
     }
     a.push("-i".into());
     a.push(original.as_os_str().to_owned());
+    if *video && starts.as_ref().is_some_and(|st| st.jumps) {
+        // `file_at` holds while the original's sound is used as well: else
+        // ffmpeg would move a picture that begins after the sound. So that
+        // goes nowhere, and only its first second: ffmpeg reads on until
+        // every output has something, and in a pause of the sound the
+        // picture would run far ahead of the cleaned one.
+        let sound = format!("{o}:a");
+        add(&mut a, &["-map", &sound, "-c", "copy", "-t", "1"]);
+        add(&mut a, &["-f", "null", "-"]);
+    }
     // the sound tracks in their order: the main one's mix, each other one
     // cleaned, or the original's own
     let total = 1 + more.len();
@@ -921,19 +954,30 @@ fn ffmpeg_args(
     // AAC outside MP4 (Matroska, MPEG-TS, ADTS): its decoders keep the
     // encoder's 1024 samples of delay in front, as the original's did (an
     // MP4's edit list skips them); the copy leaves out as many of its own
-    // first ones, so each sample stays at its place (F10)
+    // first ones, so each sample stays at its place
     let edit_list = matches!(
         plan.ext.as_str(),
         "mp4" | "m4a" | "m4v" | "m4b" | "mov" | "3gp"
     );
     let primed = |e: &str| e == "aac" && !edit_list;
+    // what a cleaned track goes through before its encoder (its time is
+    // set here: from version 8 on ffmpeg takes no -itsoffset for raw sound)
+    let filter = |track: usize, e: &str, rate: u32| -> Vec<OsString> {
+        let mut steps = Vec::new();
+        if primed(e) {
+            steps.push("atrim=start_sample=1024".to_string());
+        }
+        let moved = (time(track) * f64::from(rate)).round() as i64;
+        if moved != 0 {
+            steps.push(format!("asetpts=PTS{moved:+}"));
+        }
+        if steps.is_empty() {
+            return Vec::new();
+        }
+        vec![format!("-filter:a:{track}").into(), steps.join(",").into()]
+    };
     let m = plan.main;
-    if primed(encoder) {
-        add(
-            &mut a,
-            &[&format!("-filter:a:{m}"), "atrim=start_sample=1024"],
-        );
-    }
+    a.extend(filter(m, encoder, rate));
     add(&mut a, &[&format!("-c:a:{m}"), encoder]);
     if let Some(b) = bit_rate {
         add(&mut a, &[&format!("-b:a:{m}"), &b.to_string()]);
@@ -942,14 +986,9 @@ fn ffmpeg_args(
     add(&mut a, &d.iter().map(String::as_str).collect::<Vec<_>>());
     for (k, t) in more.iter().enumerate() {
         let n = t.at;
-        match (&t.encoder, input[k]) {
-            (Some(e), Some(_)) => {
-                if primed(e) {
-                    add(
-                        &mut a,
-                        &[&format!("-filter:a:{n}"), "atrim=start_sample=1024"],
-                    );
-                }
+        match (&t.encoder, mixed.get(k)) {
+            (Some(e), Some(Some(m))) => {
+                a.extend(filter(n, e, m.rate));
                 add(&mut a, &[&format!("-c:a:{n}"), e]);
                 if let Some(b) = t.bit_rate {
                     add(&mut a, &[&format!("-b:a:{n}"), &b.to_string()]);
@@ -1241,12 +1280,12 @@ pub fn prepare_tracks(
                     .and_then(|f| f.probe(&partial))
                     .map_or(0, |p| p.counts.data + p.counts.attachment);
                 if kept < had {
-                    eprintln!(
-                        "[hushmic] {}: saved without {} of its data streams or attachments, \
+                    let what = format_args!(
+                        "saved without {} of its data streams or attachments, \
                          which this format can't hold ({why})",
-                        path.display(),
                         had - kept
                     );
+                    eprintln!("[hushmic] {}", super::about(path, what));
                 }
             }
         }
@@ -1286,8 +1325,7 @@ pub fn output_path(original: &Path, ext: &str, dir: &Path) -> PathBuf {
 }
 
 /// [`output_path`] with a re-save's mark: `name (cleaned, Gentle).ext`,
-/// then `name (cleaned, Gentle 2).ext` (F5: the name says which is
-/// which).
+/// then `name (cleaned, Gentle 2).ext` (the name says which is which).
 pub fn output_path_marked(original: &Path, ext: &str, dir: &Path, mark: Option<&str>) -> PathBuf {
     let stem = original
         .file_stem()
@@ -1400,17 +1438,19 @@ pub fn deliver_noted(
     for _ in 0..100 {
         let target = output_path_marked(original, &ext, &dir, mark);
         match std::fs::hard_link(file, &target) {
-            Ok(()) => return Ok(target),
+            Ok(()) => {
+                #[cfg(windows)]
+                if let Err(e) = crate::sys::take_rights_of_folder(&target) {
+                    eprintln!("[hushmic] only this user can open a cleaned file: {e}");
+                }
+                return Ok(target);
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(_) => break,
         }
     }
     let name = output_path_marked(original, &ext, &dir, mark);
-    let tmp = dir.join(format!(
-        ".{}.{}.partial",
-        name.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
+    let tmp = dir.join(hidden_name(&name));
     let note = journal.and_then(|j| note_partial(j, &tmp));
     let copied = (|| -> Result<(), SaveError> {
         let mut from = std::fs::File::open(file)?;
@@ -1458,16 +1498,28 @@ pub fn deliver_noted(
     res
 }
 
+/// What a copy that is to be `name` is called until it is whole:
+/// `.NAME.PID.partial` (see [`sweep_partials`]).
+fn hidden_name(name: &Path) -> String {
+    let name = name.file_name().unwrap_or_default().to_string_lossy();
+    // Windows takes 255 letters: a long one has no room for what is added.
+    #[cfg(windows)]
+    let name = match name.encode_utf16().count() {
+        0..=220 => name,
+        _ => super::held::unique("").into(),
+    };
+    format!(".{name}.{}.partial", std::process::id())
+}
+
 /// Note `tmp` in `journal`; the note's path.
 /// The note is held while the copy runs (`held`); its name is unique
 /// (`PID-…`, the pid naming the copy's hidden name).
 fn note_partial(journal: &Path, tmp: &Path) -> Option<(PathBuf, super::held::Held)> {
-    use std::os::unix::ffi::OsStrExt;
     std::fs::create_dir_all(journal).ok()?;
     let note = journal.join(super::held::unique(""));
     let held = super::held::hold(&note).ok()?;
     let mut f = held.file();
-    f.write_all(tmp.as_os_str().as_bytes()).ok()?;
+    f.write_all(crate::sys::path_bytes(tmp)).ok()?;
     Some((note, held))
 }
 
@@ -1476,7 +1528,6 @@ fn note_partial(journal: &Path, tmp: &Path) -> Option<(PathBuf, super::held::Hel
 /// any more is followed, but only to a hidden `.NAME.PID.partial` of the
 /// pid it names; a held note (a copy under way) stays.
 pub fn sweep_partials(journal: &Path) {
-    use std::os::unix::ffi::OsStrExt;
     let Ok(dir) = std::fs::read_dir(journal) else {
         return;
     };
@@ -1491,7 +1542,7 @@ pub fn sweep_partials(journal: &Path) {
             continue;
         };
         if let Ok(bytes) = std::fs::read(e.path()) {
-            let tmp = PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+            let tmp = crate::sys::path_from_bytes(bytes);
             let ours = tmp.file_name().is_some_and(|f| {
                 let f = f.to_string_lossy();
                 f.starts_with('.') && f.ends_with(&format!(".{pid}.partial"))
@@ -1501,40 +1552,6 @@ pub fn sweep_partials(journal: &Path) {
             }
         }
         let _ = std::fs::remove_file(e.path());
-    }
-}
-
-/// Rename, but never over an existing file (RENAME_NOREPLACE; a file
-/// system without it gets a check first).
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| {
-        std::ffi::CString::new(p.as_os_str().as_bytes())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
-    };
-    let (f, t) = (c(from)?, c(to)?);
-    // SAFETY: two valid C strings; AT_FDCWD for relative paths.
-    let r = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            f.as_ptr(),
-            libc::AT_FDCWD,
-            t.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if r == 0 {
-        return Ok(());
-    }
-    let e = io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EINVAL) | Some(libc::ENOSYS) => {
-            if to.symlink_metadata().is_ok() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            std::fs::rename(from, to)
-        }
-        _ => Err(e),
     }
 }
 
@@ -1648,13 +1665,14 @@ mod tests {
         // without its times: no offset; AAC in Matroska leaves out its delay
         assert!(!a.iter().any(|x| x == "-itsoffset"));
         assert_eq!(a[at("-filter:a:1") + 1], "atrim=start_sample=1024");
-        // F10: its sound began before the file's zero (an encoder's
-        // delay): the cleaned track there, the original as it was
+        // its sound began before the file's zero (an encoder's delay): the
+        // cleaned track there, the original as it was
         let mut plan = plan;
         if let Writer::Ffmpeg { starts, .. } = &mut plan.writer {
             *starts = Some(Starts {
                 file: -0.021,
                 sounds: vec![Some(-0.021), Some(0.5), None],
+                jumps: false,
             });
         }
         let a: Vec<String> = ffmpeg_args(&plan, 48_000, "-ch_layout", &[], Path::new("/o.mkv"))
@@ -1671,11 +1689,23 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(offsets, [("0.500000", "pipe:0"), ("-0.021000", "/o.mkv")]);
+        assert_eq!(offsets, [("-0.021000", "/o.mkv")]);
+        let filter = a.iter().find(|x| x.starts_with("atrim")).unwrap();
+        assert_eq!(filter, "atrim=start_sample=1024,asetpts=PTS+24000");
         // in an MP4 the edit list skips the delay: all of it is kept
         plan.ext = "m4a".into();
         let a = ffmpeg_args(&plan, 48_000, "-ch_layout", &[], Path::new("/o.m4a"));
-        assert!(!a.iter().any(|x| x == "-filter:a:1"));
+        assert!(!a.iter().any(|x| x.to_string_lossy().contains("atrim")));
+        // where ffmpeg counts from what is used of a file, its sound is
+        // used too: a second of it, which goes nowhere
+        if let Writer::Ffmpeg { starts, .. } = &mut plan.writer {
+            starts.as_mut().unwrap().jumps = true;
+        }
+        plan.ext = "ts".into();
+        let a = ffmpeg_args(&plan, 48_000, "-ch_layout", &[], Path::new("/o.ts"));
+        let from = a.iter().position(|x| x == "/o.ts").unwrap() + 1;
+        let nowhere = ["-map", "1:a", "-c", "copy", "-t", "1", "-f", "null", "-"];
+        assert_eq!(a[from..from + nowhere.len()], nowhere);
     }
 
     #[test]
@@ -1730,6 +1760,7 @@ mod tests {
         assert_eq!(quantize(3.0 / 32_768.0, 16), 3);
     }
 
+    #[cfg(unix)]
     #[test]
     fn names_never_take_a_file_that_is_there() {
         let d = std::env::temp_dir().join(format!("hushmic-save-names-{}", std::process::id()));
@@ -1751,7 +1782,7 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(d.join("b")).unwrap(), b"b");
-        // F5: a re-save at another strength is named by it
+        // a re-save at another strength is named by it
         let marked = output_path_marked(o, "m4a", &d, Some("Gentle"));
         assert_eq!(marked, d.join("My talk (cleaned, Gentle).m4a"));
         std::fs::write(&marked, b"").unwrap();
@@ -1767,6 +1798,65 @@ mod tests {
             let name = cleaned_name("a", "wav", Some(&strength_mark(db)), 1);
             assert_eq!(name, format!("a (cleaned, {m}).wav"));
             assert!(crate::files::gather::looks_cleaned(Path::new(&name)));
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_copy_under_way_has_a_name_windows_takes() {
+        let end = format!(".{}.partial", std::process::id());
+        let talk = hidden_name(Path::new("talk (cleaned).mp4"));
+        assert_eq!(talk, format!(".talk (cleaned).mp4{end}"));
+        #[cfg(windows)]
+        {
+            let d = std::env::temp_dir().join(format!("hushmic-save-long-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            let long = format!("{} (cleaned).mp4", "\u{f6}".repeat(241));
+            std::fs::write(d.join(&long), b"").expect("Windows takes it");
+            let (one, other) = (hidden_name(Path::new(&long)), hidden_name(Path::new(&long)));
+            assert_ne!(one, other, "two copies at once");
+            for name in [one, other] {
+                std::fs::write(d.join(&name), b"").expect("and this one");
+                assert!(name.starts_with('.') && name.ends_with(&end), "{name}");
+            }
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// Whoever may open what is in a folder may open the cleaned copy too.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_has_the_rights_of_the_folder_it_is_in() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let d = std::env::temp_dir().join(format!("hushmic-save-rights-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (own, shared) = (d.join("own"), d.join("shared"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        // One line for each who has a right.
+        let rights = |path: &Path, change: &[&str]| -> Vec<String> {
+            let out = std::process::Command::new("icacls.exe")
+                .arg(path)
+                .args(change)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let text = String::from_utf8_lossy(&out.stdout).replace(&*path.to_string_lossy(), "");
+            let lines = text.lines().map(|l| l.trim().to_string());
+            lines.filter(|l| l.contains(":(")).collect()
+        };
+        // Everybody who is signed in may read what is in it.
+        rights(&shared, &["/grant", "*S-1-5-11:(OI)(CI)(RX)"]);
+        let (file, original) = (own.join("prepared.wav"), shared.join("talk.wav"));
+        std::fs::write(&file, b"cleaned").unwrap();
+        std::fs::write(&original, b"original").unwrap();
+        let copy = deliver(&file, &original, None, &AtomicBool::new(false)).unwrap();
+        let (original, copy) = (rights(&original, &[]), rights(&copy, &[]));
+        assert!(original.len() > 1, "{original:?}");
+        for right in &original {
+            assert!(copy.contains(right), "{right} is not in {copy:?}");
         }
         let _ = std::fs::remove_dir_all(d);
     }
@@ -1802,6 +1892,7 @@ mod tests {
         r.as_ref().err().map(super::super::worker::save_problem)
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_that_cant_be_written_is_named_with_the_folder() {
         let d = std::env::temp_dir().join(format!("hushmic-save-ro-{}", std::process::id()));
@@ -1851,6 +1942,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_full_disk_is_named_as_such() {
         let e: SaveError = io::Error::from_raw_os_error(libc::ENOSPC).into();

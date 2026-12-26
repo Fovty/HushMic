@@ -1,8 +1,10 @@
-//! Board states as `AppState` values, for building and screenshotting the
-//! window without a daemon (`hushmic --window --mock <scenario>`), and for
-//! UI tests. The names and devices are the boards' (App-Main, App-Settings,
-//! App-Shortcuts, App-FirstRun), so a screenshot lines up with the board's
-//! same state.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The window's states as `AppState` values, for building and screenshotting
+//! the window without a daemon (`hushmic --window --mock <scenario>`), and
+//! for UI tests. The names and devices are the design's, so a screenshot
+//! lines up with the design's same state.
 //!
 //! [`apply`] plays the daemon's part for a mock window: an action changes
 //! the state the way the real daemon would answer it, so the switch, Mute,
@@ -11,14 +13,18 @@
 //! after [`START_SECS`]).
 
 use super::*;
+use hushmic_live::proto::{Job, Setup};
 
-/// How long a mock start takes (appux: Off → Starting for 1.5 s → on).
+mod windows;
+pub use windows::{on_windows, Windows, CABLE_MIC, USB_MIC};
+
+/// How long a mock start takes (Off → Starting for 1.5 s → on).
 pub const START_SECS: f32 = 1.5;
 
-/// Every state the boards show, by board.
+/// The window's states, by page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
-    // App-Main
+    // Live
     OnInCall,
     OnNoApp,
     /// On, in a call, with a silent microphone. Silence is the engine
@@ -35,18 +41,18 @@ pub enum Scenario {
     DirectMicNoName,
     PipewireUnreachable,
     Off,
-    /// Not on the board: the chain is down and retried ("Needs attention").
+    /// The chain is down and retried ("Needs attention").
     NeedsAttention,
-    /// Not on the board: the watchdog is bringing the node back.
+    /// The watchdog is bringing the node back.
     Reconnecting,
-    // App-Shortcuts ("Keys set" is every scenario above)
+    // Shortcuts (every scenario above has keys set)
     ShortcutsNotSetUp,
     KeysNotReported,
     PlasmaBefore64,
     ShortcutsUnavailable,
-    // App-Settings ("Tray found" is every scenario above)
+    // Settings (every scenario above has a tray)
     NoTray,
-    // App-FirstRun: a fresh install at each step, waiting for an app
+    // First run: a fresh install at each step, waiting for an app
     FirstRun1,
     FirstRun2,
     FirstRun3,
@@ -54,9 +60,12 @@ pub enum Scenario {
     FirstRun3Connected,
     /// First run on PipeWire too old for the live level.
     FirstRunOldPipewire,
+    /// What only Windows has.
+    Windows(Windows),
 }
 
 impl Scenario {
+    /// Every state but those only Windows has ([`Windows::ALL`]).
     pub const ALL: [Scenario; 26] = [
         Scenario::OnInCall,
         Scenario::OnNoApp,
@@ -115,11 +124,18 @@ impl Scenario {
             Scenario::FirstRun3 => "first-run-3",
             Scenario::FirstRun3Connected => "first-run-3-connected",
             Scenario::FirstRunOldPipewire => "first-run-old-pipewire",
+            Scenario::Windows(w) => w.word(),
         }
     }
 
+    /// Every state there is, Windows' last.
+    pub fn every() -> impl Iterator<Item = Scenario> {
+        let windows = Windows::ALL.into_iter().map(Scenario::Windows);
+        Self::ALL.into_iter().chain(windows)
+    }
+
     pub fn parse(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.word() == word)
+        Self::every().find(|s| s.word() == word)
     }
 }
 
@@ -157,9 +173,9 @@ fn keys(texts: [Option<&str>; 4]) -> Vec<ShortcutKeys> {
         .collect()
 }
 
-/// The board's everyday setup: on, RODE NT-USB chosen (with its own
-/// Maximum / Quality settings; the USB Headset has Medium / Light), Firefox
-/// in a call, shortcuts bound, tray up.
+/// The everyday setup: on, RODE NT-USB chosen (with its own Maximum /
+/// Quality settings; the USB Headset has Medium / Light), Firefox in a
+/// call, shortcuts bound, tray up.
 fn base() -> AppState {
     let rode = Sound::new(QUALITY_MODEL, 100.0);
     AppState {
@@ -167,6 +183,7 @@ fn base() -> AppState {
             version: env!("CARGO_PKG_VERSION").into(),
             headless: false,
             flatpak: false,
+            platform: Platform::Linux,
         },
         mode: Mode::Suppress,
         unmute_to: Mode::Suppress,
@@ -177,6 +194,8 @@ fn base() -> AppState {
             configured_light: false,
             generation: 7,
             error: None,
+            fault: None,
+            deaf: None,
             flapping: false,
             recovered: 0,
             meter: None,
@@ -187,7 +206,7 @@ fn base() -> AppState {
             fallback: false,
             active: Some(RODE.into()),
             system_default: Some(BUILTIN.into()),
-            // The boards' order: RODE NT-USB, Built-in Audio, USB Headset.
+            // The design's order: RODE NT-USB, Built-in Audio, USB Headset.
             devices: vec![
                 device(RODE, "RODE NT-USB", true),
                 device(BUILTIN, "Built-in Audio", false),
@@ -241,6 +260,8 @@ fn base() -> AppState {
             tray_icon: TrayIcon::Auto,
             inference: Inference::Auto,
             voice_hold: false,
+            cable_shared: false,
+            autostart_blocked: false,
             hidden_notices: vec![HiddenNotice {
                 app: "com.obsproject.Studio".into(),
                 name: Some("OBS Studio".into()),
@@ -251,6 +272,7 @@ fn base() -> AppState {
             reachable: true,
             live_capture: Some(true),
         },
+        outputs: Outputs::default(),
         ui: UiState {
             page: Page::Live,
             first_run_step: None,
@@ -258,7 +280,7 @@ fn base() -> AppState {
             size: None,
             file: None,
         },
-        // The boards are dark; the desktop says nothing.
+        // The design is dark; the desktop says nothing.
         desktop: DesktopLook::default(),
         files: Default::default(),
         // The speakers cleaner starts off (the switch is saved off); its
@@ -293,7 +315,7 @@ fn output(name: &str, description: &str) -> OutputDevice {
     }
 }
 
-/// The Speakers page's states (no board: built from the page patterns).
+/// The Speakers page's states.
 #[cfg(feature = "speakers")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeakersScene {
@@ -597,13 +619,25 @@ pub fn state(sc: Scenario) -> AppState {
             s = first_run(1);
             s.pipewire.live_capture = Some(false);
         }
+        Scenario::Windows(w) => s = windows::state(w),
     }
     s
 }
 
 /// The daemon's answer to `action`, applied to a mock state. True when the
-/// action started the chain (the caller settles it after [`START_SECS`]).
+/// action started something that takes a while: the chain, a setup (the
+/// caller settles it after [`START_SECS`]).
 pub fn apply(s: &mut AppState, action: &Action) -> bool {
+    let started = answer(s, action);
+    if s.daemon.platform == Platform::Windows
+        && (matches!(action, Action::SetOutput(_)) || s.mode == Mode::Off)
+    {
+        windows::settle_way_out(s);
+    }
+    started
+}
+
+fn answer(s: &mut AppState, action: &Action) -> bool {
     let set_mode = |s: &mut AppState, m: Mode| -> bool {
         let was_off = s.mode == Mode::Off;
         if matches!(m, Mode::Suppress | Mode::Bypass) {
@@ -674,13 +708,17 @@ pub fn apply(s: &mut AppState, action: &Action) -> bool {
         Action::SetStrength(st) => {
             if let Some(v) = st.attn_limit() {
                 let c = &s.sound.current;
-                let new = Sound::new(&c.model_id, v).gate(c.noise_gate, c.noise_gate_level);
+                let new = Sound::new(&c.model_id, v)
+                    .gate(c.noise_gate, c.noise_gate_level)
+                    .raw(c.raw);
                 edit_sound(s, new);
             }
         }
         Action::SetModel(m) => {
             let c = &s.sound.current;
-            let new = Sound::new(m.id(), c.attn_limit).gate(c.noise_gate, c.noise_gate_level);
+            let new = Sound::new(m.id(), c.attn_limit)
+                .gate(c.noise_gate, c.noise_gate_level)
+                .raw(c.raw);
             edit_sound(s, new);
             s.engine.configured_light = *m == Model::Light;
             s.engine.generation += 1;
@@ -698,7 +736,7 @@ pub fn apply(s: &mut AppState, action: &Action) -> bool {
         Action::SetDefaultMic(b) => {
             s.apps.set_default = *b;
             // The default moves to HushMic, and with it every app that
-            // follows the default ("moves the call to HushMic").
+            // follows the default.
             if *b && s.mode != Mode::Off {
                 let (moved, stay): (Vec<_>, Vec<_>) =
                     s.apps.direct.drain(..).partition(|d| d.follows_default);
@@ -713,6 +751,30 @@ pub fn apply(s: &mut AppState, action: &Action) -> bool {
         Action::SetAutostart(b) => s.prefs.autostart = *b,
         Action::SetNotifications(b) => s.prefs.notifications = *b,
         Action::SetVoiceHold(b) => s.prefs.voice_hold = *b,
+        Action::SetRaw(b) => {
+            let new = s.sound.current.clone().raw(*b);
+            edit_sound(s, new);
+        }
+        Action::SetOutput(o) => s.outputs.chosen = *o,
+        Action::SetCableShared(b) => s.prefs.cable_shared = *b,
+        // VB-CABLE's page opens in the browser while its setup didn't come
+        // with HushMic
+        Action::SetupOutput(o) => {
+            if *o == Output::VbCable && windows::switch_on(s) {
+                return false;
+            }
+            if *o == Output::UsbMic || s.outputs.cable_bundled {
+                let (job, output) = (Job::Install, *o);
+                s.outputs.setup = Setup::Running { job, output };
+                return true;
+            }
+        }
+        Action::SetShortcut(action, keys) => {
+            if let Some(k) = s.shortcuts.keys.iter_mut().find(|k| k.action == *action) {
+                k.keys = keys.clone().map_or(Keys::NotSet, Keys::Text);
+            }
+        }
+        Action::Listen(_) => {}
         Action::SetAppearance(a) => {
             s.prefs.appearance = *a;
             s.desktop.effective_theme = Theme::resolve(*a, s.desktop.system_theme);
@@ -748,7 +810,7 @@ pub fn apply(s: &mut AppState, action: &Action) -> bool {
         Action::UiSize(w, h) => s.ui.size = Some([*w, *h]),
         Action::UiFocused(_) | Action::UiShows(_) => {}
         Action::UiFile(f) => s.ui.file = *f,
-        // No file jobs on the mock boards yet.
+        // No file jobs run in a mock.
         Action::FilesAdd(_)
         | Action::FilesPlay(..)
         | Action::FilesRetry(_)
@@ -847,7 +909,7 @@ fn edit_sound(s: &mut AppState, sound: Sound) {
     s.sound.current = sound;
 }
 
-/// End a mock start: the chain is up.
+/// End a mock start: the chain is up, or the setup is through.
 pub fn settle(s: &mut AppState) {
     #[cfg(feature = "speakers")]
     let sp = &mut s.speakers;
@@ -873,7 +935,11 @@ pub fn settle(s: &mut AppState) {
         } else {
             EngineTier::Quality
         });
+        if s.daemon.platform == Platform::Windows {
+            windows::settle_way_out(s);
+        }
     }
+    windows::finish_setup(s);
 }
 
 #[cfg(test)]
@@ -883,7 +949,7 @@ mod tests {
     #[test]
     fn scenario_words_are_unique_and_parse_back() {
         let mut seen = std::collections::HashSet::new();
-        for sc in Scenario::ALL {
+        for sc in Scenario::every() {
             assert!(seen.insert(sc.word()), "duplicate word {}", sc.word());
             assert_eq!(Scenario::parse(sc.word()), Some(sc));
         }
@@ -944,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn the_board_profiles_and_direct_states() {
+    fn the_mock_profiles_and_direct_states() {
         let s = state(Scenario::OnInCall);
         assert_eq!(s.sound.current.strength, Strength::Maximum);
         let order: Vec<&str> = s

@@ -1,0 +1,46 @@
+[package]
+name = "hushmic-live"
+description = "HushMic's live sound on Windows: the microphone in, the engine, the cleaned voice out"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[features]
+default = ["engine"]
+# The sound process itself. Without it only the words the app and the
+# process speak (`proto`): what the window shows, on every system.
+engine = ["dep:hushmic-denoiser", "dep:hushmic-engine", "dep:rtrb"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hushmic-denoiser = { path = "../hushmic-denoiser", optional = true }
+hushmic-engine = { path = "../hushmic-engine", optional = true }
+rtrb = { version = "0.4.0", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+hushmic-shm = { path = "../hushmic-shm" }
+hushmic-usbmic = { path = "../hushmic-usbmic" }
+# The version eframe's screen reader support already brings.
+windows = { version = "0.61", features = [
+  "Win32_Devices_FunctionDiscovery", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Media_Audio",
+  "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security",
+  "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+  # Devices, the programs that use them, and VB-CABLE's setup.
+  "ApplicationModel", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust",
+  "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Registry", "Win32_System_Services", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+  # The streams: their clock, and what a microphone can do.
+  "Win32_Storage_EnhancedStorage", "Win32_System_Performance",
+  # Memory that stays.
+  "Win32_System_Memory",
+] }
+
+# The test rig looks at the sound process from outside.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.61", features = [
+  "Win32_Media_Audio_Endpoints", "Win32_System_ProcessStatus", "Win32_System_SystemInformation",
+] }

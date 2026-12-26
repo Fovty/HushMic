@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The spectrum of the last 10 seconds: the microphone and what apps hear
 //! as two lanes of levels on one time axis, for the page's picture.
 //!

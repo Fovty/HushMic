@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The edit list of an MP4/MOV sound track: where its sound really starts
 //! and how long it plays. AAC encoders put about 1,024 samples of priming
 //! in front and pad the last frame; the edit list says what to drop.

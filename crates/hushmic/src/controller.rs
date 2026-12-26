@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 use crate::config::{ActiveProfile, Config};
 use crate::pipewire;
 use crate::portwriter::PortWriter;
-use directories::ProjectDirs;
 use hushmic_shm::control::ControlWriter;
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -38,6 +41,7 @@ impl Paths {
     /// `$HOME/.local` installs — and .desktop launches, which see none of the
     /// shell exports install.sh prints — work without any env) > the
     /// compiled-in /usr defaults.
+    #[cfg(unix)]
     pub fn resolve() -> Self {
         let prefix = std::env::current_exe().ok().and_then(|exe| prefix_of(&exe));
         let from_prefix = |rel: &str| -> Option<PathBuf> {
@@ -72,6 +76,48 @@ impl Paths {
             dylib,
         }
     }
+
+    /// The models: `HUSHMIC_MODEL_DIR`, else `models` beside the program,
+    /// else the ones of the source tree it was built in. The program itself
+    /// is the plugin here, and there is no ONNX Runtime.
+    #[cfg(windows)]
+    pub fn resolve() -> Self {
+        let program = std::env::current_exe().unwrap_or_default();
+        let folder = program.parent().unwrap_or(Path::new(""));
+        let shipped = folder.join("models");
+        let model_dir = std::env::var_os("HUSHMIC_MODEL_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| shipped.is_dir().then(|| shipped.clone()))
+            .or_else(|| {
+                crate::win::setup::source_trees(folder)
+                    .map(|t| t.join("assets").join("models"))
+                    .find(|d| d.is_dir())
+            })
+            .unwrap_or(shipped);
+        Paths {
+            plugin_so: PathBuf::new(),
+            model_dir,
+            dylib: PathBuf::new(),
+        }
+    }
+}
+
+/// The ending of the file that makes a model usable: ONNX Runtime can run
+/// every model on Linux, the native engine needs its weights.
+pub const MODEL_ENDING: &str = if cfg!(windows) {
+    ".weights.f32"
+} else {
+    ".onnx"
+};
+
+/// The file a model needs.
+pub fn model_file(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}{MODEL_ENDING}"))
+}
+
+pub fn model_is_there(dir: &Path, id: &str) -> bool {
+    model_file(dir, id).is_file()
 }
 
 /// Parse a kernel cpulist string ("0-15", "0-3,8-11", "7") into cpu ids.
@@ -148,6 +194,7 @@ fn restore_patiently(
 /// The cpu ids in this process's CURRENT affinity mask — cgroup cpusets and
 /// any deliberate taskset/CPUAffinity= restriction included. None if
 /// unreadable. Sorted ascending by construction.
+#[cfg(unix)]
 pub(crate) fn current_affinity() -> Option<Vec<usize>> {
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
     let rc =
@@ -160,6 +207,11 @@ pub(crate) fn current_affinity() -> Option<Vec<usize>> {
             .filter(|&c| unsafe { libc::CPU_ISSET(c, &set) })
             .collect(),
     )
+}
+
+#[cfg(not(unix))]
+pub(crate) fn current_affinity() -> Option<Vec<usize>> {
+    None
 }
 
 /// The pin decision given the machine's P-cores and the cpus this process
@@ -225,18 +277,12 @@ fn pin_target() -> Option<Vec<usize>> {
 /// `$XDG_STATE_HOME/hushmic`, not `~/.config` (a dotfiles repo must not
 /// pick them up).
 pub fn state_dir() -> PathBuf {
-    let d = ProjectDirs::from("io", "hushmic", "hushmic").expect("home");
-    d.state_dir()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| d.data_local_dir().to_path_buf())
+    crate::dirs::state()
 }
 
 /// Where versions before 1.0 wrote those files: next to the config.
 fn legacy_state_dir() -> PathBuf {
-    ProjectDirs::from("io", "hushmic", "hushmic")
-        .expect("home")
-        .config_dir()
-        .to_path_buf()
+    crate::dirs::config()
 }
 
 /// How long a chain HushMic stops gets to exit on SIGTERM (it tears its
@@ -262,8 +308,7 @@ pub fn terminate(child: &mut Child, grace: Duration) -> Ended {
         return Ended::Gone;
     }
     let started = Instant::now();
-    // SAFETY: a signal to our own child, not yet reaped.
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    crate::sys::ask_to_end(child);
     while started.elapsed() < grace {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return Ended::Termed(started.elapsed());
@@ -395,7 +440,7 @@ context.properties = {{
         audio.position = [ MONO ]
         # Mono whatever is linked in: WirePlumber 0.4 otherwise remakes the
         # ports for a stream linked in by a target (two channels), and the
-        # chain's link goes with the old one (A125 SF-1).
+        # chain's link goes with the old one.
         stream.dont-remix = true
       }}
       playback.props = {{
@@ -436,8 +481,8 @@ pub(crate) fn persist_prior_default(name: &str) -> bool {
 }
 
 /// [`persist_prior_default`] at `path`. An empty name ("no default
-/// before") never replaces a known mic (UX panel A26): a takeover that
-/// found nothing better must not erase the one copy of the user's device.
+/// before") never replaces a known mic: a takeover that found nothing
+/// better must not erase the one copy of the user's device.
 fn persist_prior_default_in(path: &Path, name: &str) {
     if name.trim().is_empty()
         && std::fs::read_to_string(path)
@@ -451,16 +496,16 @@ fn persist_prior_default_in(path: &Path, name: &str) {
     let _ = crate::fsutil::atomic_write(path, name.as_bytes());
 }
 
-/// A previous run's persisted prior default, if any (crash leftover). Never
-/// yields our own node name.
-/// The persisted pre-takeover default (the breadcrumb `enable()` writes
-/// while "Set as default microphone" holds the default) — lets --doctor,
+/// The persisted pre-takeover default (the breadcrumb a takeover writes
+/// with "Use HushMic as the default microphone" on) — lets --doctor,
 /// which runs outside the tray process, judge the capture feeder in
 /// set-default configurations.
 pub fn persisted_prior_default() -> Option<String> {
     read_persisted_prior_default()
 }
 
+/// The persisted prior default, if any: a running takeover's, or a
+/// previous run's (crash leftover). Never yields our own node name.
 pub(crate) fn read_persisted_prior_default() -> Option<String> {
     // an earlier version's, until a start moves it (--doctor runs apart)
     let s = std::fs::read_to_string(prior_default_path())
@@ -487,8 +532,8 @@ pub fn recover_dangling_default() {
     // Where default-source writes are impossible (a Flatpak without the
     // Manager drop-in — see pipewire::can_set_default), the restore below
     // would fail anyway, and no takeover can have happened from in here
-    // either (take_default is gated the same way) — any breadcrumb file is
-    // another install's to fix.
+    // either (ensure_default_takeover is gated the same way) — any
+    // breadcrumb file is another install's to fix.
     if !pipewire::can_set_default() {
         return;
     }
@@ -633,10 +678,10 @@ context.properties = {{
       }}
       capture.props = {{
         node.name      = "{input}"
-        # Not "HushMic": that is the microphone apps pick (UX panel
-        # round 2, A11). Its own media.name too, or it takes the
-        # module's "HushMic", and mixers (pavucontrol names streams by
-        # media.name) list a second "HushMic" (A115 SF-L1).
+        # Not "HushMic": that is the microphone apps pick. Its own
+        # media.name too, or it takes the module's "HushMic", and mixers
+        # (pavucontrol names streams by media.name) list a second
+        # "HushMic".
         node.description = "HushMic input (internal)"
         media.name       = "HushMic input (internal)"
         node.passive   = true
@@ -693,17 +738,6 @@ context.properties = {{
     )
 }
 
-/// The chain's algorithmic latency in samples at 48 kHz: 2400 engine
-/// latency (480 STFT framing + 1920 model group delay — MEASURED: the
-/// hushmic-denoiser latency tests push impulses and real speech through
-/// the actual DSP and pin it exactly) + 1440 async output lead (one
-/// pinned 480-sample quantum + 960 samples / 20 ms of worker stall
-/// headroom, since inference runs on its own thread — issue #10)
-/// = 3840 = 80 ms. The plugin pins the same figure as
-/// PLUGIN_LATENCY_SAMPLES (crates/dpdfnet-ladspa/src/align.rs) and its
-/// asset-gated test measures the whole plugin end to end; change either
-/// side and a test forces this constant to be re-derived. PipeWire adds
-/// its own quantum/device buffering on top.
 /// The light model's id: the plugin's fallback tier under CPU pressure.
 pub const LIGHT_MODEL: &str = "dpdfnet2_48khz_hr";
 
@@ -859,6 +893,17 @@ pub enum Applied {
     Restarted,
 }
 
+/// The chain's algorithmic latency in samples at 48 kHz: 2400 engine
+/// latency (480 STFT framing + 1920 model group delay — MEASURED: the
+/// hushmic-denoiser latency tests push impulses and real speech through
+/// the actual DSP and pin it exactly) + 1440 async output lead (one
+/// pinned 480-sample quantum + 960 samples / 20 ms of worker stall
+/// headroom, since inference runs on its own thread — issue #10)
+/// = 3840 = 80 ms. The plugin pins the same figure as
+/// PLUGIN_LATENCY_SAMPLES (crates/hushmic-engine/src/align.rs) and its
+/// asset-gated test measures the whole plugin end to end; change either
+/// side and a test forces this constant to be re-derived. PipeWire adds
+/// its own quantum/device buffering on top.
 pub const LATENCY_SAMPLES: u32 = 3840;
 
 /// The graph quantum the chain pins while it runs (issue #10). With
@@ -1029,6 +1074,7 @@ pub fn spawn_chain(paths: &Paths, spec: &SpawnSpec) -> std::io::Result<SpawnedCh
             cores.len()
         );
     }
+    #[cfg(unix)]
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == -1 {
@@ -1085,8 +1131,8 @@ pub struct Controller {
     prior_default: Option<String>,
     /// The device a chain that follows the default captures from, as the
     /// last graph read saw it: the default it follows, or with that one
-    /// gone, the device on its capture link (UX panel A2). None while
-    /// pinned, without a chain, or unknown.
+    /// gone, the device on its capture link. None while pinned, without a
+    /// chain, or unknown.
     in_use: Option<String>,
     /// True when this run repointed the system default to `hushmic_source`, so
     /// `disable` knows it must restore the prior default (if any) or otherwise
@@ -1110,8 +1156,9 @@ pub struct Controller {
     /// [`TAKEOVER_TRIES`].
     takeover_next: Option<Instant>,
     /// The last miss was a session manager that did not answer (not one
-    /// that answered and dropped the write): its next answer starts the
-    /// count over ([`Controller::session_manager_answered`]).
+    /// that answered and dropped the write): its next answer makes the
+    /// next attempt due at once
+    /// ([`Controller::session_manager_answered`]).
     takeover_unanswered: bool,
     /// Runs the takeover's PipeWire calls, off the main loop; spawned at
     /// the first attempt.
@@ -1218,7 +1265,7 @@ struct FollowFacts<'a> {
 /// follow the user's new pick. Following a default that is gone (the
 /// pre-takeover device was unplugged), the chain is on the device the
 /// session manager fell back to, last seen on its capture link: it keeps
-/// that one and runs with its settings (UX panel A2).
+/// that one and runs with its settings.
 fn follow_target(f: &FollowFacts) -> (Option<String>, Option<String>) {
     let present = |d: &str| f.sources.is_some_and(|v| v.iter().any(|s| s.name == d));
     let fell_back = f
@@ -1411,7 +1458,7 @@ impl Controller {
 
     /// What the running chain needs after a port write for it did not
     /// land ([`crate::portwriter::missed`]). `graph_running`: the newest
-    /// graph read shows `hushmic_source` running, which any plugin, also
+    /// graph read shows `hushmic_input` running, which any plugin, also
     /// one without a meter, only does once it has started.
     pub fn port_missed(&self, graph_running: bool, starting: bool) -> crate::portwriter::Missed {
         let ran = graph_running
@@ -1594,7 +1641,7 @@ impl Controller {
     /// A recovery fallback is about to start a chain that follows the
     /// default: `device` (where the session manager already moved the
     /// capture) stands in, so the start runs with its settings at once
-    /// instead of a second restart for them (UX panel round 2, A9).
+    /// instead of a second restart for them.
     pub fn stand_in(&mut self, device: Option<String>) {
         self.in_use = device;
     }
@@ -1610,8 +1657,8 @@ impl Controller {
     /// default it followed is gone, or moved and the follow has not acted
     /// yet) carries that device's settings from now on, so the edit is
     /// saved for the device in use and [`Self::apply_settings`] brings the
-    /// chain to them (UX panel A2). True when it moved: the chain must be
-    /// brought to them even when the edit changes nothing.
+    /// chain to them. True when it moved: the chain must be brought to
+    /// them even when the edit changes nothing.
     pub fn settle_in_use(&mut self, cfg: &Config) -> bool {
         let Some(device) = self.in_use().map(str::to_string) else {
             return false;
@@ -1646,9 +1693,10 @@ impl Controller {
         }
     }
 
-    /// The default source remembered before "Set as default microphone"
-    /// took over — what the chain actually follows while our own node is
-    /// the default, and therefore the capture-repin expectation there.
+    /// The default source remembered before "Use HushMic as the default
+    /// microphone" took over — what the chain actually follows while our
+    /// own node is the default, and therefore the capture-repin
+    /// expectation there.
     pub fn prior_default(&self) -> Option<&str> {
         self.prior_default.as_deref()
     }
@@ -1698,8 +1746,8 @@ impl Controller {
         landed
     }
 
-    /// A deliberate start, mode-on or "Set as default microphone" change:
-    /// `set_default` may take the default again.
+    /// A deliberate start, mode-on or a change of "Use HushMic as the
+    /// default microphone": `set_default` may take the default again.
     pub fn reclaim_default(&mut self) {
         self.default_released = false;
         self.takeover_reset();
@@ -1740,14 +1788,15 @@ impl Controller {
         }
     }
 
-    /// Write the generated conf, spawn the dedicated filter-chain host with the
-    /// plugin's runtime env, and (optionally) repoint the default input to us.
+    /// Write the generated conf and spawn the dedicated filter-chain host with
+    /// the plugin's runtime env. The default input is repointed to us later
+    /// ([`Self::ensure_default_takeover`]).
     ///
     /// MUST be called from the main thread: the spawn below installs
     /// `PR_SET_PDEATHSIG`, which is *thread-scoped* — it binds the child's
     /// lifetime to the spawning thread, not the process. Every caller (the main
-    /// event loop's `Cmd`/`Tick` handlers and the `--enable-once` path) runs on
-    /// the main thread, so the death-signal fires on process exit as intended.
+    /// event loop's handlers and the `--enable-once` path) runs on the main
+    /// thread, so the death-signal fires on process exit as intended.
     pub fn enable(&mut self, cfg: &Config) -> std::io::Result<()> {
         // Whatever asked for this start (watchdog respawn, profile restart,
         // a settings change), a recovery fallback stays one. Only the
@@ -1766,13 +1815,14 @@ impl Controller {
         // guarded `if self.is_running()` would SKIP it: the stale
         // `prior_default` (the user's real device) is never restored, the
         // `default.configured.audio.source` key still points at the dead
-        // `hushmic_source`, and the unconditional re-capture below would then read
-        // that dead node back as the "prior" default — permanently discarding the
-        // user's real default. Restoring first means the re-capture sees the real
-        // device again. (This is the watchdog-on-exited-host path.)
+        // `hushmic_source`, and the next takeover would then read that dead node
+        // back as the "prior" default — permanently discarding the user's real
+        // default. Restoring first means the takeover sees the real device again.
+        // (This is the watchdog-on-exited-host path.)
         if self.host_running() {
-            // "Set as default" turned off: the kept host gives the default
-            // back now, not at quit. One try: hushmic_source stays.
+            // "Use HushMic as the default microphone" turned off: the kept
+            // host gives the default back now, not at quit. One try:
+            // hushmic_source stays.
             if !cfg.set_default {
                 self.hand_back_default(1);
             }
@@ -1913,9 +1963,9 @@ impl Controller {
         self.active_profile = Some(profile);
 
         if cfg.set_default && !pipewire::can_set_default() {
-            // One line, once: the toggle is hidden in the tray when the
-            // sandbox can't do this, but a config written by a native
-            // install (or a build that still had the capability) can carry
+            // One line, once: the window hides the switch when the sandbox
+            // can't do this, but a config written by a native install (or a
+            // build that still had the capability) can carry
             // set_default=true into one that doesn't.
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
@@ -2247,6 +2297,7 @@ impl Controller {
         std::fs::write(&path, render_host_conf())?;
         let mut command = Command::new("pipewire");
         command.arg("-c").arg(&path);
+        #[cfg(unix)]
         unsafe {
             command.pre_exec(|| {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == -1 {
@@ -2387,6 +2438,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn terminate_asks_first_then_kills_and_always_reaps() {
         // exits on SIGTERM: quickly, without the kill
@@ -2642,8 +2694,8 @@ mod tests {
         }
     }
 
-    /// UX panel A2: following a default that is gone, a start keeps the
-    /// device the chain fell back to, and runs with its settings.
+    /// Following a default that is gone, a start keeps the device the
+    /// chain fell back to, and runs with its settings.
     #[test]
     fn a_start_after_the_followed_default_left_keeps_the_fallback() {
         let both = [src("jabra"), src("laptop")];
@@ -2695,10 +2747,11 @@ mod tests {
         assert_eq!(follow_target(&own), (None, Some("laptop".into())));
     }
 
-    /// UX panel A2: an edit while the chain follows the default lands on
-    /// the device the chain captures from, not the one it started on.
+    /// An edit while the chain follows the default lands on the device the
+    /// chain captures from, not the one it started on.
     #[test]
     fn an_edit_goes_to_the_microphone_in_use() {
+        let _g = crate::diagnostics::tier_tests();
         let mut c = Controller::new(Paths {
             plugin_so: PathBuf::from("/nonexistent/plugin.so"),
             model_dir: PathBuf::from("/nonexistent/models"),
@@ -2740,6 +2793,7 @@ mod tests {
 
     #[test]
     fn logs_and_status_name_twins_as_the_window_does() {
+        let _g = crate::diagnostics::tier_tests();
         crate::i18n::pin_english();
         let mut c = Controller::new(Paths {
             plugin_so: PathBuf::from("/nonexistent/plugin.so"),

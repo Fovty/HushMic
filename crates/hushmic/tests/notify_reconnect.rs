@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The notification connection after a failed call, on a PRIVATE session
 //! bus: the old connection is closed and its action listener ends, so a
 //! busy shell that times calls out leaks neither; one listener hears each
@@ -9,6 +12,7 @@
 //!
 //! Its own test binary: the bus address and the connection are
 //! process-global.
+#![cfg(unix)]
 
 use hushmic::notify::{self, Slot};
 use std::collections::HashMap;

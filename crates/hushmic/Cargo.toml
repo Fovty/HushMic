@@ -12,46 +12,24 @@ name = "hushmic"
 path = "src/main.rs"
 
 [dependencies]
-# zbus runs in async-io mode across the tree (ksni, our own calls and
-# AccessKit's AT-SPI adapter share one zbus build): accesskit_unix can only
-# be built for async-io next to eframe, and a tokio-mode zbus panics on its
-# thread (no tokio reactor there). Never add a dependency that turns on
-# zbus/tokio (ashpd does by default); tests/zbus_async_io.rs fails if one does.
-ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
-# Same backend ksni pulls in, used directly for org.freedesktop.Notifications
-# — desktop notifications without requiring libnotify/notify-send on the host.
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
-# Direct deps only so portal.rs and the shortcuts worker can bound a SIGNAL
-# wait (blocking zbus offers no signal timeout): a current-thread runtime +
-# StreamExt::next around the portal Response, select! over commands. Async
-# zbus futures need no tokio reactor in async-io mode.
+# Direct dep only so portal.rs and the shortcuts worker can bound a SIGNAL
+# wait (blocking zbus offers no signal timeout): a current-thread runtime
+# around the portal Response, select! over commands. Async zbus futures need
+# no tokio reactor in async-io mode. (On Windows: the commands' channel.)
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync", "time"] }
-futures-util = { version = "0.3", default-features = false }
 directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
-libc = "0.2"
 hushmic-shm = { path = "../hushmic-shm" }
+# Here only the words the Windows sound process and the app speak: the
+# window shows them, and can be drawn on every system.
+hushmic-live = { path = "../hushmic-live", default-features = false }
 # default-features off: glow is the leaner renderer. accesskit exposes the
 # window to screen readers over AT-SPI (see the zbus note above).
 eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "glow", "wayland", "x11", "default_fonts"] }
-# default-features=false above drops winit/default: restore wayland dlopen +
-# client-side decorations (GNOME Wayland would otherwise lose the title bar).
-winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita", "x11"] }
-# Drops on Wayland (window/dnd.rs) come through egui's clipboard device:
-# the workspace patches this crate (vendor/smithay-clipboard).
-smithay-clipboard = "0.7.3"
-# The window as a portal dialog's parent (window::parent): its raw handles,
-# and on Wayland an xdg-foreign export on winit's own connection. The same
-# versions winit and smithay-client-toolkit already pull in.
+# The window's own handles, for the dialogs over it (window::parent).
 raw-window-handle = "0.6"
-wayland-client = "0.31"
-wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-protocols = { version = "0.32", default-features = false, features = ["client", "unstable"] }
-# The window's X11 instance name (window::wmclass), through the libX11
-# winit already loads; the version winit pulls in.
-x11-dl = "2.21"
 hound = "3.5.1"
 rustfft = "6.4.1"
 png = "0.18.1"
@@ -76,6 +54,67 @@ flacenc = { version = "0.5.1", default-features = false }
 # plugin runs.
 hushmic-denoiser = { path = "../hushmic-denoiser", version = "1.1.0", features = ["native"] }
 
+# Linux: the desktop over D-Bus, and what the window needs from X11 and
+# Wayland.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# zbus runs in async-io mode across the tree (ksni, our own calls and
+# AccessKit's AT-SPI adapter share one zbus build): accesskit_unix can only
+# be built for async-io next to eframe, and a tokio-mode zbus panics on its
+# thread (no tokio reactor there). Never add a dependency that turns on
+# zbus/tokio (ashpd does by default); tests/zbus_async_io.rs fails if one does.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+# Same backend ksni pulls in, used directly for org.freedesktop.Notifications
+# — desktop notifications without requiring libnotify/notify-send on the host.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# StreamExt::next around a portal's Response.
+futures-util = { version = "0.3", default-features = false }
+# default-features=false above drops winit/default: restore wayland dlopen +
+# client-side decorations (GNOME Wayland would otherwise lose the title bar).
+winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita", "x11"] }
+# Drops on Wayland (window/dnd.rs) come through egui's clipboard device:
+# the workspace patches this crate (vendor/smithay-clipboard).
+smithay-clipboard = "0.7.3"
+# The window as a portal dialog's parent (window::parent): its raw handles,
+# and on Wayland an xdg-foreign export on winit's own connection. The same
+# versions winit and smithay-client-toolkit already pull in.
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "unstable"] }
+# The window's X11 instance name (window::wmclass), through the libX11
+# winit already loads; the version winit pulls in.
+x11-dl = "2.21"
+
+# Windows: the tray, notifications, keys, dialogs and the program's own plumbing.
+[target.'cfg(windows)'.dependencies]
+hushmic-live = { path = "../hushmic-live" }
+hushmic-usbmic = { path = "../hushmic-usbmic" }
+# The window without OpenGL runs in a loop of its own (window::software), on
+# what eframe is made of.
+egui-winit = { version = "0.33.3", default-features = false, features = ["accesskit"] }
+winit = { version = "0.30", default-features = false }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+  "Win32_System_Com", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader",
+  "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop",
+  "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi",
+  "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+] }
+# What the desktop gives only as COM objects: file dialogs, notifications,
+# the entry in the Start menu. The version hushmic-live has.
+windows = { version = "0.61", features = [
+  "Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation",
+  "Win32_Storage_FileSystem", "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
+] }
+
+# build.rs: finds the resource compiler. cc, which the engine is built with,
+# finds its tools through it too.
+[target.'cfg(windows)'.build-dependencies]
+find-msvc-tools = "0.1.9"
+
 [features]
 opus = ["dep:symphonia-adapter-libopus"]
 # HushMic Speakers, the output that cleans what apps play: its page,
@@ -83,11 +122,18 @@ opus = ["dep:symphonia-adapter-libopus"]
 # none of them, and leaves a `[speakers]` section in the config as it is.
 speakers = []
 # End-to-end test seams, never in a release build: HUSHMIC_FAKE_FILE_WORKER
-# makes the Files page's workers fake their cleaning.
+# makes the Files page's workers fake their cleaning. On Windows also, as in
+# every debug build: HUSHMIC_TEST_LIVE_ENGINE (another sound process),
+# HUSHMIC_TEST_SOUND (a file that says which sound devices there are),
+# HUSHMIC_TEST_PATH_ONLY (its own PATH counts, not the one Windows has now) and
+# HUSHMIC_TEST_DLLS (a folder with an OpenGL for a computer without one).
 test-seams = []
 
 [dev-dependencies]
-# UI harness tests for the window's pages (Tier-A: queries + clicks only, no
+# With the part of it that only thinks: what the app decides on Windows is
+# tested on every system.
+hushmic-live = { path = "../hushmic-live" }
+# UI harness tests for the window's pages (queries + clicks only, no
 # snapshot/wgpu features); kittest queries the accesskit tree.
 egui_kittest = "0.33"
 # Direct .ftl parsing for the catalog sanity test (already in the tree via
@@ -95,6 +141,18 @@ egui_kittest = "0.33"
 fluent-syntax = "0.12"
 # The fake portal in tests/shortcuts_portal.rs serves from its own runtime.
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
+
+# The rigs in examples/ (app-lab, play-lab, shell-lab): what other programs
+# record and play, what is really on the screen, and what HushMic's processes
+# cost. tests/program_file.rs reads what is packed into hushmic.exe.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.61", features = [
+  "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Ole",
+] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Devices_Display", "Win32_Graphics_Dwm", "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_LibraryLoader", "Win32_System_ProcessStatus",
+] }
 
 # .deb BUILD PROCEDURE (must match the AUR PKGBUILD's path-bake): the packaged
 # plugin .so bakes its compile-time default model/dylib paths from the build env,

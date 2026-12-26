@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `hushmic quit` and `hushmic miccheck` return when the work is done,
 //! not when it is asked for: the real binary against a stub instance (its
 //! lock and control socket in a private runtime dir).
@@ -12,8 +15,13 @@ use std::time::{Duration, Instant};
 fn runtime(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("hushmic-waits-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    let run = d.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    run
+}
+
+fn remove(run: PathBuf) {
+    let _ = std::fs::remove_dir_all(run.parent().unwrap());
 }
 
 /// A stub instance at `dir` answering with `answer`.
@@ -32,6 +40,7 @@ fn hushmic(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hushmic"))
         .args(args)
         .env("XDG_RUNTIME_DIR", dir)
+        .env("HUSHMIC_HOME", dir.parent().unwrap())
         .output()
         .unwrap();
     (
@@ -71,7 +80,7 @@ fn quit_returns_once_the_instance_is_gone() {
         t0.elapsed()
     );
     lets_go.join().unwrap();
-    let _ = std::fs::remove_dir_all(dir);
+    remove(dir);
 }
 
 #[test]
@@ -95,7 +104,7 @@ fn miccheck_returns_when_both_takes_are_played() {
         "recording 5 seconds now\ndone: you heard the raw take, then the cleaned one\n"
     );
     assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= 4);
-    let _ = std::fs::remove_dir_all(dir);
+    remove(dir);
 }
 
 #[test]
@@ -113,5 +122,5 @@ fn a_failed_miccheck_says_why_and_exits_1() {
         err,
         "the mic check failed: no sound came from the microphone\n"
     );
-    let _ = std::fs::remove_dir_all(dir);
+    remove(dir);
 }

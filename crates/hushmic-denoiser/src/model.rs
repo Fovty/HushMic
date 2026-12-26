@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! ONNX model wrapper for DPDFNet (single-thread CPU via the `ort` crate).
 //!
 //! Loads a DPDFNet graph (file or bytes), seeds the recurrent state from the
@@ -237,6 +240,10 @@ mod tests {
 
     #[test]
     fn loads_and_runs_one_frame() {
+        if cfg!(windows) {
+            eprintln!("skipping: the assets have no ONNX Runtime for Windows");
+            return;
+        }
         let (Some(mp), Some(rt)) = (
             dev_asset("assets/models/dpdfnet8_48khz_hr.onnx"),
             dev_asset("assets/lib/libonnxruntime.so"),

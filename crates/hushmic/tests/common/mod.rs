@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A private session bus for the D-Bus tests: its own `dbus-daemon` with
 //! no service directories, so a name the test leaves unowned (a portal
 //! that is "not there yet") is never auto-started from the host's service

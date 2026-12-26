@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Native inference engine (feature `native`): the DPDFNet authors'
 //! optimized C runtime (W7A8: 7-bit weights, 8-bit activations), vendored
 //! under native/ and compiled by build.rs. It has the same one-hop contract
@@ -17,6 +20,7 @@
 //! ONNX fallback.
 
 use crate::stft::SPEC_LEN;
+use crate::Error;
 use sha2::{Digest, Sha256};
 use std::ffi::{c_char, CStr};
 use std::io::Read;
@@ -149,8 +153,8 @@ mod ffi {
     }
 }
 
-/// The runtime is x86-64 Linux only; elsewhere no model is available and
-/// the engine is never created.
+/// The runtime is built on x86-64 Linux and Windows only; elsewhere no model
+/// is available and the engine is never created.
 #[cfg(not(hushmic_native_runtime))]
 #[allow(clippy::missing_safety_doc)]
 mod ffi {
@@ -229,11 +233,20 @@ fn static_str(p: *const c_char) -> Option<&'static str> {
         .flatten()
 }
 
+/// Whether this computer can run the native engine at all: an x86-64
+/// processor with AVX2 and FMA, on a system the engine is built for. Where it
+/// cannot, no model file helps: [`Denoiser::from_file_with`] runs ONNX, and
+/// [`Denoiser::native_from_file`] refuses (feature `native`).
+///
+/// [`Denoiser::from_file_with`]: crate::Denoiser::from_file_with
+/// [`Denoiser::native_from_file`]: crate::Denoiser::native_from_file
+pub fn native_supported() -> bool {
+    // SAFETY: a pure capability query.
+    unsafe { ffi::dpdfnet_cpu_supported() != 0 }
+}
+
 impl Api {
     fn get(r: &Registered) -> Result<Api, String> {
-        if !cfg!(hushmic_native_runtime) {
-            return Err("native engine not built for this platform".into());
-        }
         // SAFETY: a lookup; unknown IDs return NULL.
         let raw = unsafe { ffi::dpdfnet_get_model_info(r.id) };
         // SAFETY: non-null means a pointer to the library's static metadata.
@@ -365,12 +378,13 @@ unsafe impl Sync for NativeModel {}
 impl NativeModel {
     /// Load the native build of the model in `onnx` (`inference` is never
     /// `Onnx`). Returns the model and its initial state, or why it cannot
-    /// run natively.
+    /// run natively: [`Error::Runtime`] where the engine itself failed,
+    /// [`Error::Model`] for everything else.
     pub(crate) fn load(
         onnx: &Path,
         inference: Inference,
-    ) -> Result<(NativeModel, Vec<f32>), String> {
-        NativeModel::load_with(onnx, inference, None)
+    ) -> Result<(NativeModel, Vec<f32>), Error> {
+        NativeModel::load_with(onnx, inference, native_supported)
     }
 
     /// `load`, with `supported` standing in for the runtime's CPU probe
@@ -379,30 +393,30 @@ impl NativeModel {
     pub(crate) fn load_with(
         onnx: &Path,
         inference: Inference,
-        supported: Option<fn() -> bool>,
-    ) -> Result<(NativeModel, Vec<f32>), String> {
+        supported: fn() -> bool,
+    ) -> Result<(NativeModel, Vec<f32>), Error> {
+        let refused = |why: &str| Err(Error::Model(why.into()));
         match inference {
             Inference::Auto | Inference::NativeInt8 => {}
-            Inference::NativeFp32 => return Err("native fp32 is not in this runtime".into()),
-            Inference::Onnx => return Err("ONNX requested".into()),
+            Inference::NativeFp32 => return refused("native fp32 is not in this runtime"),
+            Inference::Onnx => return refused("ONNX requested"),
         }
-        let model = registered(onnx)?;
-        let api = Api::get(model)?;
-        let ok = match supported {
-            Some(probe) => probe(),
-            // SAFETY: pure capability query.
-            None => unsafe { ffi::dpdfnet_cpu_supported() != 0 },
-        };
-        if !ok {
-            return Err("CPU lacks AVX2/FMA for the native engine".into());
+        let model = registered(onnx).map_err(Error::Model)?;
+        if !cfg!(hushmic_native_runtime) {
+            return refused("native engine not built for this platform");
         }
-        let weights = read_weights(&weights_path(onnx, api.name), &api)?;
+        let api = Api::get(model).map_err(Error::Runtime)?;
+        if !supported() {
+            return refused("CPU lacks AVX2/FMA for the native engine");
+        }
+        let weights = read_weights(&weights_path(onnx, api.name), &api).map_err(Error::Model)?;
         // SAFETY: `weights` holds exactly weight_count floats, checked
         // against the expected SHA-256; create copies what it keeps, so the
         // buffer may drop afterwards.
         let raw = unsafe { ffi::dpdfnet_create(api.id, weights.as_ptr(), weights.len()) };
         drop(weights);
-        let ptr = NonNull::new(raw).ok_or("native model creation failed")?;
+        let failed = |what: &str| Error::Runtime(what.into());
+        let ptr = NonNull::new(raw).ok_or_else(|| failed("native model creation failed"))?;
         // The same query creation just used to pick the kernels.
         let vnni = (model.has_avx_vnni)();
         let model = NativeModel {
@@ -416,7 +430,7 @@ impl NativeModel {
         let mut init_state = vec![0f32; model.api.state_size];
         // SAFETY: init_state writes exactly state_floats floats.
         if unsafe { ffi::dpdfnet_init_state(model.api.id, init_state.as_mut_ptr()) } != 0 {
-            return Err("native state initialisation failed".into());
+            return Err(failed("native state initialisation failed"));
         }
         Ok((model, init_state))
     }
@@ -467,6 +481,9 @@ impl Drop for NativeModel {
         unsafe { ffi::dpdfnet_destroy(self.ptr.as_ptr()) }
     }
 }
+
+#[cfg(all(test, windows, hushmic_native_runtime))]
+mod vnni;
 
 #[cfg(test)]
 mod tests {
@@ -537,7 +554,8 @@ mod tests {
         let onnx = dir.join("dpdfnet8_48khz_hr.onnx");
         std::fs::write(&onnx, b"not the exported graph").unwrap();
         let e = NativeModel::load(&onnx, Inference::Auto).err().unwrap();
-        assert_eq!(e, "no native build of this model file");
+        assert!(matches!(e, Error::Model(_)), "{e:?}");
+        assert_eq!(e.to_string(), "no native build of this model file");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -576,14 +594,15 @@ mod tests {
             eprintln!("skipping: dev assets not provisioned");
             return;
         };
-        let e = NativeModel::load_with(&onnx, Inference::Auto, Some(|| false))
+        let e = NativeModel::load_with(&onnx, Inference::Auto, || false)
             .err()
             .expect("must not load");
-        assert_eq!(e, "CPU lacks AVX2/FMA for the native engine");
+        assert!(matches!(e, Error::Model(_)), "{e:?}");
+        assert_eq!(e.to_string(), "CPU lacks AVX2/FMA for the native engine");
         let e = NativeModel::load(&onnx, Inference::NativeFp32)
             .err()
             .expect("no fp32 path");
-        assert_eq!(e, "native fp32 is not in this runtime");
+        assert_eq!(e.to_string(), "native fp32 is not in this runtime");
     }
 
     /// The state a native model starts from (and every reset restores) is
@@ -642,35 +661,114 @@ mod tests {
         None
     }
 
+    /// What a model makes of some spectra from its initial state.
+    #[cfg(hushmic_native_runtime)]
+    struct Run {
+        kernels: &'static str,
+        /// Every output spectrum, then the last state.
+        all: Vec<f32>,
+        sound: Vec<f32>,
+    }
+
+    #[cfg(hushmic_native_runtime)]
+    fn run(onnx: &Path, spectra: &[[f32; SPEC_LEN]]) -> Run {
+        let (mut m, mut state) = NativeModel::load(onnx, Inference::Auto).expect("native");
+        let mut synthesis = crate::stft::Synthesis::new();
+        let mut next = vec![0f32; state.len()];
+        let mut out = [0f32; SPEC_LEN];
+        let mut hop = [0f32; crate::HOP];
+        let mut all = Vec::with_capacity(spectra.len() * SPEC_LEN + state.len());
+        let mut sound = Vec::with_capacity(spectra.len() * crate::HOP);
+        for s in spectra {
+            m.run(s, &state, &mut out, &mut next).expect("process");
+            std::mem::swap(&mut state, &mut next);
+            all.extend_from_slice(&out);
+            synthesis.add_frame(&out, &mut hop);
+            sound.extend_from_slice(&hop);
+        }
+        all.extend_from_slice(&state);
+        Run {
+            kernels: m.kernels,
+            all,
+            sound,
+        }
+    }
+
+    /// One channel of a fixture's first `len` samples.
+    #[cfg(hushmic_native_runtime)]
+    fn fixture(name: &str, channel: usize, len: usize) -> Vec<f32> {
+        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures")
+            .join(name);
+        let mut flac = claxon::FlacReader::open(&file).expect("fixture");
+        let channels = flac.streaminfo().channels as usize;
+        let samples: Vec<f32> = flac
+            .samples()
+            .skip(channel)
+            .step_by(channels)
+            .take(len)
+            .map(|s| s.expect("flac sample") as f32 / 32768.0)
+            .collect();
+        assert_eq!(samples.len(), len, "{name}");
+        samples
+    }
+
+    /// How far below the sound of `reference` lies what `x` has different.
+    #[cfg(hushmic_native_runtime)]
+    fn db_below(reference: &[f32], x: &[f32]) -> f64 {
+        assert_eq!(reference.len(), x.len());
+        let (mut sound, mut off) = (0f64, 0f64);
+        for (r, v) in reference.iter().zip(x) {
+            sound += f64::from(*r).powi(2);
+            off += (f64::from(*r) - f64::from(*v)).powi(2);
+        }
+        10.0 * (sound / off).log10()
+    }
+
     /// Golden output: the first 300 hops of a committed fixture through the
     /// native engine from its initial state, hashed bit for bit. Upstream
     /// guarantees the AVX-VNNI kernels give the same bits as the AVX2 ones;
-    /// this checks it (recorded on AVX2, verified equal on an AVX-VNNI
-    /// i7-13700KF). The spectra going in are hashed separately, so a
-    /// mismatch says whether the FFT or the runtime moved.
+    /// this checks it (recorded on AVX2, verified equal on a processor with
+    /// AVX-VNNI). The spectra going in are hashed separately, so a mismatch
+    /// says whether the FFT or the runtime moved.
     ///
     /// The bits also depend on the C library's libm (the runtime calls
     /// expf/tanhf and friends; the STFT window uses sinf): glibc 2.44 gives
     /// other hashes than 2.35/2.39 on the same binary and CPU. So the exact
-    /// compare runs only on a glibc listed below (the dev box and both CI
-    /// unit-test images); elsewhere the hashes are printed and the compare
-    /// is skipped. The libm-independent check that runs everywhere is the
-    /// ONNX parity floor in tests/native.rs
-    /// (`native_matches_onnx_through_the_full_denoiser`).
+    /// compare runs only on a glibc listed below (those of CI's unit tests);
+    /// elsewhere the hashes are printed and the compare is skipped. The
+    /// libm-independent check that runs everywhere is the ONNX parity floor
+    /// in tests/native.rs (`native_matches_onnx_through_the_full_denoiser`).
+    ///
+    /// Windows' maths functions are linked in from the Windows SDK of the
+    /// computer that builds, so no hash holds there. What is checked is that
+    /// both kernel sets give the same bits on this processor, and the sound
+    /// against the one made on Linux (`golden_native_48k.flac`, dpdfnet8
+    /// left, dpdfnet2 right).
+    ///
+    /// `HUSHMIC_RECORD_GOLDEN=FILE.wav` writes that sound instead of checking
+    /// anything (see tests/fixtures/README.md).
     #[cfg(hushmic_native_runtime)]
     #[test]
     fn golden_output_is_the_same_on_every_kernel_set() {
         const HOPS: usize = 300;
+        /// Where the maths functions differ, some values of the 8-bit steps
+        /// round the other way: with the SDK 10.0.26100 the sound differs
+        /// from Linux' 47 to 51 dB below the voice (six clips, both models;
+        /// 48.7 and 50.6 dB on this one), and is as far from ONNX as Linux'
+        /// is. For scale: the same sound 0.1 dB louder gives 38 dB, the model
+        /// without 8-bit steps 37 dB, the other model 23 dB.
+        const OTHER_LIBM_DB: f64 = 40.0;
         /// (glibc, spectra, dpdfnet8, dpdfnet2).
         const GOLDEN: [(&str, &str, &str, &str); 2] = [
-            // ubuntu:22.04 (GitLab unit-tests), gcc 11.4
+            // Ubuntu 22.04, gcc 11.4
             (
                 "2.35",
                 "ef70b390c176bcd482650b8763c898b232cf28255a69b57a3b4d5e72b98d9678",
                 "fc259a4715c2a9240bc894e1f7ddfce2efb5028a9e9e9aa4cab1690585741770",
                 "b8c3bfa9af0582a2c16b196b5309d495a6e4476c0ae5e5b6fcc8f426552d55f7",
             ),
-            // ubuntu 24.04 (dev box, GitHub ubuntu-latest), gcc 13.3
+            // Ubuntu 24.04, gcc 13.3
             (
                 "2.39",
                 "ef70b390c176bcd482650b8763c898b232cf28255a69b57a3b4d5e72b98d9678",
@@ -683,15 +781,7 @@ mod tests {
             eprintln!("skipping: CPU without AVX2/FMA");
             return;
         }
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/noisy_public_48k.flac");
-        let audio: Vec<f32> = claxon::FlacReader::open(&fixture)
-            .expect("fixture")
-            .samples()
-            .take(HOPS * crate::HOP)
-            .map(|s| s.expect("flac sample") as f32 / 32768.0)
-            .collect();
-        assert_eq!(audio.len(), HOPS * crate::HOP);
+        let audio = fixture("noisy_public_48k.flac", 0, HOPS * crate::HOP);
         let mut analysis = crate::stft::Analysis::new();
         let mut spectra = Vec::with_capacity(HOPS * SPEC_LEN);
         let mut spec = [0f32; SPEC_LEN];
@@ -702,6 +792,8 @@ mod tests {
         let spectra_sha = bits_sha256(&spectra);
         let glibc = glibc_version();
         let recorded = GOLDEN.iter().find(|g| Some(g.0) == glibc.as_deref());
+        let record = std::env::var_os("HUSHMIC_RECORD_GOLDEN");
+        let mut sounds = Vec::new();
         for (i, name) in ["dpdfnet8_48khz_hr.onnx", "dpdfnet2_48khz_hr.onnx"]
             .into_iter()
             .enumerate()
@@ -710,29 +802,61 @@ mod tests {
                 eprintln!("skipping: dev assets not provisioned");
                 return;
             };
-            let (mut m, mut state) = NativeModel::load(&onnx, Inference::Auto).expect("native");
-            let mut next = vec![0f32; state.len()];
-            let mut out = [0f32; SPEC_LEN];
-            let mut all = Vec::with_capacity(HOPS * SPEC_LEN + state.len());
-            for s in spectra.as_chunks::<SPEC_LEN>().0 {
-                m.run(s, &state, &mut out, &mut next).expect("process");
-                std::mem::swap(&mut state, &mut next);
-                all.extend_from_slice(&out);
+            let r = run(&onnx, spectra.as_chunks().0);
+            let got = bits_sha256(&r.all);
+            if record.is_some() {
+                sounds.push(r.sound);
+                continue;
             }
-            all.extend_from_slice(&state);
-            let got = bits_sha256(&all);
+            let reference = fixture("golden_native_48k.flac", i, HOPS * crate::HOP);
+            let below = db_below(&reference, &r.sound);
             eprintln!(
-                "{name} ({}, glibc {}): {got}; spectra {spectra_sha}",
-                m.kernels,
+                "{name} ({}, glibc {}): {got}; spectra {spectra_sha}; {below:.1} dB below the voice",
+                r.kernels,
                 glibc.as_deref().unwrap_or("?")
             );
+            #[cfg(windows)]
+            {
+                // A processor without AVX-VNNI needs seconds for each hop (see
+                // vnni.rs). Each runs all of the model, the second from a
+                // state that is not zero.
+                let hops = if r.kernels == "avx2" { 2 } else { HOPS };
+                let few = &spectra.as_chunks().0[..hops];
+                let [avx2, vnni] = [vnni::Kernels::avx2, vnni::Kernels::vnni].map(|set| {
+                    let _set = set();
+                    run(&onnx, few)
+                });
+                assert_eq!((avx2.kernels, vnni.kernels), ("avx2", "avx-vnni"));
+                let same = bits_sha256(&avx2.all) == bits_sha256(&vnni.all);
+                assert!(same, "{name}: the kernel sets differ");
+                assert!(below > OTHER_LIBM_DB, "{name}: {below:.1} dB");
+            }
             let Some(&(_, spectra_want, m8, m2)) = recorded else {
                 eprintln!("different libm, exact compare skipped");
                 continue;
             };
             assert_eq!(spectra_sha, spectra_want, "the input spectra changed (FFT)");
             let want = [m8, m2][i];
-            assert_eq!(got, want, "{name} on {} kernels", m.kernels);
+            assert_eq!(got, want, "{name} on {} kernels", r.kernels);
+            // Only the file's 16 bits may be between them.
+            let stale = "golden_native_48k.flac is of another engine: record it again";
+            assert!(below > OTHER_LIBM_DB + 30.0, "{stale} ({below:.1} dB)");
+        }
+        if let Some(file) = record {
+            let spec = hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut wav = hound::WavWriter::create(file, spec).expect("the file to write");
+            for (l, r) in sounds[0].iter().zip(&sounds[1]) {
+                for s in [l, r] {
+                    let s = (s * 32768.0).round().clamp(-32768.0, 32767.0);
+                    wav.write_sample(s as i16).expect("written");
+                }
+            }
+            wav.finalize().expect("written");
         }
     }
 }

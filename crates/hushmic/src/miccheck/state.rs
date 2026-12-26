@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The pure state machine of the Mic check page: commands from the page
 //! and events from the backend's sources and player go in, the backend's
 //! actions and the page's [`View`] come out. No audio, no processes, no
@@ -79,8 +82,7 @@ pub struct CheckState {
     latch: Listen,
     /// The hold control (or Space) is down: the original plays.
     holding: bool,
-    /// The replay playing was started by a hold: its release ends it
-    /// (UX panel round 2, A3).
+    /// The replay playing was started by a hold: its release ends it.
     held_replay: bool,
     position: Option<f32>,
     result: Option<TakeResult>,
@@ -570,8 +572,7 @@ mod tests {
     }
 
     /// A hold with nothing playing plays the original while held, and its
-    /// release ends that replay (UX panel round 2, A3: no loop in the
-    /// headset after letting go).
+    /// release ends that replay (no loop in the headset after letting go).
     #[test]
     fn hold_outside_a_replay_plays_the_original_while_held() {
         let mut s = listening();

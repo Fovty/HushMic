@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 # Prove hushmic-denoiser works as an EXTERNAL dependency: build a scratch
 # cargo project outside the workspace that depends on the crate by path, run
 # it against the dev assets, and assert it produces sane denoised audio.

@@ -119,3 +119,9 @@ jobs:
 
       - name: List artifacts
         run: ls -lh dist/
+
+  # The same for the Windows files, once the repository variable
+  # HUSHMIC_WINDOWS is "true".
+  windows:
+    if: ${{ vars.HUSHMIC_WINDOWS == 'true' }}
+    uses: ./.github/workflows/windows.yml

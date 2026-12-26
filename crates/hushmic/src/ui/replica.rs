@@ -1,7 +1,9 @@
-//! Board replicas (dev only): app boards' states drawn with the kit at the
-//! boards' geometry (measured with `board-shot.mjs --measure`), as
-//! calibration sheets for widget parity. They are not the pages (pages build
-//! those); parity cases in `scripts/ui-parity/scenes.json` compare them.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Replicas of whole pages (dev only), drawn with the kit at the design's
+//! measures, as calibration sheets for the widgets. They are not the pages:
+//! `crate::pages` has those.
 
 use eframe::egui::{self, pos2, vec2, Context, Painter, Pos2, Rect, Ui};
 
@@ -27,27 +29,27 @@ pub fn scenes() -> Vec<SceneDef> {
     vec![
         SceneDef {
             name: "kit/main-replica",
-            about: "App-Main, On · in a call (default and minimum size); live=STATE for another state's picture",
+            about: "Live, on, in a call (default and minimum size); live=STATE for another state's picture",
             make: |a| Box::new(MainReplica::new(a)),
         },
         SceneDef {
             name: "kit/firstrun-replica",
-            about: "App-FirstRun, step 1: the microphone (default size)",
+            about: "First run, step 1: the microphone (default size)",
             make: |_| Box::new(FirstRunReplica),
         },
         SceneDef {
             name: "kit/mic-replica",
-            about: "App-MicCheck, Listening (default size)",
+            about: "Mic check, listening (default size)",
             make: |a| Box::new(MicReplica::new(a)),
         },
         SceneDef {
             name: "kit/settings-replica",
-            about: "App-Settings, the top of the page (default size)",
+            about: "Settings, the top of the page (default size)",
             make: |_| Box::new(SettingsReplica::default()),
         },
         SceneDef {
             name: "kit/shortcuts-replica",
-            about: "App-Shortcuts, portal with three keys set (default size)",
+            about: "Shortcuts, portal with three keys set (default size)",
             make: |_| Box::new(ShortcutsReplica),
         },
     ]
@@ -73,7 +75,8 @@ fn rail(ui: &mut Ui, full: Rect, current: Page, compact: bool) -> f32 {
     rail_with(ui, full, current, compact, MarkState::Active, false)
 }
 
-/// The rail with another status pill, and its More menu drawn open.
+/// The rail with the Mark in the state `mark`; `more_open`: its More menu
+/// is drawn open.
 fn rail_with(
     ui: &mut Ui,
     full: Rect,
@@ -111,7 +114,7 @@ fn rail_with(
     rw
 }
 
-/// `.hm-app-figure` at a fixed rect: the border and the frame light.
+/// The figure at a fixed rect: the border and the frame light.
 fn figure_frame(p: &Painter, fig: Rect, pal: &Palette) {
     p.rect_stroke(
         fig,
@@ -157,11 +160,11 @@ fn put(
     text::layout(ctx, s, ty, color, wrap).paint(p, at)
 }
 
-// ---------------------------------------------------------------- App-Main
+// ---------------------------------------------------------------- Live
 
-/// App-Main, "On · in a call", default and minimum size, drawn with the kit
-/// at the board's geometry (from `board-shot.mjs --measure`). This is a
-/// calibration sheet for the widgets, not the Live page (pages builds that).
+/// Live, on and in a call, default and minimum size, drawn with the kit at
+/// the design's measures. This is a calibration sheet for the widgets, not
+/// the Live page (`crate::pages` has that).
 struct MainReplica {
     view: LiveView,
     on: bool,
@@ -170,8 +173,8 @@ struct MainReplica {
     strength: usize,
     model: usize,
     compact: bool,
-    /// App-Look-Beam's header: no reserved second line (the figure 20 px
-    /// higher) and the controls at the heading's top.
+    /// A header with no reserved second line (the figure 20 px higher) and
+    /// the controls at the heading's top.
     tight: bool,
     /// The rail's Mark for the `live` state, and more=1: its menu open.
     mark: MarkState,
@@ -182,10 +185,10 @@ impl MainReplica {
     fn new(a: &SceneArgs) -> MainReplica {
         let compact = a.compact();
         // live=bypass|muted|light|unfiltered|ready|off: the picture of another
-        // App-Main state (compare its region); sounding states play the clip
+        // state (compare its region); sounding states play the clip
         let state = live_state(a.get("live"));
-        // scrub=0..1 [beam=1]: the switch-on moment frozen as App-Look-Beam's
-        // review scrub shows it (no sound: progress over fall + after)
+        // scrub=0..1 [beam=1]: the switch-on moment frozen on its way (no
+        // sound: progress over fall + after)
         let scrub = a.get("scrub").and_then(|v| v.parse::<f32>().ok());
         let mut view = if let Some(p) = scrub {
             let beam = a.flag("beam");
@@ -209,7 +212,7 @@ impl MainReplica {
             columns: [1.0, 1.6, 1.0],
             gap: 0.0,
         };
-        // compact Live names the mic under its end (the board's `labels`)
+        // compact Live names the mic under its end
         view.mic_label = compact.then(|| "RODE NT-USB".to_owned());
         MainReplica {
             view,
@@ -250,8 +253,7 @@ impl Scene for MainReplica {
             let sw_label = text::width(ctx, "Noise suppression", Type::SWITCH);
             let sw_w = 44.0 + 12.0 + sw_label;
             let (ctl_y, ctl_right) = if self.compact { (top + 28.0 + 4.0 + 20.0 + 12.0, left + 80.97 + 16.0 + sw_w) } else { (top, right) };
-            // the switch centred on the Mute button (the board's sits 2.5 px
-            // high: its 29 px inline box, an accident the design drops)
+            // the switch centred on the Mute button
             let mute_dy = if self.tight { 0.0 } else { 4.0 };
             let sw_dy = mute_dy + 4.0;
             let sw_rect = Rect::from_min_size(pos2(ctl_right - sw_w, ctl_y + sw_dy), vec2(sw_w, 24.0));
@@ -336,11 +338,10 @@ impl Scene for MainReplica {
     }
 }
 
-// ---------------------------------------------------------------- App-MicCheck
+// ---------------------------------------------------------------- Mic check
 
-/// App-MicCheck, "Listening": the take (keyboard clip, 120 prefilled + 60
-/// live columns, as the board after 60 ticks), its level row, the replay and
-/// hold buttons, Listen.
+/// Mic check while it listens: the take (the keyboard clip's first 180
+/// columns), its level row, the replay and hold buttons, Listen.
 struct MicReplica {
     take: TakeView,
     listen: usize,
@@ -431,9 +432,9 @@ impl Scene for MicReplica {
     }
 }
 
-// ---------------------------------------------------------------- App-Shortcuts
+// ---------------------------------------------------------------- Shortcuts
 
-/// App-Shortcuts as the board opens: three keys set, push to mute not set.
+/// Shortcuts with three keys set, push to mute not set.
 struct ShortcutsReplica;
 
 const SHORTCUTS: [(&str, &str, KeyDiagram, Option<&str>); 4] = [
@@ -555,9 +556,9 @@ impl Scene for ShortcutsReplica {
     }
 }
 
-// ---------------------------------------------------------------- App-Settings
+// ---------------------------------------------------------------- Settings
 
-/// App-Settings as it opens: General and Tray, the start of Microphones.
+/// Settings as it opens: General and Tray, the start of Microphones.
 #[derive(Default)]
 struct SettingsReplica {
     look: usize,
@@ -567,9 +568,8 @@ struct SettingsReplica {
 /// A row's control on the right of its words.
 #[derive(Clone, Copy)]
 enum Control<'a> {
-    /// The boards wrap the switch in a 29 px inline box (its baseline), so
-    /// a row is at least 29 px tall; the switch is centred in it (the
-    /// boards draw it at the box's top, 2.5 px high: an accident).
+    /// The switch is centred in a 29 px box (CSS puts an inline box around
+    /// it), so a row is at least 29 px tall.
     Switch(&'a str),
     Button(&'a str),
     /// Name, which value (0 appearance, 1 tray icon), width.
@@ -719,9 +719,9 @@ impl Scene for SettingsReplica {
     }
 }
 
-// ---------------------------------------------------------------- App-FirstRun
+// ---------------------------------------------------------------- First run
 
-/// App-FirstRun, step 1 (A · Three steps): the whole window, no rail.
+/// First run, step 1: the whole window, no rail.
 struct FirstRunReplica;
 
 const FR_MICS: [(&str, &str); 4] = [

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Runtime mode (process / bypass / mute) and the mute gain ramp.
 
 use crate::stft::HOP;

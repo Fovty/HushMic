@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The window as a portal dialog's parent: the `parent_window` every portal
 //! call that opens a dialog passes, so the dialog opens over the window
 //! (and stays there) instead of as a window of its own.
 //!
 //! Without one, KDE's file chooser opened behind the HushMic window now and
-//! then (VM 107, Plasma X11): the dialog had the focus, the window stayed on
-//! top, and only a taskbar entry showed that anything had opened.
+//! then (Plasma on X11): the dialog had the focus, the window stayed on top,
+//! and only a taskbar entry showed that anything had opened.
 //!
 //! The identifier is the portals' own: `x11:<XID in hex>` on X11, and on
 //! Wayland `wayland:<handle>`, the handle the compositor gives for an

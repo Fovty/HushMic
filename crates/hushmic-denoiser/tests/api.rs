@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Public-API behavior tests: the contracts an embedding application relies
 //! on, exercised end-to-end on the real models (self-skip when the dev assets
 //! are not provisioned).
@@ -104,7 +107,9 @@ fn reset_while_muted_stays_silent() {
 
 #[test]
 fn from_memory_matches_from_file() {
-    let (Some(mut a), Some(mp)) = (dev_denoiser(MODEL), model_path(MODEL)) else {
+    let (Some(()), Some(mut a), Some(mp)) =
+        (init_dev_runtime(), dev_denoiser(MODEL), model_path(MODEL))
+    else {
         eprintln!("skipping from_memory_matches_from_file: assets not provisioned");
         return;
     };

@@ -1,10 +1,13 @@
-//! Buttons (`.hm-btn`): primary (ink-filled, one per view), secondary
-//! (outlined, the default), ghost (toolbars, low priority), danger (the
-//! secondary's outline in the danger colour: a question's act that takes
-//! something away, as Quit and Turn off). Sizes sm (32 px,
-//! dense app rows) and md (40 px). Weight 500 in the app; 8 px radius; an
-//! optional 16 px icon 8 px before the label; disabled at 40 %; pressed
-//! moves 1 px down. Never cyan.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Buttons: primary (ink-filled, one per view), secondary (outlined, the
+//! default), ghost (toolbars, low priority), danger (the secondary's outline
+//! in the danger colour: a question's act that takes something away, as Quit
+//! and Turn off). Sizes xs (28 px, a list row's button), sm (32 px, dense
+//! app rows) and md (40 px). Weight 500 in the app; 8 px radius; an optional
+//! 16 px icon 8 px before the label; disabled at 40 %; pressed moves 1 px
+//! down. Never cyan.
 
 use eframe::egui::{
     self, vec2, Color32, Response, Sense, Stroke, StrokeKind, Ui, Widget, WidgetInfo, WidgetType,
@@ -24,12 +27,12 @@ pub enum ButtonVariant {
     Danger,
 }
 
-/// Two heights, each with its use (UX panel D2: 28, 32 and 40 on one
-/// screen looked unplanned).
+/// Three heights, each with its own use: mixed without a rule on one
+/// screen, they look unplanned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonSize {
-    /// A list row's button (Files, round 3b): 28 px, padding 10, 13 px.
-    /// Going: Files' rows take `Sm`.
+    /// A list row's button (a file's action, a shortcut's ×): 28 px,
+    /// padding 10, 13 px.
     Xs,
     /// 32 px: an action in a card, a list row, a toolbar or a dialog (Add
     /// files…, Copy diagnostics, Reset, Cancel · Quit), and first run's
@@ -77,14 +80,13 @@ pub struct Button<'a> {
     enabled: bool,
     /// Shown as held down (the replay row's hold button while the original plays).
     held: bool,
-    /// Live's hold button (`.hm-app-hold`): the secondary look with
-    /// plain label text (no tracking, no component font features).
+    /// Live's hold button: the secondary look with plain label text (no
+    /// tracking, no component font features).
     hold: bool,
     /// Toggle buttons (Mute): announced as pressed / not pressed.
     pressed: Option<bool>,
-    /// Pressed in the danger tone, unmistakably (Mute while muted, UX
-    /// panel B18): filled with a danger tint, its border, label and icon
-    /// in danger.
+    /// Pressed in the danger tone, unmistakably (Mute while muted): filled
+    /// with a danger tint, its border, label and icon in danger.
     alarm: bool,
     /// Hide the label (icon-only); the label stays the accessible name.
     icon_only: bool,
@@ -123,8 +125,8 @@ impl<'a> Button<'a> {
     pub fn ghost(label: &'a str) -> Button<'a> {
         Button::new(ButtonVariant::Ghost, label)
     }
-    /// A question's act that takes something away (Quit, Turn off; UX
-    /// panel round 2, A19): never the white primary.
+    /// A question's act that takes something away (Quit, Turn off): never
+    /// the white primary.
     pub fn danger(label: &'a str) -> Button<'a> {
         Button::new(ButtonVariant::Danger, label)
     }
@@ -202,7 +204,7 @@ impl<'a> Button<'a> {
         match self.variant {
             // hover brightens (white in dark, black in light: further from
             // the page, never toward grey) and lifts (a halo below);
-            // pressed sinks a pixel and dims a little (UX panel B5)
+            // pressed sinks a pixel and dims a little
             ButtonVariant::Primary => (
                 pal.ink,
                 primary_hover(pal),
@@ -219,8 +221,7 @@ impl<'a> Button<'a> {
                 pal.danger,
                 pal.danger,
             ),
-            // held: surface-raised, but the pointer's hover fill wins (CSS
-            // `:hover:not(:disabled)` outranks `.is-down`)
+            // held: surface-raised, but the pointer's hover fill wins
             ButtonVariant::Secondary if self.held => (
                 pal.button_held(),
                 pal.surface_hover,
@@ -317,7 +318,7 @@ impl Widget for Button<'_> {
         if !ui.is_rect_visible(rect) {
             return resp;
         }
-        // `.hm-app-hold` is no `.hm-btn`: no transition, no press offset
+        // the hold button has no transition and no press offset
         let hover = anim(
             ui.ctx(),
             resp.id.with("hover"),

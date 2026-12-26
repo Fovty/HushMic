@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! "Copy diagnostics" for the window (Settings › About), carried over from
 //! the old About window: the report is collected off-thread (its probes shell
 //! out to pw-dump — never block a frame), copied to the clipboard when it
@@ -115,19 +118,17 @@ impl Copier {
 mod tests {
     use super::*;
 
+    /// The report, once the collector is done; None if it died.
     fn wait_copied(c: &mut Copier, t0: Instant) -> Option<String> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
+        loop {
             let mut got = None;
             let view = c.poll_at(t0, |t| got = Some(t), |_| {});
-            if let Some(t) = got {
-                assert_eq!(view, CopyView::Copied);
-                return Some(t);
+            if view != CopyView::Collecting {
+                assert_eq!(view == CopyView::Copied, got.is_some());
+                return got;
             }
-            assert_eq!(view, CopyView::Collecting);
             std::thread::sleep(Duration::from_millis(5));
         }
-        None
     }
 
     #[test]
@@ -154,16 +155,9 @@ mod tests {
     fn a_collector_that_dies_gives_the_button_back() {
         let mut c = Copier::with_collector(|| panic!("probe crashed"));
         c.start();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match c.poll_at(Instant::now(), |_| panic!("no report"), |_| {}) {
-                CopyView::Idle => break,
-                CopyView::Collecting => {}
-                CopyView::Copied => panic!("nothing was copied"),
-            }
-            assert!(Instant::now() < deadline, "stuck on Collecting");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        assert_eq!(wait_copied(&mut c, Instant::now()), None);
+        let view = c.poll_at(Instant::now(), |_| panic!("no report"), |_| {});
+        assert_eq!(view, CopyView::Idle);
     }
 
     #[test]

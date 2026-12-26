@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Save: WAV and FLAC decode back to the mix bit for bit; without ffmpeg
 //! a lossy file or a video becomes FLAC; the output lands under a free
 //! name and never over a file, also on another disk; a full disk, a
@@ -301,15 +304,17 @@ fn a_full_disk_a_cancel_and_a_vanished_original_are_reported() {
         dropped: 0,
         main: 0,
     };
-    let full = write(
-        &wav,
-        &mut m,
-        &src,
-        None,
-        Path::new("/dev/full"),
-        &no_cancel(),
-    );
-    assert!(matches!(full, Err(SaveError::NoSpace)), "{full:?}");
+    if cfg!(unix) {
+        let full = write(
+            &wav,
+            &mut m,
+            &src,
+            None,
+            Path::new("/dev/full"),
+            &no_cancel(),
+        );
+        assert!(matches!(full, Err(SaveError::NoSpace)), "{full:?}");
+    }
     let cancelled = prepare(&src, &dir, ch, total, 0.25, None, &AtomicBool::new(true));
     assert!(matches!(cancelled, Err(SaveError::Cancelled)));
     let gone = prepare(
@@ -339,7 +344,8 @@ fn probe(ff: &Ffmpeg, path: &Path, entries: &str) -> String {
         .arg(path)
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    // (its lines end as the system's do)
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
 }
 
 /// The shift (expected index − decoded index) that matches best.

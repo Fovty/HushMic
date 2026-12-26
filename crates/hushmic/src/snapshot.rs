@@ -1,17 +1,21 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The daemon's side of [`AppState`]: the facts the main loop owns, turned
 //! into one snapshot ([`build`]), and the bookkeeping for where the chain
 //! is in its life ([`Lifecycle`]). Pure: main.rs gathers, this decides.
 
 use crate::appstate::{
     AppRef, AppState, AppsState, DaemonInfo, DesktopLook, DirectUse, Engine, MicDevice, MicProfile,
-    MicState, Mode, Phase, PipeWireState, Prefs, ShortcutsState, Sound, SoundState, StartReason,
-    Theme, TrayHost, UiState,
+    MicState, Mode, Phase, PipeWireState, Platform, Prefs, ShortcutsState, Sound, SoundState,
+    StartReason, Theme, TrayHost, UiState,
 };
 use crate::config::{ActiveProfile, Config};
 use crate::controller::RunMode;
 use crate::desktop::{Look, Scheme};
 use crate::diagnostics::EngineTier;
 use crate::pipewire::Source;
+use hushmic_live::proto::{Fault, Outputs};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -204,6 +208,13 @@ pub struct Facts<'a> {
     pub ui: &'a UiState,
     /// What the desktop said about its look (the settings portal).
     pub desktop: Look,
+    /// Windows: what keeps the sound from working, what of it keeps HushMic
+    /// from hearing the user, the ways out, and that Windows does not let
+    /// HushMic start at sign-in.
+    pub fault: Option<&'a Fault>,
+    pub deaf: Option<Fault>,
+    pub outputs: Outputs,
+    pub autostart_blocked: bool,
 }
 
 fn audible(m: RunMode) -> Mode {
@@ -326,6 +337,7 @@ pub fn build(f: &Facts) -> AppState {
             version: env!("CARGO_PKG_VERSION").to_string(),
             headless: f.headless,
             flatpak: f.flatpak,
+            platform: Platform::HERE,
         },
         mode: Mode::from_selection(enabled.then_some(f.mode)),
         unmute_to: audible(f.unmute_to),
@@ -336,8 +348,10 @@ pub fn build(f: &Facts) -> AppState {
             configured_light: f.configured_light,
             generation: f.generation,
             error: f.error.map(str::to_string),
+            fault: f.fault.cloned(),
             flapping: f.flapping,
             recovered: f.recovered,
+            deaf: f.deaf.clone(),
             meter: f.meter.map(str::to_string),
             use_began_ms: f.use_began_ms.filter(|_| enabled && !f.using.is_empty()),
         },
@@ -353,11 +367,13 @@ pub fn build(f: &Facts) -> AppState {
         },
         sound: SoundState {
             current: Sound::new(&f.profile.model, f.profile.attn_limit)
-                .gate(f.profile.noise_gate, f.profile.noise_gate_level),
+                .gate(f.profile.noise_gate, f.profile.noise_gate_level)
+                .raw(f.profile.raw),
             owner: f.profile.device.clone(),
             saved: f.profile.saved,
             defaults: Sound::new(&cfg.model, cfg.attn_limit)
-                .gate(cfg.noise_gate, cfg.noise_gate_level),
+                .gate(cfg.noise_gate, cfg.noise_gate_level)
+                .raw(cfg.raw),
             profiles: cfg
                 .mic_prefs
                 .iter()
@@ -365,7 +381,8 @@ pub fn build(f: &Facts) -> AppState {
                     device: device.clone(),
                     description: name_of(device),
                     sound: Sound::new(&p.model, p.attn_limit)
-                        .gate(p.noise_gate, p.noise_gate_level),
+                        .gate(p.noise_gate, p.noise_gate_level)
+                        .raw(p.raw),
                 })
                 .collect(),
         },
@@ -398,6 +415,8 @@ pub fn build(f: &Facts) -> AppState {
             tray_icon: cfg.tray_icon,
             inference: cfg.inference,
             voice_hold: cfg.voice_hold,
+            cable_shared: cfg.cable_shared,
+            autostart_blocked: f.autostart_blocked,
             hidden_notices: cfg.hidden_notices.clone(),
         },
         tray: f.tray,
@@ -405,6 +424,7 @@ pub fn build(f: &Facts) -> AppState {
             reachable: f.pipewire_reachable,
             live_capture: f.live_capture,
         },
+        outputs: f.outputs.clone(),
         ui: f.ui.clone(),
         desktop: desktop_look(cfg, f.desktop),
         // The daemon's file jobs fill it in (`files::jobs`).
@@ -538,9 +558,9 @@ mod tests {
         assert_eq!(l.error(), None);
     }
 
-    /// The review's nit: the watchdog respawns (the generation moves), its
-    /// node never comes, and the loop head notes the spawn only after: the
-    /// failure of that very spawn must stay.
+    /// The watchdog respawns (the generation moves), its node never comes,
+    /// and the loop head notes the spawn only after: the failure of that
+    /// very spawn must stay.
     #[test]
     fn a_respawn_whose_node_never_came_keeps_its_error() {
         let now = t0();
@@ -635,6 +655,10 @@ mod tests {
             live_capture: Some(true),
             ui,
             desktop: Look::default(),
+            fault: None,
+            deaf: None,
+            outputs: Outputs::default(),
+            autostart_blocked: false,
         }
     }
 
@@ -681,6 +705,21 @@ mod tests {
         assert!(s.shortcuts.set_up, "set_up comes from the config");
         assert_eq!(s.shortcuts.keys[0].keys, Keys::NotReported);
         assert_eq!(s.daemon.version, env!("CARGO_PKG_VERSION"));
+    }
+
+    /// Windows: the missing way out is said first, and the window still
+    /// learns that the microphone is refused.
+    #[test]
+    fn one_fault_does_not_hide_the_other() {
+        let cfg = Config::default();
+        let profile = cfg.profile_for(None);
+        let (seen, sc, ui) = Default::default();
+        let mut f = facts(&cfg, &profile, &[], &seen, &sc, &ui);
+        f.fault = Some(&Fault::CableMissing);
+        f.deaf = Some(Fault::MicDenied);
+        let engine = build(&f).engine;
+        assert_eq!(engine.fault, Some(Fault::CableMissing));
+        assert_eq!(engine.deaf, Some(Fault::MicDenied));
     }
 
     #[test]

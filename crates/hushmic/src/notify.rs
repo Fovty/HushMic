@@ -1,33 +1,49 @@
-//! Best-effort desktop notifications (`org.freedesktop.Notifications`).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Best-effort desktop notifications: what is sent when, and what replaces
+//! or closes what. How one gets to the desktop is each system's own part:
+//! `org.freedesktop.Notifications` (`notify/dbus.rs`), and Windows' toasts
+//! (`win/notify.rs`).
 //!
 //! Errors that only reach stderr are invisible for .desktop/autostart
 //! launches, so user-actionable failures (enable() preflight, a stuck or
 //! flapping watchdog respawn loop) are surfaced as desktop notifications
-//! too. The DBus call goes through zbus directly — no dependency on a
-//! `notify-send` binary being installed. Everything here is best-effort: a
-//! missing, broken, or hung session bus must never break or block the mic
-//! path.
+//! too. Everything here is best-effort: a missing, broken, or hung
+//! notification service must never break or block the mic path.
 //!
 //! All sends go through ONE queue drained by a dedicated worker thread:
 //! that guarantees delivery order (a recovery notice can never be overtaken
 //! by the failure it clears), makes the per-slot replace-id chain race-free
-//! by construction, and isolates every caller from a stalled bus (the
-//! connection also carries a method timeout, so the queue itself cannot
-//! wedge forever).
+//! by construction, and isolates every caller from a stalled service.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+mod dbus;
+#[cfg(windows)]
+use crate::win::notify::{close_blocking, hear};
+#[cfg(windows)]
+pub use crate::win::notify::{display_session, send_blocking_with, session_stays};
+#[cfg(unix)]
+pub use dbus::{
+    action_listeners, action_listeners_subscribed, display_session, last_id, send_blocking,
+    send_blocking_with, session_stays, Ksm,
+};
+#[cfg(unix)]
+use dbus::{close_blocking, hear};
+
 /// Independent replace-chains, one per topic: a new notification replaces
 /// the previous one of the same slot (one evolving bubble instead of a
-/// pile), and one topic never swallows another's (UX panel round 2, A5:
-/// "HushMic is off" stays when a microphone leaves).
+/// pile), and one topic never swallows another's ("HushMic is off" stays
+/// when a microphone leaves).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     /// Other messages about the desktop (a denied autostart, a window
-    /// that could not open).
+    /// that could not open), and settings that could not be read.
     Status = 0,
     /// `hushmic miccheck` progress and results.
     MicTest = 1,
@@ -48,21 +64,16 @@ pub enum Slot {
     Power = 7,
     /// The default microphone moved away from HushMic.
     Default = 8,
-    /// Another app takes the capture, or the microphone does not connect.
+    /// Another app takes the capture, or the microphone does not connect. On
+    /// Windows: apps have to choose HushMic's microphone, or choose it again.
     Route = 9,
     /// HushMic Speakers failing to start, and running again after that.
     #[cfg(feature = "speakers")]
     Speakers = 10,
 }
 
-/// A hung notification server (on GNOME it is the shell itself) must not
-/// stall the queue worker indefinitely; real servers reply in milliseconds.
-const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
-
-static LAST_ID: [AtomicU32; SLOTS.len()] = [const { AtomicU32::new(0) }; SLOTS.len()];
-
-/// The slots in `LAST_ID` order.
-const SLOTS: [Slot; 10 + cfg!(feature = "speakers") as usize] = [
+/// Every slot, each at the place its number says.
+pub(crate) const SLOTS: [Slot; 10 + cfg!(feature = "speakers") as usize] = [
     Slot::Status,
     Slot::MicTest,
     Slot::Notice,
@@ -78,7 +89,8 @@ const SLOTS: [Slot; 10 + cfg!(feature = "speakers") as usize] = [
 ];
 
 /// Who hears a click on a notification's action: the slot of the
-/// notification and the action's key ("default" for the bubble itself).
+/// notification and the action's key ("default" for the bubble itself). On
+/// Windows also a click on one that has none, with an empty key.
 type ActionHandler = Box<dyn Fn(Slot, String) + Send + Sync>;
 static ON_ACTION: OnceLock<ActionHandler> = OnceLock::new();
 
@@ -87,10 +99,13 @@ static ON_ACTION: OnceLock<ActionHandler> = OnceLock::new();
 /// sent without actions.
 pub fn on_action(f: impl Fn(Slot, String) + Send + Sync + 'static) {
     let _ = ON_ACTION.set(Box::new(f));
-    // A connection made before (a notification sent earlier) is heard too.
-    let mut c = CONN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(link) = c.as_mut() {
-        link.hear();
+    hear();
+}
+
+/// A click on `slot`'s notification.
+pub(crate) fn clicked(slot: Slot, key: String) {
+    if let Some(f) = ON_ACTION.get() {
+        f(slot, key);
     }
 }
 
@@ -497,8 +512,6 @@ pub const CLOSE_NOTICE_DELAY: Duration = Duration::from_secs(3);
 /// How long the session the window was in is watched after its close
 /// before the first-close notice goes out.
 pub const CLOSE_NOTICE_WATCH: Duration = Duration::from_secs(10);
-const WATCH_STEP: Duration = Duration::from_millis(500);
-
 /// The one-time "HushMic is still running" notice for the user's first
 /// close of the window, sent once the session the window was in has been
 /// watched ([`session_stays`]): a shutdown meanwhile (the loop ends), a
@@ -530,165 +543,6 @@ impl FirstClose {
     /// notice now, and remember that it was.
     pub fn due(&mut self, session_stays: bool, window_open: bool, notifications: bool) -> bool {
         std::mem::take(&mut self.pending) && session_stays && !window_open && notifications
-    }
-}
-
-fn system_bus() -> zbus::Result<zbus::blocking::Connection> {
-    zbus::blocking::connection::Builder::system()?
-        .method_timeout(METHOD_TIMEOUT)
-        .build()
-}
-
-/// The logind session the window opens in: this process's, else (a daemon
-/// outside any session: an app scope under the user manager, XDG
-/// autostart, the systemd user unit) the user's display session. None
-/// without logind or such a session.
-pub fn display_session() -> Option<String> {
-    fn ask() -> zbus::Result<Option<String>> {
-        use zbus::zvariant::OwnedObjectPath;
-        let conn = system_bus()?;
-        let manager = zbus::blocking::Proxy::new(
-            &conn,
-            "org.freedesktop.login1",
-            "/org/freedesktop/login1",
-            "org.freedesktop.login1.Manager",
-        )?;
-        let own: zbus::Result<OwnedObjectPath> =
-            manager.call("GetSessionByPID", &(std::process::id()));
-        if let Ok(path) = own {
-            return Ok(Some(path.to_string()));
-        }
-        let uid = unsafe { libc::getuid() };
-        let user: OwnedObjectPath = manager.call("GetUser", &(uid))?;
-        let user = zbus::blocking::Proxy::new(
-            &conn,
-            "org.freedesktop.login1",
-            user,
-            "org.freedesktop.login1.User",
-        )?;
-        let (_, display): (String, OwnedObjectPath) = user.get_property("Display")?;
-        Ok((display.as_str() != "/").then(|| display.to_string()))
-    }
-    ask().ok().flatten()
-}
-
-/// One look at a session: its State and whether it is Active; None once
-/// logind no longer has it, or the desktop says it is ending.
-type SessionLook = Option<(String, bool)>;
-
-/// KDE's session manager, on the host's session bus (a sandbox cannot see
-/// it): it says when it is logging out, which is when KWin closes the
-/// windows, before logind hears of it.
-pub struct Ksm {
-    conn: zbus::blocking::Connection,
-    bus: zbus::blocking::fdo::DBusProxy<'static>,
-    /// It answered once: going quiet after that is part of a logout.
-    answered: bool,
-}
-
-impl Ksm {
-    pub fn connect() -> Option<Ksm> {
-        let conn = zbus::blocking::connection::Builder::session()
-            .ok()?
-            .method_timeout(Duration::from_secs(2))
-            .build()
-            .ok()?;
-        let bus = zbus::blocking::fdo::DBusProxy::new(&conn).ok()?;
-        Some(Ksm {
-            conn,
-            bus,
-            answered: false,
-        })
-    }
-
-    /// It is logging out, or went quiet after it had answered. Asked only
-    /// while it is there: a call must never start a session manager.
-    pub fn ending(&mut self) -> bool {
-        let there = zbus::names::BusName::try_from("org.kde.ksmserver")
-            .ok()
-            .and_then(|name| self.bus.name_has_owner(name).ok())
-            .unwrap_or(false);
-        if !there {
-            return self.answered;
-        }
-        let reply = self
-            .conn
-            .call_method(
-                Some("org.kde.ksmserver"),
-                "/KSMServer",
-                Some("org.kde.KSMServerInterface"),
-                "isShuttingDown",
-                &(),
-            )
-            .and_then(|m| m.body().deserialize::<bool>());
-        match reply {
-            Ok(shutting_down) => {
-                self.answered = true;
-                shutting_down
-            }
-            Err(_) => self.answered,
-        }
-    }
-}
-
-/// After the window's close, watch the session it was in for
-/// [`CLOSE_NOTICE_WATCH`], and the desktop's own word: KDE's session
-/// manager ([`Ksm`]) and the Inhibit portal's monitor
-/// ([`crate::session_end`], which a Flatpak can reach). False as soon as
-/// one says the session is closing, gone or ending (a logout), else whether
-/// it is still active at the end. With none to watch, the portal's word
-/// after [`CLOSE_NOTICE_DELAY`]. Blocks: run it off the loop.
-pub fn session_stays(session: Option<String>) -> bool {
-    let logind = session.and_then(|path| {
-        let conn = system_bus().ok()?;
-        let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&conn)
-            .destination("org.freedesktop.login1")
-            .ok()?
-            .path(path)
-            .ok()?
-            .interface("org.freedesktop.login1.Session")
-            .ok()?
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-            .ok()?;
-        Some((conn, proxy))
-    });
-    let mut ksm = Ksm::connect();
-    if ksm.as_mut().is_some_and(Ksm::ending) {
-        return false;
-    }
-    let ksm_there = ksm.as_ref().is_some_and(|k| k.answered);
-    if logind.is_none() && !crate::session_end::watching() && !ksm_there {
-        std::thread::sleep(CLOSE_NOTICE_DELAY);
-        return !crate::session_end::ending();
-    }
-    watch_session(
-        || {
-            if crate::session_end::ending() || ksm.as_mut().is_some_and(Ksm::ending) {
-                return None;
-            }
-            let Some((_conn, proxy)) = &logind else {
-                return Some(("active".to_string(), true));
-            };
-            let state: String = proxy.get_property("State").ok()?;
-            let active: bool = proxy.get_property("Active").ok()?;
-            Some((state, active))
-        },
-        std::thread::sleep,
-    )
-}
-
-fn watch_session(mut look: impl FnMut() -> SessionLook, mut wait: impl FnMut(Duration)) -> bool {
-    let mut waited = Duration::ZERO;
-    loop {
-        match look() {
-            None => return false,
-            Some((state, _)) if state == "closing" => return false,
-            Some((_, active)) if waited >= CLOSE_NOTICE_WATCH => return active,
-            Some(_) => {}
-        }
-        wait(WATCH_STEP);
-        waited += WATCH_STEP;
     }
 }
 
@@ -747,7 +601,7 @@ fn enqueue(msg: Msg) {
 
 /// What apps that used HushMic hear after Off or Quit, from the last
 /// snapshot: "Zoom now hears RODE NT-USB directly, without noise
-/// removal." None while no app uses it (or HushMic is off already).
+/// suppression." None while no app uses it (or HushMic is off already).
 pub fn direct_after(s: &crate::appstate::AppState) -> Option<String> {
     if s.mode == crate::appstate::Mode::Off || s.apps.using.is_empty() {
         return None;
@@ -770,19 +624,23 @@ pub fn direct_after(s: &crate::appstate::AppState) -> Option<String> {
     ))
 }
 
-/// Apps by name for a sentence: "Zoom", "Zoom and Teams", "3 apps" (an
-/// app with no name is "An app").
+/// Apps by name for the start of a sentence: "Zoom", "Zoom and Teams",
+/// "3 apps". One with no name is "An app", and comes first: "An app and
+/// Zoom".
 pub fn name_apps<'a>(apps: impl IntoIterator<Item = &'a crate::appstate::AppRef>) -> String {
-    let anon = crate::tr!("live-app-anon");
-    let names: Vec<&str> = apps
-        .into_iter()
-        .map(|a| a.name.as_deref().unwrap_or(anon.as_str()))
-        .collect();
+    let names: Vec<Option<&str>> = apps.into_iter().map(|a| a.name.as_deref()).collect();
     match names.as_slice() {
-        [one] => one.to_string(),
-        [a, b] => crate::tr!(
+        [one] => one.map_or_else(|| crate::tr!("live-app-anon"), str::to_owned),
+        [Some(a), Some(b)] => {
+            crate::tr!(
+                "notify-apps-two",
+                app1 = a.to_string(),
+                app2 = b.to_string()
+            )
+        }
+        [None, Some(b)] | [Some(b), None] => crate::tr!(
             "notify-apps-two",
-            app1 = a.to_string(),
+            app1 = crate::tr!("live-app-anon"),
             app2 = b.to_string()
         ),
         _ => crate::tr!("notify-apps-many", count = names.len()),
@@ -933,261 +791,6 @@ pub fn close(slot: Slot) {
     });
 }
 
-/// `CloseNotification` for the slot's last id; the next send starts a new
-/// bubble.
-fn close_blocking(slot: Slot) -> zbus::Result<()> {
-    let id = LAST_ID[slot as usize].swap(0, Ordering::Relaxed);
-    if id == 0 {
-        return Ok(());
-    }
-    connection()?
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "CloseNotification",
-            &(id,),
-        )
-        .inspect_err(|_| forget_connection())?;
-    Ok(())
-}
-
-/// Synchronous `Notify` call; returns the server-assigned notification id.
-/// Only the queue worker calls this in the app (which is what makes the
-/// LAST_ID replace-chains race-free). Pub for the DBus round-trip
-/// integration test.
-pub fn send_blocking(
-    slot: Slot,
-    icon: &str,
-    summary: &str,
-    body: &str,
-    transient: bool,
-) -> zbus::Result<u32> {
-    send_blocking_with(slot, icon, summary, body, transient, &[])
-}
-
-/// The one connection the notifications go out on: a server sends an
-/// action's `ActionInvoked` to the connection that sent the notification
-/// (GNOME does), so its one listener shares it. A failed call closes it
-/// (which ends its listener); the next send connects again.
-static CONN: Mutex<Option<Link>> = Mutex::new(None);
-/// Which connection is the current one: a listener whose connection was
-/// replaced hands nothing on (a server that broadcasts `ActionInvoked`
-/// would reach it too).
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-/// Listener threads alive.
-static LISTENERS: AtomicUsize = AtomicUsize::new(0);
-/// Listeners whose match rule is in place: a click sent from now on is
-/// heard.
-static SUBSCRIBED: AtomicUsize = AtomicUsize::new(0);
-
-struct Link {
-    conn: zbus::blocking::Connection,
-    generation: u64,
-    listening: bool,
-    /// The server parses bodies as markup (asked once per connection).
-    markup: Option<bool>,
-}
-
-impl Link {
-    /// Start its listener, once, when there is a handler.
-    fn hear(&mut self) {
-        if !self.listening && ON_ACTION.get().is_some() {
-            self.listening = listen(self.conn.clone(), self.generation);
-        }
-    }
-}
-
-/// Tests: the action listeners running.
-#[doc(hidden)]
-pub fn action_listeners() -> usize {
-    LISTENERS.load(Ordering::SeqCst)
-}
-
-/// Tests: the id the server gave `slot`'s last notification, once this
-/// side has it (a click on it is heard from then on; 0 before).
-#[doc(hidden)]
-pub fn last_id(slot: Slot) -> u32 {
-    LAST_ID[slot as usize].load(Ordering::Relaxed)
-}
-
-/// Tests: the action listeners that hear clicks now (their match rule is
-/// on the bus); a click sent before that is lost, as on a real desktop.
-#[doc(hidden)]
-pub fn action_listeners_subscribed() -> usize {
-    SUBSCRIBED.load(Ordering::SeqCst)
-}
-
-fn connection() -> zbus::Result<zbus::blocking::Connection> {
-    let mut c = CONN.lock().unwrap_or_else(|e| e.into_inner());
-    if c.is_none() {
-        let conn = zbus::blocking::connection::Builder::session()?
-            .method_timeout(METHOD_TIMEOUT)
-            .build()?;
-        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        *c = Some(Link {
-            conn,
-            generation,
-            listening: false,
-            markup: None,
-        });
-    }
-    let link = c.as_mut().expect("just made");
-    link.hear();
-    Ok(link.conn.clone())
-}
-
-/// Drop the connection after a failed call, and close it: its listener
-/// holds a clone and would otherwise wait on it for good.
-fn forget_connection() {
-    let link = CONN.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(link) = link {
-        GENERATION.fetch_add(1, Ordering::SeqCst);
-        let _ = link.conn.close();
-    }
-}
-
-/// Hear `ActionInvoked` on `conn` (until it closes) and hand the clicks on
-/// our own notifications to the handler, while `conn` is the current one.
-/// False when its thread could not start (the next send tries again).
-fn listen(conn: zbus::blocking::Connection, generation: u64) -> bool {
-    let run = move || {
-        LISTENERS.fetch_add(1, Ordering::SeqCst);
-        hear_clicks(&conn, generation);
-        LISTENERS.fetch_sub(1, Ordering::SeqCst);
-    };
-    std::thread::Builder::new()
-        .name("hushmic-notify-actions".into())
-        .spawn(run)
-        .is_ok()
-}
-
-fn hear_clicks(conn: &zbus::blocking::Connection, generation: u64) {
-    let Ok(proxy) = zbus::blocking::Proxy::new(
-        conn,
-        "org.freedesktop.Notifications",
-        "/org/freedesktop/Notifications",
-        "org.freedesktop.Notifications",
-    ) else {
-        return;
-    };
-    let Ok(clicks) = proxy.receive_signal("ActionInvoked") else {
-        return;
-    };
-    // Replaced while subscribing: the connection may be closed already,
-    // and a stream zbus adds after its reader has stopped (the bus's
-    // AddMatch answered, then the end of the socket) never ends. A close
-    // comes after the replacement, so this sees it.
-    if GENERATION.load(Ordering::SeqCst) != generation {
-        return;
-    }
-    SUBSCRIBED.fetch_add(1, Ordering::SeqCst);
-    hand_on(clicks, generation);
-    SUBSCRIBED.fetch_sub(1, Ordering::SeqCst);
-}
-
-fn hand_on(clicks: zbus::blocking::proxy::SignalIterator<'_>, generation: u64) {
-    for msg in clicks {
-        let Ok((id, key)) = msg.body().deserialize::<(u32, String)>() else {
-            continue;
-        };
-        if GENERATION.load(Ordering::SeqCst) != generation {
-            return; // replaced: the current connection's listener hears it
-        }
-        let slot = SLOTS
-            .iter()
-            .find(|s| id != 0 && LAST_ID[**s as usize].load(Ordering::Relaxed) == id);
-        if let (Some(slot), Some(f)) = (slot, ON_ACTION.get()) {
-            f(*slot, key);
-        }
-    }
-}
-
-/// [`send_blocking`] with actions, (key, label) pairs.
-pub fn send_blocking_with(
-    slot: Slot,
-    icon: &str,
-    summary: &str,
-    body: &str,
-    transient: bool,
-    actions: &[(&str, &str)],
-) -> zbus::Result<u32> {
-    let idx = slot as usize;
-    let replaces = LAST_ID[idx].load(Ordering::Relaxed);
-    let mut hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
-    // Lets the desktop associate the bubble with the app's .desktop file
-    // (app name + icon in notification centers). In a Flatpak the exported
-    // entry is named after the app ID, not "hushmic".
-    hints.insert(
-        "desktop-entry",
-        crate::sandbox::flatpak_app_id().unwrap_or("hushmic").into(),
-    );
-    if transient {
-        hints.insert("transient", true.into());
-    }
-    // The spec's flat list: key, label, key, label…
-    let flat: Vec<&str> = actions.iter().flat_map(|(k, l)| [*k, *l]).collect();
-    let conn = connection()?;
-    // a body can carry a name (a folder, a microphone) with & or < in it
-    let body = plain_body(body, body_markup(&conn));
-    let reply = conn
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(
-                "HushMic", replaces, icon, summary, &*body, flat, hints,
-                -1i32, // expire: server default
-            ),
-        )
-        .inspect_err(|_| forget_connection())?;
-    let id: u32 = reply.body().deserialize()?;
-    LAST_ID[idx].store(id, Ordering::Relaxed);
-    Ok(id)
-}
-
-/// Whether the server parses bodies as markup ("body-markup" in its
-/// capabilities): asked once per connection, without holding it locked.
-fn body_markup(conn: &zbus::blocking::Connection) -> bool {
-    let known = CONN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|l| l.markup);
-    if let Some(m) = known {
-        return m;
-    }
-    let caps: Vec<String> = conn
-        .call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "GetCapabilities",
-            &(),
-        )
-        .ok()
-        .and_then(|r| r.body().deserialize().ok())
-        .unwrap_or_default();
-    let m = caps.iter().any(|c| c == "body-markup");
-    if let Some(l) = CONN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        l.markup = Some(m);
-    }
-    m
-}
-
-/// `body` as plain text to a server that reads markup (& < > escaped);
-/// as it is to one that does not (it would show "&amp;").
-fn plain_body(body: &str, markup: bool) -> std::borrow::Cow<'_, str> {
-    if !markup || !body.contains(['&', '<', '>']) {
-        return body.into();
-    }
-    body.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .into()
-}
-
 /// After this many consecutive watchdog attempts where enable() succeeded
 /// yet the node still never appeared, the respawn loop is declared stuck
 /// and surfaced (≈30 s of downtime under the backoff schedule).
@@ -1283,7 +886,7 @@ impl FailureGate {
         self.on_respawn_at(Instant::now())
     }
 
-    fn on_respawn_at(&mut self, now: Instant) -> bool {
+    pub(crate) fn on_respawn_at(&mut self, now: Instant) -> bool {
         self.respawns.push_back(now);
         while let Some(t) = self.respawns.front() {
             if now.duration_since(*t) > RESPAWN_WINDOW {
@@ -1337,7 +940,7 @@ impl FailureGate {
         self.on_healthy_at(Instant::now())
     }
 
-    fn on_healthy_at(&mut self, now: Instant) -> bool {
+    pub(crate) fn on_healthy_at(&mut self, now: Instant) -> bool {
         let stable = self
             .respawns
             .back()
@@ -1368,6 +971,15 @@ impl FailureGate {
         self.recoveries
     }
 
+    /// It runs for the first time since HushMic began: what was wrong until
+    /// now is over, but nothing runs "again". True when a failure was
+    /// surfaced (its bubble goes).
+    pub fn on_first_up(&mut self) -> bool {
+        let told = self.notified;
+        self.reset();
+        told
+    }
+
     /// Silent full reset (the user turned suppression off): stale failure
     /// state must not produce a "running again" notice later.
     pub fn reset(&mut self) {
@@ -1389,8 +1001,8 @@ mod direct_after_tests {
     use crate::appstate::mock::{state, Scenario};
     use crate::appstate::{AppRef, Mode};
 
-    /// UX panel A3: after Off or Quit, the apps that used HushMic by name,
-    /// and the microphone they hear now.
+    /// After Off or Quit, the apps that used HushMic by name, and the
+    /// microphone they hear now.
     #[test]
     fn off_or_quit_says_who_hears_the_microphone_directly() {
         crate::i18n::pin_english();
@@ -1414,7 +1026,7 @@ mod direct_after_tests {
         s.apps.using = vec![app(Some("Zoom")), app(None)];
         assert_eq!(
             super::direct_after(&s).unwrap(),
-            format!("Zoom and An app now hear {mic} directly, without noise suppression.")
+            format!("An app and Zoom now hear {mic} directly, without noise suppression.")
         );
         s.apps.using = vec![app(Some("Zoom")), app(Some("OBS")), app(Some("Discord"))];
         assert_eq!(
@@ -1437,6 +1049,22 @@ mod direct_after_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_with_no_name_comes_first() {
+        crate::i18n::pin_english();
+        let app = |name: Option<&str>| crate::appstate::AppRef {
+            id: name.unwrap_or("x").to_lowercase(),
+            name: name.map(str::to_owned),
+        };
+        let (zoom, teams, none) = (app(Some("Zoom")), app(Some("Teams")), app(None));
+        assert_eq!(name_apps([&none]), "An app");
+        assert_eq!(name_apps([&zoom, &teams]), "Zoom and Teams");
+        assert_eq!(name_apps([&zoom, &none]), "An app and Zoom");
+        assert_eq!(name_apps([&none, &zoom]), "An app and Zoom");
+        assert_eq!(name_apps([&none, &none]), "2 apps");
+        assert_eq!(name_apps([&zoom, &teams, &none]), "3 apps");
+    }
 
     #[test]
     fn mic_switch_notifications_name_both_microphones() {
@@ -1585,8 +1213,8 @@ mod tests {
             let chain = matches!(p, Problem::Failure | Problem::Flapping | Problem::Recovered);
             assert_eq!(p.slot() == Slot::Chain, chain, "{p:?}");
         }
-        // one chain per topic (UX panel round 2, A5): a microphone that
-        // leaves never replaces "No sound…", nor the default's notice
+        // one chain per topic: a microphone that leaves never replaces
+        // "No sound…", nor the default's notice
         let topic = |p: Problem| p.slot();
         assert_eq!(topic(Problem::MicFallback), topic(Problem::MicBack));
         assert_eq!(topic(Problem::Rerouted), topic(Problem::MicStuck));
@@ -1603,7 +1231,7 @@ mod tests {
             }
         }
         for slot in SLOTS {
-            assert_eq!(SLOTS[slot as usize], slot, "LAST_ID order");
+            assert_eq!(SLOTS[slot as usize], slot, "its own place");
         }
     }
 
@@ -1801,38 +1429,6 @@ mod tests {
         let mut f = FirstClose::default();
         assert!(f.closed(false, true));
         assert!(!f.closed(false, true));
-    }
-
-    #[test]
-    fn a_session_that_closes_or_goes_within_the_watch_is_a_logout() {
-        let run = |looks: &[SessionLook]| -> (bool, usize) {
-            let mut seen = 0;
-            let mut waits = 0;
-            let stays = watch_session(
-                || {
-                    seen += 1;
-                    looks
-                        .get(seen - 1)
-                        .cloned()
-                        .unwrap_or_else(|| looks.last().cloned().flatten())
-                },
-                |_| waits += 1,
-            );
-            (stays, waits)
-        };
-        let active = Some(("active".to_string(), true));
-        let full = (CLOSE_NOTICE_WATCH.as_millis() / WATCH_STEP.as_millis()) as usize;
-        // active throughout: stays, after the whole watch
-        assert_eq!(run(std::slice::from_ref(&active)), (true, full));
-        // closing after a second: a logout, told at once
-        let closing = Some(("closing".to_string(), true));
-        assert_eq!(run(&[active.clone(), active.clone(), closing]), (false, 2));
-        // gone
-        assert_eq!(run(&[active.clone(), None]), (false, 1));
-        // still there but no longer active at the end (another user's
-        // session in front): not now
-        let inactive = Some(("online".to_string(), false));
-        assert_eq!(run(&[inactive]), (false, full));
     }
 
     #[test]
@@ -2040,16 +1636,5 @@ mod tests {
         assert!(!g.on_respawn_at(t1));
         assert!(!g.on_respawn_at(t1 + Duration::from_secs(10)));
         assert!(g.on_respawn_at(t1 + Duration::from_secs(20)));
-    }
-
-    #[test]
-    fn a_body_is_plain_text_whether_or_not_the_server_reads_markup() {
-        let b = "Saved in you/A & <B>.";
-        assert_eq!(plain_body(b, true), "Saved in you/A &amp; &lt;B&gt;.");
-        assert_eq!(plain_body(b, false), b);
-        assert_eq!(
-            plain_body("Saved in Recordings/Cleaned.", true),
-            "Saved in Recordings/Cleaned."
-        );
     }
 }

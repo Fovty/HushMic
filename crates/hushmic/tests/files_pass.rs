@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The cleaning pass against an offline run of the same engine: one front
 //! is bit-exact; a seek front, a replaced front and the gap filling join
 //! with warmed-up sound; mono stored as stereo is cleaned once, and a
@@ -28,7 +31,8 @@ fn spec() -> Option<EngineSpec> {
 fn spec_of(model: &str) -> Option<EngineSpec> {
     let models = root().join("assets/models");
     let rt = root().join("assets/lib/libonnxruntime.so");
-    let ok = models.join("dpdfnet2_48khz_hr.onnx").exists() && rt.exists();
+    // HushMic brings no ONNX Runtime on Windows.
+    let ok = models.join("dpdfnet2_48khz_hr.onnx").exists() && (cfg!(windows) || rt.exists());
     if !ok {
         assert!(
             std::env::var("HUSHMIC_ASSERT_ASSETS").as_deref() != Ok("1"),

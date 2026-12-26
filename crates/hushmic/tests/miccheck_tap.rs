@@ -1,13 +1,16 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Mic check against a running chain: the engine meter flows, the tap
 //! delivers raw and clean pairs that line up at lag 0 after the fixed
 //! shift, the backend replays and switches sides, and nothing is left in
 //! the runtime dir afterwards.
 //!
 //! Needs a live PipeWire session with HushMic's chain on a virtual
-//! microphone that plays a known signal (the CI battery's setup). Gated:
-//! set HUSHMIC_E2E_METER to the chain's meter file and HUSHMIC_E2E_MIC to
-//! the microphone's node name; HUSHMIC_E2E_PASSTHROUGH=1 when the chain
-//! runs with HUSHMIC_DSP_TIER=passthrough (then clean equals raw).
+//! microphone that plays a known signal (as in CI). Gated: set
+//! HUSHMIC_E2E_METER to the chain's meter file and HUSHMIC_E2E_MIC to the
+//! microphone's node name; HUSHMIC_E2E_PASSTHROUGH=1 when the chain runs
+//! with HUSHMIC_DSP_TIER=passthrough (then clean equals raw).
 
 use hushmic::meter::{EngineMeter, MeterState};
 use hushmic::miccheck::{Command, Engine, EngineInfo, Listen, MicCheck, Phase, Setup, Source};

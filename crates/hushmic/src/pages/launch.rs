@@ -1,9 +1,12 @@
-//! Launch B: the window opens at once while HushMic starts, dark, with the
-//! Mark standing (its noise bars up). "Starting…" appears under it after
-//! 0.7 s if the start takes that long. When the start ends, the Mark
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The launch layer: the window opens at once while HushMic starts, dark,
+//! with the Mark standing (its noise bars up). "Starting…" appears under it
+//! after 0.7 s if the start takes that long. When the start ends, the Mark
 //! settles into the line (the same morph as the beam's impact, only when
-//! the start ends in filtering) and the page fades in underneath, usable
-//! at once. Skipped when HushMic is already running when the window opens.
+//! the start ends in filtering) and the page fades in underneath, usable at
+//! once. Skipped when HushMic is already running when the window opens.
 
 use eframe::egui::{self, pos2, vec2, LayerId, Order, Rect};
 

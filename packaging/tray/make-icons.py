@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Draw every HushMic icon from the F1 "Brighten" mark.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
+"""Draw every HushMic icon from its mark.
 
 The mark: grey noise bars that brighten towards one cyan line lying down
 after them. It comes in three cuts, each pixel-exact on its own grid:
@@ -8,8 +11,9 @@ after them. It comes in three cuts, each pixel-exact on its own grid:
   small    16-unit grid, three bars and the line (tray glyphs, small icons)
   micro    16-unit grid, two bars and the line (the 16 px app icon only)
 
-Writes the hicolor tree next to this script, replacing it whole once every
-file is drawn:
+Writes the hicolor tree (Linux) and the windows folder next to this script,
+each replaced whole once every file of it is drawn; `make-icons.py hicolor`
+or `make-icons.py windows` writes only that one. hicolor:
 
   <size>/apps/hushmic.png, scalable/apps/hushmic.svg
       The app icon: the mark on a dark tile. Its 256 px PNG is also copied
@@ -31,18 +35,28 @@ of the mark; also shown for an unplugged or silent microphone). Both tray sets p
 canvases with Breeze's margins, so the icon matches its neighbours in a
 Plasma panel and does not change size when the set changes.
 
+windows: the same five states for the taskbar, as .ico files that hold the
+glyph at every display scale from 100 to 400 %. Windows recolours nothing and
+its icons have no margin of their own, so the glyph fills the canvas, and the
+monochrome set comes in white (dark taskbar) and black (light taskbar):
+
+  hushmic-tray[-state].ico, hushmic-white[-state].ico, hushmic-black[-state].ico
+
 Every shape is a filled path: GTK fills every path when it recolours a
 symbolic icon (a stroke would turn into a blob), and Qt's SVG renderer has
 no masks, so the cut-outs are computed here.
 
 Needs: python3 with shapely (pip install shapely), and resvg
 (https://github.com/linebender/resvg) on PATH for the PNGs. The committed
-files came from shapely 2.2.0 and resvg 0.45.1; other versions draw the
-same icons but may not match them byte for byte.
+hicolor files came from shapely 2.2.0 and resvg 0.45.1; other versions draw
+the same icons but may not match them byte for byte.
 """
+import math
 import pathlib
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 
 from shapely.affinity import scale, translate
@@ -50,6 +64,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 ROOT = pathlib.Path(__file__).parent / "hicolor"
+WINDOWS = pathlib.Path(__file__).parent / "windows"
 WINDOW_ICON = pathlib.Path(__file__).parent.parent / "hushmic-256.png"
 
 # The design system's dark theme: the app icon's tile is always dark.
@@ -60,8 +75,8 @@ TRAY_INK, TRAY_ACCENT, TRAY_DANGER = "#9c9c9c", "#00b2ba", "#f0524a"
 TEXT, NEGATIVE = "#232629", "#da4453"
 
 # The cuts. Bars are fully rounded, 2 units wide unless `width` says
-# otherwise: (x, y, height, opacity). The opacities are F1's: the bars
-# brighten towards the line. `glow`: the blur of the app icon's line glow.
+# otherwise: (x, y, height, opacity). The bars brighten towards the line.
+# `glow`: the blur of the app icon's line glow.
 DISPLAY = dict(
     grid=24, glow=0.9,
     noise=[(2, 5, 14, .40), (5, 2, 20, .55), (8, 7, 10, .72), (11, 4.5, 15, .90)],
@@ -85,12 +100,12 @@ SMALL = dict(
     ring=((12.6, 12.6), 3.0, 1.6, 1.1),
 )
 MICRO = dict(grid=16, noise=[(2, 4, 8, .55), (5, 2, 12, .85)], line=(8, 7, 6))
-# The display cut hinted for the 64 px app icon, in px (1.5 px per unit):
-# the bars snap to whole pixels (gaps of 1 and 2 px for 1.5) and the whole
-# mark sits half a pixel low so the line fills whole rows.
 # The display cut at 1 px per unit (the 32 and 48 px app icons): the fourth
 # bar grows by one unit so both its ends land on whole pixels.
 DISPLAY_1PX = dict(DISPLAY, noise=DISPLAY["noise"][:3] + [(11, 4, 16, .90)])
+# The display cut hinted for the 64 px app icon, in px (1.5 px per unit):
+# the bars snap to whole pixels (gaps of 1 and 2 px for 1.5) and the whole
+# mark sits half a pixel low so the line fills whole rows.
 HINTED_64 = dict(
     grid=24, width=3, glow=1.35,
     noise=[(17, 22, 21, .40), (21, 17.5, 30, .55), (26, 25, 15, .72), (30, 21.25, 22.5, .90)],
@@ -136,6 +151,16 @@ SYMBOLIC_DIRS = {
     "24x24": (24, 4), "24x24@2": (24, 4),
     "scalable": (22, 3),
 }
+# Windows: 16 px times the display scales it offers (100, 125, 150, 175, 200,
+# 225, 250, 300, 350 and 400 %), and the colours of each set. White and black
+# are the text colours of its dark and its light taskbar, the red with each
+# the one Windows shows errors in there.
+WINDOWS_SIZES = [16, 20, 24, 28, 32, 36, 40, 48, 56, 64]
+WINDOWS_SETS = {
+    "tray": {"noise": TRAY_INK, "voice": TRAY_ACCENT, "neg": TRAY_DANGER},
+    "white": {"noise": "#ffffff", "voice": "#ffffff", "neg": "#ff99a4"},
+    "black": {"noise": "#1b1b1b", "voice": "#1b1b1b", "neg": "#c42b1c"},
+}
 
 
 # --- geometry -----------------------------------------------------------------
@@ -176,10 +201,13 @@ class Part:
     def __init__(self, geom, role, opacity=1.0, rect=None):
         self.geom, self.role, self.opacity, self.rect = geom, role, opacity, rect
 
-    def cut(self, hole):
+    def cut(self, hole, crumb=0):
         if not self.geom.intersects(hole):
             return self
-        return Part(self.geom.difference(hole), self.role, self.opacity)
+        rest = self.geom.difference(hole)
+        if crumb and hasattr(rest, "geoms"):
+            rest = unary_union([g for g in rest.geoms if g.area > crumb])
+        return Part(rest, self.role, self.opacity)
 
     def d(self, origin=0.0, unit=1.0):
         if self.rect is not None:
@@ -195,8 +223,8 @@ def bar(x, y, w, h, role, opacity):
 def mark(cut, state="", ramp=None, off=OFF):
     """The mark's parts in one tray state ("" is active)."""
     if state == "-bypass":
-        bars = cut["bypass"] if cut is SMALL else cut["noise"] + cut["bypass"]
-        parts = [bar(x, y, 2, h, "noise", o) for x, y, h, o in bars]
+        bars = cut["noise"] + cut["bypass"] if cut is DISPLAY else cut["bypass"]
+        parts = [bar(x, y, cut.get("width", 2), h, "noise", o) for x, y, h, o in bars]
         (cx, cy), outer, inner, gap = cut["ring"]
         ring = Point(cx, cy).buffer(outer, quad_segs=16).difference(
             Point(cx, cy).buffer(inner, quad_segs=16))
@@ -219,7 +247,7 @@ def mark(cut, state="", ramp=None, off=OFF):
         (a, b, w), (ga, gb, gw) = cut["slash"], cut["slash_gap"]
         gap = LineString([ga, gb]).buffer(gw / 2, cap_style="flat")
         slash = LineString([a, b]).buffer(w / 2, quad_segs=16)
-        return [p.cut(gap) for p in parts] + [Part(slash, "neg")]
+        return [p.cut(gap, cut.get("crumb", 0)) for p in parts] + [Part(slash, "neg")]
     if state == "-error":
         tri, stroke, gap = cut["badge"]
         (bx, by, bw, bh), (cx, cy, cr) = cut["bang"]
@@ -228,6 +256,41 @@ def mark(cut, state="", ramp=None, off=OFF):
         hole = Polygon(tri).buffer(gap / 2, quad_segs=16)
         return [p.cut(hole) for p in parts] + [Part(badge, "neg")]
     return parts
+
+
+def on_pixels(cut, size):
+    """`cut` drawn `size` px large, in px: the bars and the line snap to whole
+    pixels (at least one between two of them), or at 125 and 150 % each has a
+    blurred edge; the slash, the badge and the ring are only scaled. Crumbs the
+    slash would leave of a bar go: they look like dirt at these sizes."""
+    unit = size / cut["grid"]
+
+    def near(v):
+        return math.floor(v + 0.5)
+
+    width = near(2 * unit)
+    # an odd width sits half a pixel low, so that the line fills whole rows
+    centre = (size + width % 2) / 2
+
+    def bars(units):
+        out, free = [], 0
+        for x, _, h, o in units:
+            x, h = max(near(x * unit), free), near(h * unit)
+            h += (h - width) % 2 * (1 if centre + (h + 1) / 2 <= size - 1 else -1)
+            out.append((x, centre - h / 2, h, o))
+            free = x + width + 1
+        return out, free
+
+    def scaled(v):
+        return v * unit if isinstance(v, (int, float)) else type(v)(scaled(x) for x in v)
+
+    noise, free = bars(cut["noise"])
+    x, _, length = cut["line"]
+    left = max(near(x * unit), free)
+    shapes = {k: scaled(cut[k]) for k in ("slash", "slash_gap", "badge", "bang", "ring")}
+    return dict(shapes, grid=size, width=width, noise=noise, bypass=bars(cut["bypass"])[0],
+                crumb=2 * unit * unit,
+                line=(left, centre - width / 2, near((x + length) * unit) - left))
 
 
 # --- SVG ------------------------------------------------------------------------
@@ -266,9 +329,15 @@ def tray_svg(state, size):
     return svg(size, painted(parts, margin, unit, colours))
 
 
+def windows_svg(colours, state, size):
+    off = TRAY_OFF if colours is WINDOWS_SETS["tray"] else OFF
+    parts = mark(on_pixels(SMALL, size), state, TRAY_RAMP, off)
+    return svg(size, painted(parts, 0, 1, colours))
+
+
 def app_svg(size):
     """The app icon: a dark tile lit from the top, the mark at 56 %, and the
-    only glow of the system, on the line."""
+    only glow of the design, on the line."""
     inset, radius, cut, origin, unit = APP_SIZES[size]
     tile = size - 2 * inset
     edge = size / 256
@@ -305,31 +374,67 @@ def render(svg_text, png, tmp):
     subprocess.run(["resvg", str(src), str(png)], check=True)
 
 
+def ico(images):
+    """An .ico file of PNG images: (size, bytes) each."""
+    head, body = struct.pack("<3H", 0, 1, len(images)), b""
+    at = len(head) + 16 * len(images)
+    for size, png in images:
+        head += struct.pack("<4B2H2I", size % 256, size % 256, 0, 0, 1, 32, len(png), at + len(body))
+        body += png
+    return head + body
+
+
+def replace(tree, root):
+    if root.exists():
+        shutil.rmtree(root)
+    tree.rename(root)
+    print("wrote", root)
+
+
+def draw_hicolor(tmp):
+    tree = tmp / "hicolor"
+    for size in APP_SIZES:
+        render(app_svg(size), tree / f"{size}x{size}" / "apps" / "hushmic.png", tmp)
+    (tree / "scalable" / "apps").mkdir(parents=True)
+    (tree / "scalable" / "apps" / "hushmic.svg").write_text(app_svg(256))
+    for size in TRAY_SIZES:
+        for state in STATES:
+            render(tray_svg(state, size), tree / f"{size}x{size}" / "status" / f"hushmic-tray{state}.png", tmp)
+    for directory, (canvas, margin) in SYMBOLIC_DIRS.items():
+        out = tree / directory / "status"
+        out.mkdir(parents=True, exist_ok=True)
+        for state in STATES:
+            (out / f"hushmic-mono{state}-symbolic.svg").write_text(symbolic_svg(state, canvas, margin))
+    replace(tree, ROOT)
+    shutil.copyfile(ROOT / "256x256" / "apps" / "hushmic.png", WINDOW_ICON)
+
+
+def draw_windows(tmp):
+    tree = tmp / "windows"
+    tree.mkdir()
+    for name, colours in WINDOWS_SETS.items():
+        for state in STATES:
+            images = []
+            for size in WINDOWS_SIZES:
+                png = tmp / f"{name}{state}-{size}.png"
+                render(windows_svg(colours, state, size), png, tmp)
+                images.append((size, png.read_bytes()))
+            (tree / f"hushmic-{name}{state}.ico").write_bytes(ico(images))
+    replace(tree, WINDOWS)
+
+
 def main():
     if not shutil.which("resvg"):
         raise SystemExit("resvg not found on PATH (https://github.com/linebender/resvg)")
+    draw = {"hicolor": draw_hicolor, "windows": draw_windows}
+    sets = sys.argv[1:] or list(draw)
+    if not set(sets) <= set(draw):
+        raise SystemExit(f"which set? {' or '.join(draw)}")
     # draw into a fresh tree beside the old one and swap at the end, so a
     # failure halfway leaves the committed tree as it was
     with tempfile.TemporaryDirectory(dir=ROOT.parent) as tmp:
-        tmp = pathlib.Path(tmp)
-        tree = tmp / "hicolor"
-        for size in APP_SIZES:
-            render(app_svg(size), tree / f"{size}x{size}" / "apps" / "hushmic.png", tmp)
-        (tree / "scalable" / "apps").mkdir(parents=True)
-        (tree / "scalable" / "apps" / "hushmic.svg").write_text(app_svg(256))
-        for size in TRAY_SIZES:
-            for state in STATES:
-                render(tray_svg(state, size), tree / f"{size}x{size}" / "status" / f"hushmic-tray{state}.png", tmp)
-        for directory, (canvas, margin) in SYMBOLIC_DIRS.items():
-            out = tree / directory / "status"
-            out.mkdir(parents=True, exist_ok=True)
-            for state in STATES:
-                (out / f"hushmic-mono{state}-symbolic.svg").write_text(symbolic_svg(state, canvas, margin))
-        if ROOT.exists():
-            shutil.rmtree(ROOT)
-        tree.rename(ROOT)
-    shutil.copyfile(ROOT / "256x256" / "apps" / "hushmic.png", WINDOW_ICON)
-    print("wrote", ROOT)
+        for name in sets:
+            draw[name](pathlib.Path(tmp))
 
 
 if __name__ == "__main__":

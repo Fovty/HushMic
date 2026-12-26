@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A folder the document portal handed over (a sandbox's chosen folder)
 //! lives at `/run/user/UID/doc/ID/NAME` (`/run/flatpak/doc/ID/NAME` in a
 //! Flatpak): its ID means nothing to the user. The portal's
@@ -12,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// How long the portal may take to answer.
-#[cfg(not(test))]
+#[cfg(all(not(test), unix))]
 const LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The document ID of a path in the portal's mount, and the rest of the
@@ -133,7 +136,7 @@ fn ask(id: String) {
         });
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), unix))]
 fn lookup(id: &str) -> Option<PathBuf> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -147,9 +150,14 @@ fn lookup(id: &str) -> Option<PathBuf> {
     })
 }
 
-#[cfg(not(test))]
+/// There is no such portal here, nor a path that would ask for it.
+#[cfg(all(not(test), not(unix)))]
+fn lookup(_id: &str) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(all(not(test), unix))]
 async fn host_paths(id: &str) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
     let conn = zbus::Connection::session().await.ok()?;
     let docs = zbus::Proxy::new(
         &conn,
@@ -165,7 +173,7 @@ async fn host_paths(id: &str) -> Option<PathBuf> {
     if bytes.last() == Some(&0) {
         bytes.pop();
     }
-    (!bytes.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    (!bytes.is_empty()).then(|| crate::sys::path_from_bytes(bytes))
 }
 
 /// Tests: the portal's answer for `id`.
@@ -181,6 +189,7 @@ pub fn answered(id: &str, host: Option<&str>) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn portal_paths_are_told_by_their_mount() {
         assert_eq!(
@@ -202,6 +211,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_host_path_is_the_portals_answer_with_the_rest_below_it() {
         answered("a1", Some("/home/you/Musik"));

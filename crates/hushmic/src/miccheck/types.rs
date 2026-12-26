@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The contract between the Mic check page and its backend: what the page
 //! sends ([`Command`]), what it draws ([`View`]), and how the backend is
 //! set up ([`Setup`]). Plain data, serde-ready; a page test builds a
@@ -51,8 +54,9 @@ pub struct EngineInfo {
     /// restart): the take recorded before it is dropped.
     pub meter: Option<PathBuf>,
     /// The noise-removal settings in effect (AppState `sound.current`:
-    /// `model_id`, `attn_limit`). Strength is written live, without a new
-    /// chain, so a change here drops the take as a new chain does.
+    /// `model_id`, `attn_limit`). Another model drops the take, as a new
+    /// chain does. The strength is written to the running chain: the take
+    /// stays, and plays and shows as cleaned at the new one.
     pub model: String,
     pub strength_db: f32,
     /// The microphone feeding the chain: its PipeWire node name (for the
@@ -67,12 +71,12 @@ pub struct EngineInfo {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Setup {
     pub info: EngineInfo,
-    /// The page draws the columns: each new one wakes it. Live draws none
-    /// (its picture reads the engine meter itself), so only a changed
-    /// state wakes it there.
+    /// The page draws the columns: each new one wakes it. Live draws the
+    /// check's picture instead and asks for its own frames, so only a
+    /// changed state wakes it there.
     pub columns: bool,
     /// A replay plays the take once and ends (first run's "Play the last
-    /// 10 seconds", UX panel round 2 A3); Live's loops until Stop.
+    /// 10 seconds"); Live's loops until Stop.
     pub once: bool,
 }
 
@@ -146,7 +150,7 @@ pub enum PlaybackKind {
     Sequential,
 }
 
-/// The page's main state (appux's state table).
+/// The page's main state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     /// The chain or the tap is starting, or the capture is being
@@ -175,20 +179,20 @@ pub enum Blocker {
     /// No microphone feeds the chain.
     NoMicrophone,
     /// No tap and this PipeWire cannot stream a capture to a pipe: the
-    /// page explains; the tray's recording test still works.
+    /// page explains; `hushmic miccheck` still works.
     NeedsNewerPipewire,
 }
 
-/// A line above the timeline with one action (appux's edge states).
+/// A line above the timeline with one action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notice {
     /// "Noise suppression is off: both sides sound the same." [Turn it on]
     Bypass,
     /// "Muted: only the original has sound." [Unmute]
     Muted,
-    /// "Your settings changed. …" (microphone, model or strength changed
-    /// during a check; the take was dropped). Clears once the buffer
-    /// holds new audio.
+    /// "Your settings changed, so the last 10 seconds start over."
+    /// (another microphone, model or chain during a check: the take was
+    /// dropped). Clears once the buffer holds new audio.
     SettingsChanged,
 }
 

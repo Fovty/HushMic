@@ -1,7 +1,9 @@
-//! The kit's widgets, drawn to the app boards' CSS (`chrome.py` and the
-//! design system's `bundle.css`). Every control is a real egui widget: it
-//! takes keyboard focus, shows the focus ring on keyboard focus, and names
-//! itself for screen readers and UI tests.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The kit's widgets. Every control is a real egui widget: it takes keyboard
+//! focus, shows the focus ring on keyboard focus, and names itself for
+//! screen readers and UI tests.
 
 pub mod button;
 pub mod cards;
@@ -14,9 +16,9 @@ pub mod threshold;
 
 pub use button::{Button, ButtonSize, ButtonVariant};
 pub use cards::{
-    card_edge, card_fill_shape, chip, copy_chip, divider, figure, group, kbd, level_meter, link,
-    note, pick, step_dots, tick, GroupUi, NoteKind, PickBy, PickChoice, PickGroup, StepState,
-    PICK_SETTLE,
+    card_edge, card_fill_shape, chip, copy_chip, divider, figure, group, kbd, kbd_width,
+    level_meter, link, note, note_with, pick, step_dots, tick, GroupUi, NoteKind, PickBy,
+    PickChoice, PickGroup, StepState, PICK_SETTLE,
 };
 pub use choice::{Segmented, Strength};
 pub use rail::{Page, Rail, RailItem, RailResponse};
@@ -55,8 +57,6 @@ pub(crate) fn a11y(ctx: &egui::Context, id: Id, f: impl FnOnce(&mut egui::access
     ctx.accesskit_node_builder(id, f);
 }
 
-/// The focus ring: 2 px `focus-ring`, 2 px outside the control, following
-/// its radius (CSS `outline: 2px solid; outline-offset: 2px`).
 /// A highlighted row (pointer, keyboard highlight): the hover fill at `k`,
 /// and in light the edge that makes it read (`Palette::highlight_edge`).
 pub fn highlight(painter: &Painter, rect: Rect, radius: f32, pal: &Palette, k: f32) {
@@ -75,8 +75,8 @@ pub fn highlight(painter: &Painter, rect: Rect, radius: f32, pal: &Palette, k: f
 }
 
 /// A selected row, the current tab or the chosen option of a list: the
-/// selection's fill in its hairline, one model in both themes (UX panel
-/// round 2, A18; `Palette::selected_fill`).
+/// selection's fill in its hairline, one model in both themes
+/// (`Palette::selected_fill`).
 pub fn selected(painter: &Painter, rect: Rect, radius: f32, pal: &Palette) {
     painter.rect(
         rect,
@@ -87,6 +87,8 @@ pub fn selected(painter: &Painter, rect: Rect, radius: f32, pal: &Palette) {
     );
 }
 
+/// The focus ring: 2 px `focus-ring`, 2 px outside the control, following
+/// its radius (CSS `outline: 2px solid; outline-offset: 2px`).
 pub fn focus_ring(painter: &Painter, rect: Rect, radius: f32, pal_accent: Color32) {
     painter.rect_stroke(
         rect.expand(3.0),
@@ -264,6 +266,7 @@ mod pick_tests {
         t: f64,
         /// The microphones present now.
         names: Vec<&'static str>,
+        enabled: bool,
         ids: Vec<Id>,
         rects: Vec<Rect>,
     }
@@ -277,6 +280,7 @@ mod pick_tests {
                 group: Id::new("mics"),
                 t: 1.0,
                 names: NAMES.to_vec(),
+                enabled: true,
                 ids: vec![],
                 rects: vec![],
             }
@@ -291,10 +295,10 @@ mod pick_tests {
                 ..Default::default()
             };
             let (mut out, mut ids, mut rects) = ((None, 0), vec![], vec![]);
-            let (group, names) = (self.group, self.names.clone());
+            let (group, names, on) = (self.group, self.names.clone(), self.enabled);
             let _ = self.ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let mut g = PickGroup::begin(ui, group, &names, selected);
+                    let mut g = PickGroup::begin(ui, group, &names, selected).enabled(on);
                     for (i, n) in names.iter().enumerate() {
                         let r = g.pick(ui, i, n, "");
                         ids.push(r.id);
@@ -405,17 +409,91 @@ mod pick_tests {
         assert_eq!(l.focused(), Some(0), "focus followed");
     }
 
+    /// The pointer's button, down or up over `at`.
+    fn button(at: Pos2, pressed: bool) -> Vec<Event> {
+        vec![Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn a_disabled_group_takes_nothing() {
+        let mut l = List::new();
+        l.frame(vec![], 1);
+        l.frame(key(Key::Tab), 1);
+        l.frame(vec![], 1);
+        l.frame(key(Key::ArrowDown), 1);
+        assert_eq!(l.frame(vec![], 1).1, 2, "ahead of the daemon");
+        // the highlight goes back to what is chosen, the keyboard lets go
+        l.enabled = false;
+        assert_eq!(l.frame(vec![], 1), (None, 1));
+        l.frame(vec![], 1);
+        assert_eq!(l.focused(), None);
+        for k in [Key::ArrowDown, Key::Space, Key::Enter] {
+            assert_eq!(l.frame(key(k), 1), (None, 1), "{k:?}");
+        }
+        let at = l.rects[3].center();
+        l.frame(vec![Event::PointerMoved(at)], 1);
+        for pressed in [true, false] {
+            assert_eq!(l.frame(button(at, pressed), 1), (None, 1));
+        }
+        // Tab goes past it
+        l.frame(key(Key::Tab), 1);
+        l.frame(vec![], 1);
+        let past = l.ctx.memory(|m| m.focused());
+        assert!(past.is_some() && l.focused().is_none(), "{past:?}");
+        // and it takes a choice again once it can
+        l.enabled = true;
+        l.frame(vec![], 1);
+        l.frame(button(at, true), 1);
+        let (c, _) = l.frame(button(at, false), 1);
+        assert_eq!(c.map(|c| c.index), Some(3));
+    }
+
+    /// The name leaves room for the word at the end of its line. In a narrow
+    /// window a long word gets a line of its own.
+    #[test]
+    fn a_state_never_lies_over_the_name() {
+        let ctx = egui::Context::default();
+        super::super::install(&ctx, super::super::Theme::Dark);
+        let lines = |width: f32, state: &str| {
+            let mut height = 0.0;
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700.0, 500.0))),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let room = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 400.0));
+                        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                        let mut g = PickGroup::begin(&ui, Id::new("ways"), &["way"], 0);
+                        let name = "HushMic microphone (recommended)";
+                        let r = g.pick_with_state(&mut ui, 0, name, Some(state), "One line.");
+                        height = r.rect.height();
+                    });
+                });
+            }
+            // 20 a line of the name, 18 one of the word's, 2 before each part
+            height - (1.0 + 12.0 + 2.0 + 18.0 + 12.0 + 1.0)
+        };
+        assert_eq!(lines(600.0, "Not installed"), 20.0, "both on one line");
+        assert_eq!(lines(320.0, "Not installed"), 40.0, "the name breaks");
+        let long = "Noch nicht installiert";
+        assert_eq!(lines(600.0, long), 20.0);
+        assert_eq!(lines(320.0, long), 20.0 + 20.0, "the word is under it");
+        assert_eq!(lines(260.0, long), 40.0 + 20.0);
+    }
+
     #[test]
     fn a_click_chooses_at_once() {
         let mut l = List::new();
         l.frame(vec![], 0);
         let at = l.rects[2].center();
-        let button = |pressed| Event::PointerButton {
-            pos: at,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
+        let button = |pressed| button(at, pressed).remove(0);
         l.frame(vec![Event::PointerMoved(at)], 0);
         l.frame(vec![button(true)], 0);
         let (c, _) = l.frame(vec![button(false)], 0);

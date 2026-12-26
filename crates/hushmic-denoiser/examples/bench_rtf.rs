@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Real-time-factor probe: p95 per-hop inference cost against the 10 ms
 //! budget. Dev tool; set HUSHMIC_MODEL_PATH (and ORT_DYLIB_PATH unless the
 //! repo's bundled runtime is provisioned).

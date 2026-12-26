@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Dev probe: per-hop cost of the quality model alone, of the light model
 //! alone, and of both alternating every hop (the adaptive engine's trial
 //! and warm-up phases). Set HUSHMIC_MODEL_DIR (and ORT_DYLIB_PATH unless the

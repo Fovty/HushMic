@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 """Rebuild the README demo clips from their public sources.
 
 Downloads the voice + noise sources documented in ASSETS.md, mixes them at the

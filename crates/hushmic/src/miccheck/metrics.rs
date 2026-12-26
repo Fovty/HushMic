@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Honest, alignment-free sample indicators (raw vs filtered 10 s buffers).
 //!
 //! Mic check without the plugin's tap records two INDEPENDENT `pw-record`
@@ -70,7 +73,7 @@ const SPEECH_TOP_FRAC: f32 = 0.30;
 /// DYNAMIC-RANGE heuristic, not a voicing detector: it rejects steady noise,
 /// but intermittent voice-band sources with pauses (keyboard typing, music,
 /// a TV) can still pass and be labelled "voice". Hardening it needs a real
-/// voicing feature tuned on real audio, deferred as a future improvement.
+/// voicing feature tuned on real audio.
 const MIN_SPEECH_DYNAMICS_DB: f32 = 10.0;
 /// Fewer than ~2 s of audio: nothing is reportable.
 const MIN_FRAMES: usize = 40;

@@ -1,5 +1,7 @@
 # Running without a tray icon
 
+This page is about Linux. On Windows there is no service: `hushmic --headless` and `hushmic config set tray false` work there too, and **Start HushMic when you sign in** is in Settings.
+
 ```bash
 hushmic --headless
 ```

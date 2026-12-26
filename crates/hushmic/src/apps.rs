@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Which apps record what: the apps using HushMic (for the Live page's "in
 //! a call" and first run's "Firefox is using HushMic."), and the apps that
 //! record the microphone HushMic cleans directly (the "Direct mic" notice).
@@ -448,7 +451,7 @@ pub fn playing(writers: &[Reader], ours: &dyn Fn(&Reader) -> bool, names: &Names
 }
 
 /// The apps' capture streams among `readers`, running or corked: what Off
-/// moves off HushMic (UX panel A1).
+/// moves off HushMic.
 pub fn app_streams(readers: &[Reader], ours: &dyn Fn(&Reader) -> bool) -> Vec<StreamNode> {
     readers
         .iter()
@@ -457,11 +460,11 @@ pub fn app_streams(readers: &[Reader], ours: &dyn Fn(&Reader) -> bool) -> Vec<St
         .collect()
 }
 
-/// Which streams to move back onto HushMic now it is on again (UX panel
-/// A1): of those Off moved off it (`moved`), the ones still in the graph
-/// (`streams`: the same node of the same app) that record something else
-/// than HushMic (`on_hushmic`). Never another stream: an app that chose
-/// the raw microphone itself stays on it. Pure.
+/// Which streams to move back onto HushMic now it is on again: of those
+/// Off moved off it (`moved`), the ones still in the graph (`streams`: the
+/// same node of the same app) that record something else than HushMic
+/// (`on_hushmic`). Never another stream: an app that chose the raw
+/// microphone itself stays on it. Pure.
 pub fn to_return(
     moved: &[StreamNode],
     streams: &[StreamNode],
@@ -529,6 +532,17 @@ impl DirectWatch {
                 follows_default: r.target.is_none(),
             });
         }
+        self.settle(seen, hidden, now)
+    }
+
+    /// The same for the apps that record it now (`seen`, each once): on
+    /// Windows the sound process says which they are.
+    pub fn settle(
+        &mut self,
+        seen: Vec<DirectUse>,
+        hidden: &dyn Fn(&str) -> bool,
+        now: Instant,
+    ) -> Vec<DirectUse> {
         self.since
             .retain(|id, _| seen.iter().any(|d| &d.app.id == id));
         for d in &seen {
@@ -543,6 +557,43 @@ impl DirectWatch {
             .filter(|d| !hidden(&d.app.id))
             .collect()
     }
+
+    /// When an app that is seen but not named yet is to be named, if it goes
+    /// on.
+    pub fn decides_after(&self, now: Instant) -> Option<Instant> {
+        let at = self.since.values().map(|t| *t + DIRECT_AFTER);
+        at.filter(|at| *at > now).min()
+    }
+}
+
+/// The id of a program on Windows, from its file's name: "My Recorder.exe"
+/// is "my_recorder".
+pub fn id_of_program(file: &str) -> String {
+    let file = file.to_lowercase();
+    let name = clean(file.strip_suffix(".exe").unwrap_or(&file), MAX_ID);
+    name.split_whitespace().collect::<Vec<_>>().join("_")
+}
+
+/// The programs the Windows sound process names, one entry per app (several
+/// processes of a browser are one).
+pub fn of_users(users: &[hushmic_live::proto::User]) -> Vec<AppRef> {
+    let mut out: Vec<AppRef> = Vec::new();
+    for u in users {
+        let id = match id_of_program(&u.id) {
+            none if none.is_empty() => format!("pid-{}", u.pid),
+            id => id,
+        };
+        // Its own name, else its file's.
+        let name = [u.name.as_deref(), Some(u.id.as_str())]
+            .into_iter()
+            .flatten()
+            .map(|n| clean(n, MAX_NAME))
+            .find(|n| !n.is_empty());
+        if !out.iter().any(|o| o.id == id) {
+            out.push(AppRef { id, name });
+        }
+    }
+    out
 }
 
 /// `pid` is this process or one of its descendants (the window, and the
@@ -631,8 +682,39 @@ mod tests {
         }
     }
 
-    /// UX panel A1: Off remembers the apps' streams on HushMic, corked
-    /// ones too, never meters or stages.
+    #[test]
+    fn the_programs_of_the_sound_process_are_apps() {
+        let user = |pid, id: &str, name: Option<&str>| hushmic_live::proto::User {
+            pid,
+            id: id.into(),
+            name: name.map(str::to_string),
+        };
+        let apps = of_users(&[
+            user(1, "chrome", Some("Google Chrome")),
+            user(2, "chrome", Some("Google Chrome")),
+            user(3, "my  recorder", None),
+            user(4, "", None),
+        ]);
+        let shown: Vec<_> = apps
+            .iter()
+            .map(|a| (a.id.as_str(), a.name.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("chrome", Some("Google Chrome")),
+                ("my_recorder", Some("my recorder")),
+                ("pid-4", None)
+            ]
+        );
+        // As a user may type it.
+        for typed in ["My  Recorder.EXE", "my recorder", "my_recorder"] {
+            assert_eq!(id_of_program(typed), "my_recorder");
+        }
+    }
+
+    /// Off remembers the apps' streams on HushMic, corked ones too, never
+    /// meters or stages.
     #[test]
     fn off_remembers_the_apps_streams_on_hushmic() {
         let zoom = Reader {
@@ -662,9 +744,8 @@ mod tests {
         assert_eq!(ids, vec![41, 42]);
     }
 
-    /// UX panel A1: On moves back exactly the streams Off moved that are
-    /// still there and not back yet; never another stream, never a
-    /// reused node id.
+    /// On moves back exactly the streams Off moved that are still there and
+    /// not back yet; never another stream, never a reused node id.
     #[test]
     fn on_moves_back_only_what_off_moved() {
         let zoom = node(41, "zoom_capture", 7);
@@ -683,8 +764,8 @@ mod tests {
         let reused = node(41, "obs_capture", 12);
         assert_eq!(to_return(&moved, &[reused, teams.clone()], &[]), vec![42]);
         assert!(to_return(&[], &graph, &[]).is_empty());
-        // a native stream's process known only by its serial on one side
-        // (A107 SF-A1): the serial says it is the same stream
+        // a native stream's process known only by its serial on one side:
+        // the serial says it is the same stream
         let native = |pid| StreamNode {
             pid,
             serial: Some(500),
@@ -965,6 +1046,7 @@ mod tests {
         assert!(!is_ours(&theirs));
     }
 
+    #[cfg(unix)]
     #[test]
     fn our_own_process_is_ours() {
         assert!(is_own_pid(std::process::id()));

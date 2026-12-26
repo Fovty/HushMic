@@ -1,0 +1,7 @@
+HushMic can play the cleaned sound into VB-CABLE, the virtual audio cable
+by VB-Audio Software. VB-CABLE is not part of HushMic and has its own terms.
+
+The origin of VB-CABLE: www.vb-cable.com
+VB-CABLE is a donationware, all participations are welcome.
+
+Copyrights V.Burel 2010-2024 All rights reserved

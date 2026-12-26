@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The speakers cleaner's decisions, kept pure: from the saved settings,
 //! one graph snapshot and whether the chain process lives, what to do
 //! (start, restart onto another output, stop, nothing). The owner

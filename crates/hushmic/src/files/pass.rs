@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The cleaning pass: the whole file once, at full strength, into the
 //! cache. Every strength, the hold and Save are mixes of this pass and the
 //! original, so one pass serves them all.
@@ -21,7 +24,7 @@
 
 use super::cache::Cache;
 use super::decode::{DecodeError, Decoder, Info, Via};
-use super::engine::EngineSpec;
+use super::engine::{EngineSpec, NoEngine};
 use super::picture;
 use super::resample::{converted_len, Converter};
 use crate::miccheck::spectrum::ROWS;
@@ -195,7 +198,7 @@ pub struct Pass {
 pub enum PassError {
     Decode(DecodeError),
     Cache(std::io::Error),
-    Engine(String),
+    Engine(NoEngine),
 }
 
 impl std::fmt::Display for PassError {
@@ -310,7 +313,7 @@ impl Pass {
         let read = std::thread::Builder::new()
             .name("hushmic-file-read".into())
             .spawn(move || full_read(&sh))
-            .map_err(|e| PassError::Engine(e.to_string()))?;
+            .map_err(|e| PassError::Engine(NoEngine::Failed(e.to_string())))?;
         shared.threads.lock().unwrap().push(read);
         spawn_front(&shared, 0, Kind::Seek);
         Ok(Pass { shared })
@@ -424,11 +427,15 @@ pub fn clean_more(
     let mut out = Vec::with_capacity(tracks.len());
     for &k in tracks {
         let dir = super::cache::track_dir(cache_dir, k);
+        let failed = |e: &dyn std::fmt::Display| {
+            let what = format_args!("sound track {}: {e}", k + 1);
+            eprintln!("[hushmic] {}", super::about(path, what));
+        };
         let (tx, rx) = channel();
         let pass = match Pass::start_track(path, ffmpeg, spec.clone(), &dir, k, tx) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("[hushmic] {}: sound track {}: {e}", path.display(), k + 1);
+                failed(&e);
                 out.push(None);
                 continue;
             }
@@ -445,7 +452,7 @@ pub fn clean_more(
                 Ok(Event::Damaged(f)) => damaged = Some(f),
                 Ok(Event::Done) => break damaged.or(length),
                 Ok(Event::Failed(e)) => {
-                    eprintln!("[hushmic] {}: sound track {}: {e}", path.display(), k + 1);
+                    failed(&e);
                     break None;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -605,7 +612,7 @@ fn render(
     let cache = sh.cache.read().unwrap().clone();
     let mut conv = Converter::new(sh.rate, RATE, stored).ok_or("no converter for this rate")?;
     let mut engines = (0..stored)
-        .map(|_| sh.spec.build())
+        .map(|_| sh.spec.build().map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let latency = engines[0].denoiser().latency_samples() as u64;
     // Frames fed to the engines, and given back (after the latency).

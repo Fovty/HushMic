@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! While the session manager does not answer, every PipeWire tool the
 //! daemon could call hangs. The daemon's loop must not: a mute lands in the
 //! chain's control file and is answered at once, `status` answers, and the
 //! tick keeps exactly one graph read out instead of piling them up. The
 //! real binary (`--headless`) against stand-in PipeWire tools that hang
 //! while a flag file exists; its own test binary.
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

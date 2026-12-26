@@ -1,13 +1,18 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A stuck loop and a client that keeps asking (a status bar polling
 //! `hushmic status`): the answers waited for on threads of their own stay
 //! within `MAX_WAITING`, a request past that hears "busy" at once, and the
 //! ones waited for still hear "did not answer in time". Its own test
 //! binary, so no other test's threads are counted.
 
+#![cfg(unix)]
+
 use hushmic::control::{self, ControlReq};
 use hushmic::lock;
+use hushmic::sys::net::Stream;
 use std::io::{BufRead, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,7 +40,7 @@ fn until(what: &str, holds: impl Fn() -> bool) {
 
 /// One request, and the line it is answered with.
 fn ask(path: &Path, line: &str) -> String {
-    let mut c = UnixStream::connect(path).unwrap();
+    let mut c = Stream::connect(path).unwrap();
     c.write_all(line.as_bytes()).unwrap();
     // the held request keeps its own handle on the connection:
     // the answer's line, not the end of the stream

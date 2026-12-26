@@ -1,11 +1,14 @@
-//! The painters: the Mark, the Live picture (AppLive), the Mic check
-//! timeline (AppTake), Shortcuts' key diagrams, and the light layer over the
-//! window (lit edge, beam).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The painters: the Mark, the Live picture, the Mic check timeline,
+//! Shortcuts' key diagrams, and the light layer over the window (lit edge,
+//! beam).
 //!
-//! Everything maps onto egui primitives as appart drew it for the boards:
-//! flat rects and convex polygons, mesh strips with per-vertex colour for
-//! colour that changes along a line, textures made once at start-up and
-//! drawn stretched, tinted and (in dark) additive. No blur, no filters.
+//! Everything maps onto egui primitives: flat rects and convex polygons,
+//! mesh strips with per-vertex colour for colour that changes along a line,
+//! textures made once at start-up and drawn stretched, tinted and (in dark)
+//! additive. No blur, no filters.
 
 pub mod clips;
 pub mod keys;
@@ -18,7 +21,7 @@ pub mod tex;
 
 use eframe::egui::{epaint::Vertex, pos2, Color32, Mesh, Pos2, Rect, TextureId};
 
-/// sRGB-space mix with rounding, as AppFx's `mix()` + `rgba()`.
+/// sRGB-space mix with rounding.
 pub fn mix(a: Color32, b: Color32, k: f32) -> Color32 {
     let k = k.clamp(0.0, 1.0);
     let [ar, ag, ab, aa] = a.to_srgba_unmultiplied();
@@ -38,7 +41,7 @@ pub fn snap(x: f32, ppp: f32) -> f32 {
 }
 
 /// A horizontal band `[x0, x1] × [y0, y1]` whose colour changes along x:
-/// one mesh strip, `step` points per segment (AppFx `sliceLine`).
+/// one mesh strip, `step` points per segment.
 pub fn band(x0: f32, x1: f32, y0: f32, y1: f32, step: f32, col: impl Fn(f32) -> Color32) -> Mesh {
     let mut m = Mesh::default();
     if x1 <= x0 {
@@ -59,12 +62,10 @@ pub fn band(x0: f32, x1: f32, y0: f32, y1: f32, step: f32, col: impl Fn(f32) -> 
     m
 }
 
-// The lit line's glow, as the round-3 rules sheet drew it (adopted
-// 2026-11-05; design/v1-ux3/NOTES-3b.md, "Glow (adopted)"): an 8 px band
-// blurred by a Gaussian of σ 3.5 px across the line, 0.337 at the line,
-// half strength 5.1 px off it; its start a blurred edge centred 4 px before
-// the line's first pixel. First run's picture and the replay's take draw
-// the same glow.
+// The lit line's glow: an 8 px band blurred by a Gaussian of σ 3.5 px across
+// the line, 0.337 at the line, half strength 5.1 px off it; its start a
+// blurred edge centred 4 px before the line's first pixel. First run's
+// picture and the replay's take draw the same glow.
 
 /// The glow's strength: the [`glow_profile`] texture (peak 0.747) drawn at
 /// this, so 0.337 at the line.
@@ -74,8 +75,7 @@ pub const GLOW_HALF: f32 = 13.0;
 /// The glow is drawn from this far before the line's first pixel, where its
 /// cap ([`glow_cap`]) is down to 0.011: across the 8 px clear zone after
 /// the Mark and 4 px over the Mark's right edge, at most 0.126 of the cap
-/// there (about 4 % at the line), so it can't be seen, as the sheet drew
-/// it.
+/// there (about 4 % at the line), so it can't be seen.
 pub const GLOW_CAP: f32 = 12.0;
 /// σ 3.5 px, times √2 (the erf's scale).
 const GLOW_S: f32 = 3.5 * std::f32::consts::SQRT_2;
@@ -213,8 +213,8 @@ mod glow_tests {
     use super::*;
 
     #[test]
-    fn the_glow_is_the_rules_sheets() {
-        // across the line, as measured from the sheet (NOTES-3b)
+    fn the_glow_is_the_designs() {
+        // across the line, as measured from the design
         for (d, want) in [
             (0.0, 0.337),
             (2.0, 0.303),

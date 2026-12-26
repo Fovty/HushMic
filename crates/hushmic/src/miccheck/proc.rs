@@ -1,34 +1,23 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The PipeWire tools Mic check runs: recorders, the keep-alive consumer
 //! and the players. Every child is bound to the thread that spawned it
 //! (PR_SET_PDEATHSIG) and reaped by it.
 
+use crate::sys::{spawn_bound, End};
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// Kill the child when the spawning thread dies (thread-scoped, see the
-/// controller's note on PR_SET_PDEATHSIG).
-pub fn pdeathsig(c: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: prctl is async-signal-safe; nothing else runs in the hook.
-    unsafe {
-        c.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
+/// HushMic's virtual microphone.
+pub const HUSHMIC_NODE: &str = "hushmic_source";
 
 /// SIGTERM (pw-cat drains cleanly), a bounded wait, then SIGKILL.
 pub fn stop_child(c: &mut Child) {
-    // SAFETY: plain kill(2) on our own unreaped child.
-    unsafe {
-        libc::kill(c.id() as libc::pid_t, libc::SIGTERM);
-    }
+    crate::sys::ask_to_end(c);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match c.try_wait() {
@@ -103,8 +92,7 @@ pub fn spawn_record_pipe(node: &str, purpose: Purpose) -> io::Result<Child> {
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
-    pdeathsig(&mut c);
-    c.spawn()
+    spawn_bound(&mut c, End::Asked)
 }
 
 /// The keep-alive consumer: records `node` into /dev/null so PipeWire
@@ -132,8 +120,7 @@ pub fn spawn_keep_alive(node: &str) -> io::Result<Child> {
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null());
-    pdeathsig(&mut c);
-    c.spawn()
+    spawn_bound(&mut c, End::Asked)
 }
 
 /// Whether this pw-cat's help lists `flag` (asked once per process).
@@ -218,8 +205,7 @@ pub fn spawn_feed_as(purpose: Purpose, channels: usize) -> io::Result<Child> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    pdeathsig(&mut c);
-    c.spawn()
+    spawn_bound(&mut c, End::Asked)
 }
 
 /// Play a WAV file (the restart fallback).
@@ -240,8 +226,7 @@ pub fn spawn_play_as(path: &Path, purpose: Purpose) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    pdeathsig(&mut c);
-    c.spawn()
+    spawn_bound(&mut c, End::Asked)
 }
 
 /// Write mono 48 kHz f32 `samples` as a private WAV file (0600).
@@ -252,14 +237,8 @@ pub fn write_wav(path: &Path, samples: &[f32]) -> io::Result<()> {
 /// Write 48 kHz f32 frames of `channels` (interleaved) as a private WAV
 /// file (0600).
 pub fn write_wav_as(path: &Path, samples: &[f32], channels: usize) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let _ = std::fs::remove_file(path);
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+    let file = crate::sys::create_private(path)?;
     let spec = hound::WavSpec {
         channels: channels as u16,
         sample_rate: 48_000,

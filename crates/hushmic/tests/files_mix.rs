@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! One pass serves every strength: the Maximum pass mixed with the original
 //! equals the engine run at Gentle, Medium and Strong, to float rounding.
 //! Self-skips without the repo's models (scripts/setup-assets.sh), unless
@@ -32,7 +35,8 @@ fn render(spec: &EngineSpec, x: &[f32], attn_db: Option<f32>) -> Vec<f32> {
 fn the_maximum_pass_mixed_with_the_original_is_every_strength() {
     let models = root().join("assets/models");
     let rt = root().join("assets/lib/libonnxruntime.so");
-    if !(models.join("dpdfnet2_48khz_hr.onnx").exists() && rt.exists()) {
+    // HushMic brings no ONNX Runtime on Windows.
+    if !(models.join("dpdfnet2_48khz_hr.onnx").exists() && (cfg!(windows) || rt.exists())) {
         assert!(
             std::env::var("HUSHMIC_ASSERT_ASSETS").as_deref() != Ok("1"),
             "assets missing"

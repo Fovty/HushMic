@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A notification's actions, round trip on a PRIVATE session bus: the
 //! actions go out with the notification, and the server's `ActionInvoked`,
 //! sent to the connection that sent the notification (as GNOME does), comes
@@ -6,6 +9,7 @@
 //!
 //! Its own test binary: the bus address and the notification chains are
 //! process-global.
+#![cfg(unix)]
 
 use hushmic::notify::{self, Slot};
 use std::collections::HashMap;

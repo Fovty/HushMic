@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The window's view of the daemon. One snapshot type, [`AppState`], that
 //! the daemon pushes over the control socket's `watch` channel whenever
 //! anything in it changes, and the requests, [`Action`], the window sends
 //! back on ordinary one-shot control connections. Pure data: the daemon
 //! fills it from the state its main loop owns, the window renders it, and
-//! [`mock`] builds every board state for UI work without a daemon.
+//! [`mock`] builds the window's states for UI work without a daemon.
 //!
 //! Wire stability: every struct reads with `#[serde(default)]` and unknown
 //! fields are ignored, so a field added later never breaks a reader built
@@ -15,6 +18,7 @@ use crate::config::{Appearance, HiddenNotice, Inference, TrayIcon};
 use crate::controller::{RunMode, LIGHT_MODEL};
 use crate::diagnostics::EngineTier;
 use crate::shortcuts::Action as ShortcutAction;
+use hushmic_live::proto::{Fault, Output, Outputs};
 use serde::{Deserialize, Serialize};
 
 pub mod mock;
@@ -46,6 +50,9 @@ pub struct AppState {
     /// Whether HushMic has an icon in the panel.
     pub tray: TrayHost,
     pub pipewire: PipeWireState,
+    /// Windows: the ways the cleaned voice can take to other programs.
+    #[serde(skip_serializing_if = "nothing_known")]
+    pub outputs: Outputs,
     /// The window's own state, kept by the daemon across window re-creation
     /// and restarts.
     pub ui: UiState,
@@ -63,7 +70,11 @@ pub struct AppState {
     pub ask: Option<Ask>,
 }
 
-/// What the daemon has the window ask before it acts (UX panel A3).
+fn nothing_known(o: &Outputs) -> bool {
+    *o == Outputs::default()
+}
+
+/// What the daemon has the window ask before it acts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ask {
@@ -78,6 +89,30 @@ pub struct DaemonInfo {
     /// Started with `--headless` (the systemd unit): no tray this run.
     pub headless: bool,
     pub flatpak: bool,
+    /// The system it runs on. The window goes by this, not by its own
+    /// build, so each system's pages can be drawn and tested on the other.
+    #[serde(skip_serializing_if = "Platform::is_linux")]
+    pub platform: Platform,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    #[default]
+    Linux,
+    Windows,
+}
+
+impl Platform {
+    /// The one this program was built for.
+    pub const HERE: Platform = match cfg!(windows) {
+        true => Platform::Windows,
+        false => Platform::Linux,
+    };
+
+    fn is_linux(&self) -> bool {
+        *self == Platform::Linux
+    }
 }
 
 /// The four states of the microphone HushMic offers.
@@ -168,6 +203,15 @@ pub struct Engine {
     /// The last start failure, in English (for diagnostics; the window
     /// words the state itself). Cleared when the chain comes up.
     pub error: Option<String>,
+    /// Windows: what keeps HushMic from working, as the sound process or the
+    /// look at the devices found it. None: nothing, or nothing known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<Fault>,
+    /// Windows: what keeps HushMic from hearing the user, however the way to
+    /// the other programs stands: `fault` says that one first. None: it
+    /// hears them, or nothing is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deaf: Option<Fault>,
     /// The chain keeps restarting: from the moment the daemon says so
     /// (the flapping notification) until it has been stable for a while,
     /// or fails outright instead.
@@ -177,9 +221,10 @@ pub struct Engine {
     /// notification waits until it has been stable a while). It only grows,
     /// so a change while the window is open is a new recovery.
     pub recovered: u64,
-    /// The running chain's engine-meter file (M2), which the window maps
+    /// The running chain's engine-meter file, which the window maps
     /// read-only while visible; None without a chain or a meter. A new
-    /// path is a new chain.
+    /// path is a new chain. (On Windows it is there as soon as the sound
+    /// process runs, with a microphone or without.)
     pub meter: Option<String>,
     /// While an app uses HushMic: the CLOCK_MONOTONIC ms before which the
     /// meter's hops reached no app (the engine also runs for Mic check or a
@@ -267,6 +312,9 @@ pub struct Sound {
     /// The noise gate, and its threshold (dBFS, kept while it is off).
     pub noise_gate: bool,
     pub noise_gate_level: f32,
+    /// Windows: the microphone without its maker's effects.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub raw: bool,
 }
 
 impl Sound {
@@ -278,6 +326,7 @@ impl Sound {
             model_id: model_id.to_string(),
             noise_gate: false,
             noise_gate_level: crate::config::NOISE_GATE_LEVEL,
+            raw: false,
         }
     }
 
@@ -285,6 +334,11 @@ impl Sound {
     pub fn gate(mut self, on: bool, level: f32) -> Self {
         self.noise_gate = on;
         self.noise_gate_level = level;
+        self
+    }
+
+    pub fn raw(mut self, on: bool) -> Self {
+        self.raw = on;
         self
     }
 }
@@ -454,12 +508,12 @@ pub struct AppsState {
     /// there are any; first run names the first one.
     pub using: Vec<AppRef>,
     /// Apps recording the microphone HushMic cleans, directly, for some
-    /// seconds. The window no longer warns about them (round 3b); the
-    /// snapshot and `status --json` keep them. Notices hidden with
-    /// `hushmic notice hide` are left out; see [`Prefs::hidden_notices`].
+    /// seconds. The window no longer warns about them; the snapshot and
+    /// `status --json` keep them. Notices hidden with `hushmic notice hide`
+    /// are left out; see [`Prefs::hidden_notices`].
     pub direct: Vec<DirectUse>,
-    /// "Use as default microphone", the setting. It stays on when the user
-    /// moves the default away (see `default_released`).
+    /// "Use HushMic as the default microphone", the setting. It stays on
+    /// when the user moves the default away (see `default_released`).
     pub set_default: bool,
     /// Whether HushMic may change the default here (a sandbox without the
     /// permission: the switch hides).
@@ -489,7 +543,7 @@ pub struct AppRef {
 pub struct DirectUse {
     pub app: AppRef,
     /// The app records whatever the system default is, so turning on "Use
-    /// as default microphone" moves it to HushMic at once.
+    /// HushMic as the default microphone" moves it to HushMic at once.
     pub follows_default: bool,
 }
 
@@ -504,6 +558,9 @@ pub enum ShortcutsBackend {
     /// KDE's own shortcut service (Plasma before 6.4): the keys are set in
     /// System Settings.
     KdeService,
+    /// Windows: HushMic keeps the keys itself, and the window sets them
+    /// ([`Action::SetShortcut`]).
+    App,
     /// No shortcuts on this desktop.
     Unsupported,
 }
@@ -519,6 +576,8 @@ pub enum Keys {
     NotSet,
     /// The desktop's own text ("Ctrl+Alt+M"): one piece, never split.
     Text(String),
+    /// Set, but they do nothing: another program has them.
+    Taken(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,6 +625,13 @@ pub struct Prefs {
     pub inference: Inference,
     /// "Stay on my voice": the plugin's voice hold.
     pub voice_hold: bool,
+    /// Windows: VB-CABLE always stays open to other programs' sound.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cable_shared: bool,
+    /// Windows' own switch for programs that start by themselves (Settings ›
+    /// Apps › Startup) is off for HushMic, whatever `autostart` says.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub autostart_blocked: bool,
     /// Apps whose "Direct mic" notice the user hid (`hushmic notice`;
     /// no longer shown in the window).
     pub hidden_notices: Vec<HiddenNotice>,
@@ -996,6 +1062,23 @@ pub enum Action {
     SetNotifications(bool),
     /// "Stay on my voice" (restarts the filter).
     SetVoiceHold(bool),
+    /// The microphone in use without its maker's effects (Windows).
+    SetRaw(bool),
+    /// The way out (Windows).
+    SetOutput(Output),
+    /// Leave VB-CABLE open to other programs' sound (Windows).
+    SetCableShared(bool),
+    /// Install what this way out needs, or bring it up to date: starts the
+    /// setup that came with HushMic, else opens its maker's page (Windows).
+    SetupOutput(Output),
+    /// An action's keys ("Ctrl+Alt+M"), or none (Windows; elsewhere the
+    /// desktop keeps them).
+    SetShortcut(ShortcutAction, Option<String>),
+    /// The window shows a level or records a mic check: the sound runs
+    /// though no app uses HushMic. Said again every second; the daemon ends
+    /// it by itself when that stops (Windows; under PipeWire the window
+    /// records HushMic for this).
+    Listen(bool),
     SetAppearance(Appearance),
     SetTray(bool),
     SetTrayIcon(TrayIcon),
@@ -1125,6 +1208,18 @@ impl Action {
             Action::SetAutostart(b) => format!("config set autostart {}", on(*b)),
             Action::SetNotifications(b) => format!("config set notifications {}", on(*b)),
             Action::SetVoiceHold(b) => format!("config set voice_hold {}", on(*b)),
+            Action::SetRaw(b) => format!("config set raw {}", on(*b)),
+            Action::SetOutput(o) => format!("config set output {}", o.as_str()),
+            Action::SetCableShared(b) => format!("config set cable_shared {}", on(*b)),
+            Action::SetupOutput(o) => format!("output setup {}", o.as_str()),
+            Action::SetShortcut(a, k) => {
+                format!(
+                    "shortcuts set {} {}",
+                    a.id(),
+                    k.as_deref().unwrap_or("none")
+                )
+            }
+            Action::Listen(b) => format!("ui listen {}", if *b { "on" } else { "off" }),
             Action::SetAppearance(a) => format!("config set appearance {}", a.as_str()),
             Action::SetTray(b) => format!("config set tray {}", on(*b)),
             Action::SetTrayIcon(i) => format!("config set tray_icon {}", i.as_str()),
@@ -1353,6 +1448,28 @@ mod tests {
         }
     }
 
+    /// `hushmic watch` prints this state: what only Windows has is left out
+    /// while it says nothing, so its lines on Linux have the keys they
+    /// always had.
+    #[test]
+    fn a_state_on_linux_has_none_of_the_keys_for_windows() {
+        for sc in mock::Scenario::ALL {
+            let v = serde_json::to_value(mock::state(sc)).unwrap();
+            for key in [
+                "/outputs",
+                "/daemon/platform",
+                "/engine/fault",
+                "/engine/deaf",
+                "/sound/current/raw",
+                "/sound/defaults/raw",
+                "/prefs/cable_shared",
+                "/prefs/autostart_blocked",
+            ] {
+                assert_eq!(v.pointer(key), None, "{sc:?} {key}");
+            }
+        }
+    }
+
     #[test]
     fn readers_tolerate_missing_and_unknown_fields() {
         // An older daemon (missing fields) and a newer one (extra fields)
@@ -1412,6 +1529,7 @@ mod tests {
             Action::SetTrayIcon(TrayIcon::Symbolic),
             Action::SetInference(Inference::Onnx),
             Action::ResetProfile("alsa_input.usb-RODE".into()),
+            #[cfg(not(windows))]
             Action::SetupShortcuts,
             Action::Refresh,
             Action::Retry,

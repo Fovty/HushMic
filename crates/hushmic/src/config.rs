@@ -1,4 +1,7 @@
-use directories::ProjectDirs;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+use hushmic_live::proto::Output;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::{fs, path::PathBuf};
@@ -97,8 +100,8 @@ impl<'de> Deserialize<'de> for Inference {
     }
 }
 
-/// The window's colours (v1 app): follow the desktop's light/dark setting,
-/// or pin one.
+/// The window's colours: follow the desktop's light/dark setting, or pin
+/// one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
@@ -169,6 +172,9 @@ pub struct MicPrefs {
         skip_serializing_if = "is_default_gate_level"
     )]
     pub noise_gate_level: f32,
+    /// See [`Config::raw`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw: bool,
 }
 
 impl Default for MicPrefs {
@@ -179,6 +185,7 @@ impl Default for MicPrefs {
             attn_limit: c.attn_limit,
             noise_gate: c.noise_gate,
             noise_gate_level: c.noise_gate_level,
+            raw: c.raw,
         }
     }
 }
@@ -209,6 +216,7 @@ pub struct ActiveProfile {
     pub attn_limit: f32,
     pub noise_gate: bool,
     pub noise_gate_level: f32,
+    pub raw: bool,
 }
 
 impl ActiveProfile {
@@ -234,8 +242,8 @@ impl ActiveProfile {
 }
 
 /// Whether a source may own a per-mic profile: a real capture device, never
-/// one of HushMic's own nodes (with "Set as default microphone" on, the
-/// default source IS our output) nor a monitor.
+/// one of HushMic's own nodes (with "Use HushMic as the default microphone"
+/// on, the default source IS our output) nor a monitor.
 pub fn can_own_profile(name: &str) -> bool {
     !name.is_empty() && !name.starts_with("hushmic_") && !name.ends_with(".monitor")
 }
@@ -268,6 +276,11 @@ pub struct Config {
     /// The gate's threshold, dBFS (RMS); kept while the gate is off.
     #[serde(skip_serializing_if = "is_default_gate_level")]
     pub noise_gate_level: f32,
+    /// Windows: take the microphone without the effects its maker put into
+    /// the system. Kept per microphone. Skipped while off, as are the
+    /// other settings of Windows alone.
+    #[serde(skip_serializing_if = "is_false")]
+    pub raw: bool,
     pub set_default: bool, // make hushmic the default input on enable
     pub autostart: bool,   // launch on login
     /// Per-microphone settings, keyed by node.name. Never serialized while
@@ -324,6 +337,20 @@ pub struct Config {
     /// added after a restart start at it. Skipped while unset (Strong).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files_strength: Option<f32>,
+    /// Windows: the way the cleaned voice takes to other programs.
+    #[serde(
+        skip_serializing_if = "is_default_output",
+        deserialize_with = "lenient_output"
+    )]
+    pub output: Output,
+    /// Windows: always leave VB-CABLE open to other programs' sound
+    /// (`Settings::cable_shared`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub cable_shared: bool,
+    /// Windows: the shortcuts' keys, by action (`toggle-mute` =
+    /// "Ctrl+Alt+M"); on Linux the desktop keeps them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcut_keys: BTreeMap<String, String>,
     /// The speakers cleaner (`[speakers]`): absent until it is first used,
     /// so existing files stay byte-identical. A build without it reads the
     /// section and writes it back as it was.
@@ -364,6 +391,16 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+fn is_default_output(o: &Output) -> bool {
+    *o == Output::default()
+}
+
+/// A word nobody knows is the default, not a broken file.
+fn lenient_output<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Output, D::Error> {
+    let raw = toml::Value::deserialize(d)?;
+    Ok(raw.as_str().and_then(Output::parse).unwrap_or_default())
+}
+
 /// Read `hidden_notices` entry by entry: a hand-edited entry without an
 /// app (or of the wrong type) is dropped, the rest of the file stays.
 fn lenient_notices<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<HiddenNotice>, D::Error> {
@@ -391,9 +428,11 @@ impl Default for Config {
             attn_limit: 100.0,
             noise_gate: false,
             noise_gate_level: NOISE_GATE_LEVEL,
+            raw: false,
             // Opt-in, matching the documented flow: creating the virtual mic is
             // additive, but repointing the SYSTEM default input is invasive and
-            // must be the user's explicit choice ("Use as default microphone").
+            // must be the user's explicit choice ("Use HushMic as the default
+            // microphone").
             set_default: false,
             autostart: false,
             mic_prefs: BTreeMap::new(),
@@ -408,6 +447,9 @@ impl Default for Config {
             hidden_notices: Vec::new(),
             files_folder: None,
             files_strength: None,
+            output: Output::default(),
+            cable_shared: false,
+            shortcut_keys: BTreeMap::new(),
             speakers: None,
         }
     }
@@ -419,37 +461,57 @@ struct SettingsMut<'a> {
     attn_limit: &'a mut f32,
     noise_gate: &'a mut bool,
     noise_gate_level: &'a mut f32,
+    raw: &'a mut bool,
 }
 
 impl Config {
     pub fn path() -> PathBuf {
-        ProjectDirs::from("io", "hushmic", "hushmic")
-            .expect("home dir")
-            .config_dir()
-            .join("config.toml")
+        crate::dirs::config().join("config.toml")
     }
     pub fn load() -> Self {
-        let p = Self::path();
-        let mut cfg = match fs::read_to_string(&p) {
-            Ok(s) => match toml::from_str(&s) {
-                Ok(c) => c,
-                Err(e) => {
-                    // Don't silently replace a hand-edited file with defaults:
-                    // keep the evidence aside and say so, because the defaults
-                    // (enabled=true) have real side effects on next launch.
-                    eprintln!(
-                        "hushmic: {} is invalid ({e}); moving it to config.toml.bad \
-                         and starting from defaults",
-                        p.display()
-                    );
-                    let _ = fs::rename(&p, p.with_extension("toml.bad"));
-                    Config::default()
-                }
-            },
+        Self::load_from(&Self::path()).0
+    }
+    /// [`Config::load`], and whether there was a file nobody could read: then
+    /// these are the defaults, and the user does not know it.
+    pub fn load_noting() -> (Self, bool) {
+        Self::load_from(&Self::path())
+    }
+    fn load_from(p: &std::path::Path) -> (Self, bool) {
+        // Don't silently replace a hand-edited file with defaults:
+        // keep the evidence aside and say so, because the defaults
+        // (enabled=true) have real side effects on next launch.
+        let mut lost = false;
+        let mut invalid = |e: &dyn std::fmt::Display| {
+            lost = true;
+            eprintln!(
+                "hushmic: {} is invalid ({e}); moving it to config.toml.bad \
+                 and starting from defaults",
+                p.display()
+            );
+            let _ = fs::rename(p, p.with_extension("toml.bad"));
+            Config::default()
+        };
+        let mut cfg = match crate::fsutil::very_patiently(|| fs::read_to_string(p)) {
+            Ok(s) => toml::from_str(&s).unwrap_or_else(|e| invalid(&e)),
+            // Windows' own tools write text as UTF-16 at times.
+            #[cfg(windows)]
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => invalid(&e),
+            // Another program keeps it to itself for longer than that.
+            #[cfg(windows)]
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!(
+                    "hushmic: cannot read {}: {e}; starting from defaults, and with the first \
+                     change it is kept as config.toml.bad",
+                    p.display()
+                );
+                *unread() = Some(p.to_path_buf());
+                lost = true;
+                Config::default()
+            }
             Err(_) => Config::default(),
         };
         cfg.sanitize();
-        cfg
+        (cfg, lost)
     }
 
     /// Clamp hand-editable values to what the rest of the app can represent: a
@@ -511,6 +573,21 @@ impl Config {
         self.mic = pick;
     }
 
+    /// Windows: an action's keys, as HushMic writes them, or none. Err: the
+    /// action that has them already.
+    pub fn set_shortcut(&mut self, action: &str, keys: Option<String>) -> Result<(), String> {
+        let Some(keys) = keys else {
+            self.shortcut_keys.remove(action);
+            return Ok(());
+        };
+        let has_them = |(a, k): &(&String, &String)| *a != action && k.eq_ignore_ascii_case(&keys);
+        if let Some((other, _)) = self.shortcut_keys.iter().find(has_them) {
+            return Err(other.clone());
+        }
+        self.shortcut_keys.insert(action.to_string(), keys);
+        Ok(())
+    }
+
     /// The settings `device` runs with: its saved profile, or the globals
     /// when it has none (or when no device can own a profile at all).
     pub fn profile_for(&self, device: Option<&str>) -> ActiveProfile {
@@ -523,6 +600,7 @@ impl Config {
                 attn_limit: p.attn_limit,
                 noise_gate: p.noise_gate,
                 noise_gate_level: p.noise_gate_level,
+                raw: p.raw,
             },
             None => ActiveProfile {
                 device: device.map(str::to_string),
@@ -531,6 +609,7 @@ impl Config {
                 attn_limit: self.attn_limit,
                 noise_gate: self.noise_gate,
                 noise_gate_level: self.noise_gate_level,
+                raw: self.raw,
             },
         }
     }
@@ -549,10 +628,10 @@ impl Config {
 
     /// Where a model/strength edit for the device in use lands: that
     /// device's profile, created on the first edit (seeded from the
-    /// defaults), also when HushMic follows the system default onto it (UX
-    /// panel B2: the strength is remembered for each microphone). None =
-    /// the defaults, when no device can own a profile (none known, or our
-    /// own node); every device without a profile runs with them.
+    /// defaults), also when HushMic follows the system default onto it
+    /// (the strength is remembered for each microphone). None = the
+    /// defaults, when no device can own a profile (none known, or our own
+    /// node); every device without a profile runs with them.
     pub fn edit_target<'a>(&self, device: Option<&'a str>) -> Option<&'a str> {
         device.filter(|d| can_own_profile(d))
     }
@@ -578,6 +657,12 @@ impl Config {
         *self.settings_mut(device).noise_gate_level = db;
     }
 
+    /// Without its maker's effects, or with them; same routing as
+    /// [`Self::set_model_for`].
+    pub fn set_raw_for(&mut self, device: Option<&str>, on: bool) {
+        *self.settings_mut(device).raw = on;
+    }
+
     fn settings_mut(&mut self, device: Option<&str>) -> SettingsMut<'_> {
         match self.edit_target(device) {
             Some(d) => {
@@ -586,6 +671,7 @@ impl Config {
                     attn_limit: self.attn_limit,
                     noise_gate: self.noise_gate,
                     noise_gate_level: self.noise_gate_level,
+                    raw: self.raw,
                 };
                 let p = self.mic_prefs.entry(d.to_string()).or_insert(seed);
                 SettingsMut {
@@ -593,6 +679,7 @@ impl Config {
                     attn_limit: &mut p.attn_limit,
                     noise_gate: &mut p.noise_gate,
                     noise_gate_level: &mut p.noise_gate_level,
+                    raw: &mut p.raw,
                 }
             }
             None => SettingsMut {
@@ -600,6 +687,7 @@ impl Config {
                 attn_limit: &mut self.attn_limit,
                 noise_gate: &mut self.noise_gate,
                 noise_gate_level: &mut self.noise_gate_level,
+                raw: &mut self.raw,
             },
         }
     }
@@ -625,7 +713,31 @@ pub fn write_if_changed(path: &std::path::Path, bytes: &[u8]) -> std::io::Result
     if fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(false);
     }
+    #[cfg(windows)]
+    keep_unread(path)?;
     crate::fsutil::atomic_write(path, bytes).map(|()| true)
+}
+
+/// The settings that were there and could not be read ([`Config::load`]):
+/// what is written next does not know them.
+#[cfg(windows)]
+fn unread() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
+    static UNREAD: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    UNREAD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Puts those aside before `path` is written.
+#[cfg(windows)]
+fn keep_unread(path: &std::path::Path) -> std::io::Result<()> {
+    let mut unread = unread();
+    if unread.as_deref() != Some(path) {
+        return Ok(());
+    }
+    match crate::fsutil::patiently(|| fs::rename(path, path.with_extension("toml.bad"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => *unread = None,
+    }
+    Ok(())
 }
 
 /// What a write came to, for one who asked to hear: Ok, or the line
@@ -771,6 +883,47 @@ mod tests {
         d
     }
 
+    /// A backup keeps the file to itself for longer than HushMic waits. The
+    /// next change of a setting must not cost all the others.
+    #[cfg(windows)]
+    #[test]
+    fn settings_that_could_not_be_read_are_kept() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = scratch("unread");
+        let p = d.join("config.toml");
+        fs::write(&p, "mic = \"the user's\"\nattn_limit = 30.0\n").unwrap();
+        let alone = fs::File::options().read(true).share_mode(0).open(&p);
+        let (mut c, lost) = Config::load_from(&p);
+        assert_eq!((c.mic.clone(), lost), (None, true), "it could not be read");
+        drop(alone);
+        c.noise_gate = true;
+        write_if_changed(&p, &c.bytes()).unwrap();
+        assert!(Config::load_from(&p).0.noise_gate);
+        let (kept, _) = Config::load_from(&d.join("config.toml.bad"));
+        assert_eq!(kept.mic.as_deref(), Some("the user's"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The backup lets go of it a little later.
+    #[cfg(windows)]
+    #[test]
+    fn the_settings_are_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = scratch("held");
+        let p = d.join("config.toml");
+        fs::write(&p, "attn_limit = 24").unwrap();
+        let alone = fs::File::options().read(true).share_mode(0).open(&p);
+        let backup = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            drop(alone.unwrap());
+        });
+        let (c, lost) = Config::load_from(&p);
+        assert_eq!((c.attn_limit, lost), (24.0, false));
+        backup.join().unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn an_unchanged_config_is_not_written_again() {
         use std::os::unix::fs::MetadataExt;
@@ -795,6 +948,38 @@ mod tests {
         assert!(write_if_changed(&p, &changed.bytes()).unwrap());
         assert_ne!(fs::metadata(&p).unwrap().ino(), before.ino());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_that_makes_no_sense_is_kept_aside() {
+        let d = scratch("bad");
+        let p = d.join("config.toml");
+        let bad = d.join("config.toml.bad");
+        // As Windows' editor writes it, with a mark in front.
+        fs::write(&p, "\u{feff}attn_limit = 24\r\nmodel = \"x\"\r\n").unwrap();
+        let (c, lost) = Config::load_from(&p);
+        assert_eq!((c.attn_limit, c.model.as_str()), (24.0, "x"));
+        assert!(!lost && !bad.exists());
+        fs::write(&p, "attn_limit = \"many\"").unwrap();
+        let defaults = Config::default().bytes();
+        let load = || {
+            let (c, lost) = Config::load_from(&p);
+            (c.bytes(), lost)
+        };
+        assert_eq!(load(), (defaults.clone(), true));
+        assert_eq!(fs::read(&bad).unwrap(), b"attn_limit = \"many\"");
+        assert!(!p.exists());
+        assert_eq!(load(), (defaults.clone(), false), "the first start");
+        #[cfg(windows)]
+        {
+            let wide: Vec<u8> = ("\u{feff}attn_limit = 24".encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            fs::write(&p, &wide).unwrap();
+            assert_eq!(load(), (defaults.clone(), true));
+            assert_eq!(fs::read(&bad).unwrap(), wide);
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     /// A writer that takes `slow` per write and counts the writes.
@@ -978,6 +1163,31 @@ mod tests {
         let old = "enabled = true\n";
         let c: Config = toml::from_str(old).unwrap();
         assert!(!c.shortcuts_setup);
+    }
+
+    /// Two actions never have the same keys, however they are written.
+    #[test]
+    fn shortcut_keys_belong_to_one_action() {
+        let keys = |k: &str| Some(k.to_string());
+        let mut c = Config::default();
+        assert_eq!(c.set_shortcut("toggle-mute", keys("Ctrl+Alt+M")), Ok(()));
+        assert_eq!(c.set_shortcut("toggle-mute", keys("Ctrl+Alt+M")), Ok(()));
+        let taken = c.set_shortcut("push-to-talk", keys("ctrl+alt+m"));
+        assert_eq!(taken, Err("toggle-mute".into()));
+        assert_eq!(c.set_shortcut("push-to-talk", keys("F9")), Ok(()));
+
+        let text = toml::to_string_pretty(&c).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.shortcut_keys, c.shortcut_keys);
+        assert_eq!(back.shortcut_keys.len(), 2);
+
+        // Taken from one, they are free for the other.
+        assert_eq!(c.set_shortcut("toggle-mute", None), Ok(()));
+        assert_eq!(c.set_shortcut("toggle-mute", None), Ok(()));
+        assert_eq!(c.set_shortcut("push-to-talk", keys("Ctrl+Alt+M")), Ok(()));
+        assert_eq!(c.set_shortcut("push-to-talk", None), Ok(()));
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("shortcut_keys"), "{text}");
     }
 
     #[test]
@@ -1217,9 +1427,9 @@ mod tests {
         assert_eq!(c.mic, None);
     }
 
-    /// The reported setup: nothing pinned, defaults dpdfnet2/24, a RODE
-    /// profile dpdfnet8/100 and a Jabra profile dpdfnet2/24.
-    fn reported_setup() -> Config {
+    /// Nothing pinned, defaults dpdfnet2/24, a RODE profile dpdfnet8/100
+    /// and a Jabra profile dpdfnet2/24.
+    fn two_profiles() -> Config {
         let mut c = with_entry("rode", "dpdfnet8_48khz_hr", 100.0);
         c.mic_prefs.insert(
             "jabra".into(),
@@ -1236,7 +1446,7 @@ mod tests {
 
     #[test]
     fn active_profile_in_every_mode() {
-        let c = reported_setup();
+        let c = two_profiles();
         let p = |m: &str, a: f32| (m.to_string(), a);
         let got = |ap: ActiveProfile| (ap.model, ap.attn_limit);
         // Follow-default: the default source's profile.
@@ -1272,9 +1482,9 @@ mod tests {
 
     #[test]
     fn edits_land_in_the_settings_in_effect() {
-        let mut c = reported_setup();
-        // The reported bug: RODE is the default, the tray edit must reach
-        // the RODE profile the chain runs — not the defaults.
+        let mut c = two_profiles();
+        // RODE is the default: the tray edit must reach the RODE profile
+        // the chain runs — not the defaults.
         c.set_attn_for(Some("rode"), 12.0);
         assert_eq!(c.mic_prefs["rode"].attn_limit, 12.0);
         assert_eq!(c.attn_limit, 24.0);
@@ -1283,7 +1493,7 @@ mod tests {
         assert_eq!(c.mic_prefs["rode"].model, "dpdfnet2_48khz_hr");
         assert_eq!(c.mic_prefs["rode"].attn_limit, 12.0);
         // Following the default onto a device without a profile: the
-        // edit creates that device's own (UX panel B2), the defaults stay
+        // edit creates that device's own, the defaults stay
         c.set_attn_for(Some("webcam"), 6.0);
         assert_eq!(c.mic_prefs["webcam"].attn_limit, 6.0);
         assert_eq!(
@@ -1296,7 +1506,7 @@ mod tests {
 
     #[test]
     fn an_edit_on_the_pinned_mic_creates_its_profile() {
-        let mut c = reported_setup();
+        let mut c = two_profiles();
         c.mic = Some("webcam".into());
         assert_eq!(c.edit_target(Some("webcam")), Some("webcam"));
         c.set_attn_for(Some("webcam"), 6.0);
@@ -1318,7 +1528,7 @@ mod tests {
 
     #[test]
     fn edits_without_an_owner_change_the_defaults() {
-        let mut c = reported_setup();
+        let mut c = two_profiles();
         let before = c.mic_prefs.clone();
         for d in [None, Some("hushmic_source"), Some("x.monitor"), Some("")] {
             // Not even when pinned: our own node never gets a profile.
@@ -1333,7 +1543,7 @@ mod tests {
 
     #[test]
     fn describe_names_whose_settings_apply() {
-        let c = reported_setup();
+        let c = two_profiles();
         assert_eq!(
             c.active_profile(None, Some("rode"))
                 .describe(Some("RODE NT-USB")),

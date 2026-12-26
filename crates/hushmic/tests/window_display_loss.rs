@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The window under a private Xvfb whose X server then goes away (as at a
 //! logout): it leaves quietly with EXIT_DISPLAY_GONE, no panic report, so
 //! the daemon logs it instead of telling the user the window could not
 //! open. Self-skips without Xvfb, or when the window cannot come up there
 //! (no OpenGL), or without xdotool to see its first frame.
+#![cfg(unix)]
 
 use std::io::Read;
 use std::process::{Command, Stdio};

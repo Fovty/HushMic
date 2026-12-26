@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The session-end monitor against a fake `org.freedesktop.portal.Inhibit`
 //! on a PRIVATE session bus: the monitor is created, query-end and ending
 //! say the session is ending (query-end answered at once), running ends
@@ -8,6 +11,7 @@
 //! nothing to watch, the watch says the session stays.
 //! Self-skips without `dbus-daemon`. Single #[test]: the bus address and
 //! the monitor's state are process-global.
+#![cfg(unix)]
 
 mod common;
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `--help` is a documented entry point: exit 0, stdout, every mode named.
 
 use std::process::Command;
@@ -15,11 +18,17 @@ fn help_exits_zero_on_stdout_and_names_every_mode() {
         for word in [
             "--tray",
             "--headless",
+            #[cfg(unix)]
             "--enable-once",
             "config set",
             "devices",
             "quit",
+            #[cfg(unix)]
             "service install",
+            #[cfg(windows)]
+            "output setup",
+            #[cfg(windows)]
+            "shortcuts set",
         ] {
             assert!(s.contains(word), "{flag} output lacks {word}:\n{s}");
         }
@@ -38,9 +47,9 @@ fn headless_and_tray_together_is_a_usage_error() {
     );
 }
 
-/// UX panel round 2, A11: `status --json` with nothing running still
-/// answers on stdout, `{"running":false}`, exit 2; the hint on stderr
-/// names the unit's start too.
+/// `status --json` with nothing running still answers on stdout,
+/// `{"running":false}`, exit 2; the hint on stderr names the unit's start
+/// too (on Windows the Start menu).
 #[test]
 fn status_json_says_not_running_on_stdout() {
     let dir = std::env::temp_dir().join(format!("hushmic-norun-{}", std::process::id()));
@@ -52,14 +61,20 @@ fn status_json_says_not_running_on_stdout() {
         let out = bin()
             .args(args)
             .env("XDG_RUNTIME_DIR", &dir)
+            .env("HUSHMIC_HOME", &dir)
             .env("HOME", &dir)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert_eq!(String::from_utf8(out.stdout).unwrap(), stdout, "{args:?}");
         let err = String::from_utf8(out.stderr).unwrap();
+        let how = if cfg!(windows) {
+            "Start menu"
+        } else {
+            "systemctl --user start hushmic"
+        };
         assert!(
-            err.contains("not running") && err.contains("systemctl --user start hushmic"),
+            err.contains("not running") && err.contains(how),
             "{args:?}: {err}"
         );
     }
@@ -94,7 +109,7 @@ fn usage_errors_exit_1_in_one_line() {
             &["devices", "--wide"][..],
             "usage: hushmic devices [outputs] [--json]\n",
         ),
-        // a bad word: that command's usage, not every command's (F12)
+        // a bad word: that command's usage, not every command's
         (
             &["status", "--bogus"][..],
             "usage: hushmic status [--json]\n",
@@ -153,9 +168,20 @@ fn every_command_has_its_own_help() {
             &["speakers", "--help"][..],
             "hushmic speakers strength maximum|strong|medium|gentle|DB",
         ),
+        #[cfg(unix)]
         (
             &["service", "--help"][..],
             "hushmic service install|uninstall",
+        ),
+        #[cfg(windows)]
+        (
+            &["output", "--help"][..],
+            "hushmic output setup usb-mic|vb-cable",
+        ),
+        #[cfg(windows)]
+        (
+            &["help", "shortcuts"][..],
+            "hushmic shortcuts set ACTION KEYS|none",
         ),
         (&["miccheck", "--help"][..], "cleaned (no\nwindow needed"),
         (&["watch", "--help"][..], "hushmic watch"),
@@ -171,6 +197,7 @@ fn every_command_has_its_own_help() {
             .args(args)
             // a daemon must not be reached: a socket nowhere
             .env("XDG_RUNTIME_DIR", "/nonexistent")
+            .env("HUSHMIC_HOME", std::env::temp_dir().join("hushmic-nobody"))
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{args:?}");
@@ -181,7 +208,7 @@ fn every_command_has_its_own_help() {
     let out = bin().args(["status", "--help"]).output().unwrap();
     let s = String::from_utf8(out.stdout).unwrap();
     assert!(!s.contains("hushmic mode"), "only its own lines:\n{s}");
-    // only its own exit codes (F12)
+    // only its own exit codes
     assert!(
         s.contains("Exit codes:") && !s.contains("already running"),
         "{s}"
@@ -205,6 +232,7 @@ fn the_help_documents_the_exit_codes() {
 /// 0 as before 1.0 and says so for the journal: a unit an earlier version
 /// generated (Restart=on-failure, no RestartPreventExitStatus) must not
 /// restart every 3 s for as long as a tray instance runs.
+#[cfg(unix)]
 #[test]
 fn a_second_start_is_already_running_exit_3_or_0_under_systemd() {
     let dir = std::env::temp_dir().join(format!("hushmic-second-{}", std::process::id()));

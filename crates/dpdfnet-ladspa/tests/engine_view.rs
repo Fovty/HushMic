@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The engine view (meter + Mic check tap) through the real worker: the
 //! worker feeds both once per hop with the engine call's own input and
 //! output, so the tap's pairs are exact after the fixed latency shift and

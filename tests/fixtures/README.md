@@ -11,12 +11,22 @@ or CC BY noise at +3 dB SNR).
 | `noisy_cafe_48k.flac` | speech over café chatter |
 | `noisy_keyboard_48k.flac` | speech over mechanical keyboard typing |
 | `golden_public_dpdfnet8.flac` | `noisy_public_48k.flac` through `dpdfnet8_48khz_hr` |
+| `golden_native_48k.flac` | the first three seconds of `noisy_public_48k.flac` through the native engine on Linux: `dpdfnet8_48khz_hr` left, `dpdfnet2_48khz_hr` right |
+
+`golden_native_48k.flac` (stereo) is what the native engine's sound on Windows
+is compared with. After a new engine or new weights, a test on Linux says that
+it has to be recorded again:
+
+```
+HUSHMIC_RECORD_GOLDEN=/tmp/golden.wav cargo test -p hushmic-denoiser \
+    --features native golden_output
+ffmpeg -i /tmp/golden.wav tests/fixtures/golden_native_48k.flac
+```
 
 `crates/dpdfnet-ladspa/tests/adaptive_models.rs` runs the three noisy clips
 through the adaptive engine with a scripted CPU load (sustained overload,
 recovery, a flapping load with stalls) and checks what reaches the output.
-`ci/tier1-system-test.sh` loops `noisy_public_48k.flac` through a real
-PipeWire graph.
+CI loops `noisy_public_48k.flac` through a real PipeWire graph.
 
 ## `files/`: the "Clean a file" decoder
 

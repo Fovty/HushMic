@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/dpdfnet-ladspa", "crates/hushmic", "crates/hushmic-denoiser", "crates/hushmic-shm"]
+members = [
+  "crates/dpdfnet-ladspa",
+  "crates/hushmic",
+  "crates/hushmic-denoiser",
+  "crates/hushmic-engine",
+  "crates/hushmic-live",
+  "crates/hushmic-shm",
+  "crates/hushmic-usbmic",
+]
 # A patched dependency, not a member (vendor/smithay-clipboard/README.hushmic.md).
 exclude = ["vendor/smithay-clipboard"]
 

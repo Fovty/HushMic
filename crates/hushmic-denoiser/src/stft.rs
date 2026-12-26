@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 use std::sync::Arc;
 
@@ -24,17 +27,21 @@ pub struct Analysis {
     ring: [f32; N_FFT],
     fft: Arc<dyn Fft<f32>>,
     scratch: Vec<Complex32>,
+    /// The transform's own working memory: `Fft::process` would allocate it
+    /// anew every hop, on a thread that must not wait.
+    fft_scratch: Vec<Complex32>,
 }
 
 impl Analysis {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        let mut planner = FftPlanner::<f32>::new();
+        let fft = FftPlanner::<f32>::new().plan_fft_forward(N_FFT);
         Self {
             window: vorbis_window(),
             ring: [0f32; N_FFT],
-            fft: planner.plan_fft_forward(N_FFT),
             scratch: vec![Complex32::new(0.0, 0.0); N_FFT],
+            fft_scratch: vec![Complex32::new(0.0, 0.0); fft.get_inplace_scratch_len()],
+            fft,
         }
     }
 
@@ -51,7 +58,8 @@ impl Analysis {
         for i in 0..N_FFT {
             self.scratch[i] = Complex32::new(self.ring[i] * self.window[i], 0.0);
         }
-        self.fft.process(&mut self.scratch);
+        self.fft
+            .process_with_scratch(&mut self.scratch, &mut self.fft_scratch);
         // take the first FREQ_BINS bins, interleave re/im
         for k in 0..FREQ_BINS {
             out_spec[2 * k] = self.scratch[k].re;
@@ -66,17 +74,20 @@ pub struct Synthesis {
     ola: [f32; N_FFT],
     ifft: Arc<dyn Fft<f32>>,
     scratch: Vec<Complex32>,
+    /// As in [`Analysis`].
+    fft_scratch: Vec<Complex32>,
 }
 
 impl Synthesis {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        let mut planner = FftPlanner::<f32>::new();
+        let ifft = FftPlanner::<f32>::new().plan_fft_inverse(N_FFT);
         Self {
             window: vorbis_window(),
             ola: [0f32; N_FFT],
-            ifft: planner.plan_fft_inverse(N_FFT),
             scratch: vec![Complex32::new(0.0, 0.0); N_FFT],
+            fft_scratch: vec![Complex32::new(0.0, 0.0); ifft.get_inplace_scratch_len()],
+            ifft,
         }
     }
 
@@ -95,7 +106,8 @@ impl Synthesis {
         for j in FREQ_BINS..N_FFT {
             self.scratch[j] = self.scratch[N_FFT - j].conj();
         }
-        self.ifft.process(&mut self.scratch);
+        self.ifft
+            .process_with_scratch(&mut self.scratch, &mut self.fft_scratch);
         // rustfft inverse is unnormalized: divide by N_FFT; window; overlap-add
         let norm = 1.0 / (N_FFT as f32);
         self.ola.copy_within(HOP.., 0);

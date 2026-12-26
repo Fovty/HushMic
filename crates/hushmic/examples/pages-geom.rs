@@ -1,6 +1,8 @@
-//! Dev tool (pages parity): the accessibility tree of one screenshot scene
-//! as JSON lines (role, name, rect), for comparing positions with the
-//! boards' measured text.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Dev tool: the accessibility tree of one screenshot scene as JSON lines
+//! (role, name, rect), to compare positions with the design's measured text.
 //!
 //! usage: pages-geom SCENE THEME WxH [key=value …]
 

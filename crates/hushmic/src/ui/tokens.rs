@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Design tokens as egui values, two palettes.
 //!
 //! Dark is the brand theme: a near-black ground with a cool cast (not pure
@@ -50,7 +53,7 @@ pub struct Palette {
     pub scrim: Color32,
     pub frame_light: Color32,
     /// What the light arrives as before it cools to the accent: white in
-    /// dark, ink in light (AppLive's `arrive`).
+    /// dark, ink in light.
     pub light: Color32,
 }
 
@@ -168,9 +171,8 @@ impl Palette {
         }
     }
 
-    /// Every card's fill (UX panel D1: one card style on every page, a
-    /// filled surface in a `line` hairline; Live's and Files' figures were
-    /// outlined on the page's black, Settings' groups filled).
+    /// Every card's fill: one card style on every page, a filled surface in
+    /// a `line` hairline.
     pub fn card_fill(&self) -> Color32 {
         self.surface
     }
@@ -240,7 +242,7 @@ impl Palette {
     }
 
     /// The raw microphone's waveform: ink-muted at this alpha; 3:1 on the
-    /// page in light (UX panel B17).
+    /// page in light.
     pub fn raw_alpha(&self) -> f32 {
         if self.is_dark() {
             0.42
@@ -251,16 +253,15 @@ impl Palette {
 
     /// The edge a highlighted row (pointer, keyboard highlight) gets beside
     /// its fill: none in dark, line-strong in light, where the fill alone
-    /// is too close to the ground (UX panel B17; the edge is 3:1).
+    /// is too close to the ground (the edge is 3:1).
     pub fn highlight_edge(&self) -> Option<Color32> {
         (!self.is_dark()).then_some(self.line_strong)
     }
 
-    /// The selection, one model in both themes (UX panel round 2, A18): a
-    /// filled pill in a hairline, as the current page in the rail, a
-    /// selected list row or the chosen option of a list. Its fill: the
-    /// raised surface in dark; in light the ink at 13 %, so it reads on
-    /// the page and on a card alike.
+    /// The selection, one model in both themes: a filled pill in a hairline,
+    /// as the current page in the rail, a selected list row or the chosen
+    /// option of a list. Its fill: the raised surface in dark; in light the
+    /// ink at 13 %, so it reads on the page and on a card alike.
     pub fn selected_fill(&self) -> Color32 {
         if self.is_dark() {
             self.surface_raised
@@ -271,23 +272,12 @@ impl Palette {
 
     /// The selection's hairline (see [`Self::selected_fill`]): `line` in
     /// dark, the ink at 22 % in light. Never the accent: in light a teal
-    /// edge looked like the focus ring (A18, A32).
+    /// edge looked like the focus ring.
     pub fn selected_line(&self) -> Color32 {
         if self.is_dark() {
             self.line
         } else {
             rgba(20, 20, 19, 0.22)
-        }
-    }
-
-    /// The edge of a selected row: `dark` in dark, the selection's
-    /// hairline in light. Going: draw a selection with
-    /// `widgets::selected`.
-    pub fn selected_edge(&self, dark: Color32) -> Color32 {
-        if self.is_dark() {
-            dark
-        } else {
-            self.selected_line()
         }
     }
 }
@@ -324,13 +314,13 @@ pub mod duration {
     pub const SETTLE: f32 = 0.900;
 }
 
-/// The window sizes the boards are drawn at (logical points, content only:
-/// the desktop draws the title bar).
+/// The window's sizes (logical points, content only: the desktop draws the
+/// title bar).
 pub mod window {
     pub const DEFAULT: [f32; 2] = [960.0, 640.0];
     pub const MINIMUM: [f32; 2] = [720.0, 520.0];
     /// Below this content width the window uses the compact layout (icon
-    /// rail, stacked chain): the boards' "Minimum 720 × 520".
+    /// rail, stacked chain), as at the minimum size.
     pub const COMPACT_BELOW: f32 = 840.0;
 }
 
@@ -371,9 +361,9 @@ pub(crate) mod tests {
         for bg in [l.bg, l.surface] {
             assert!(contrast(l.highlight_edge().unwrap(), bg) >= 3.0);
         }
-        // the selection is a filled pill in both themes (A18): its fill
-        // shows on the page and on a card, darker than the hover fill, and
-        // nothing of it is the accent
+        // the selection is a filled pill in both themes: its fill shows on
+        // the page and on a card, darker than the hover fill, and nothing of
+        // it is the accent
         for bg in [l.bg, l.surface] {
             let fill = bg.blend(l.selected_fill());
             assert!(
@@ -391,7 +381,6 @@ pub(crate) mod tests {
             (d.selected_fill(), d.selected_line()),
             (d.surface_raised, d.line)
         );
-        assert_eq!(d.selected_edge(d.line), d.line);
     }
 
     #[test]

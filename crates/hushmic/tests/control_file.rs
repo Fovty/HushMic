@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Each chain gets a control file, and a live mode or strength change
 //! lands in it at once even while every PipeWire tool hangs (WirePlumber
 //! silent): the port write that follows runs off the caller's thread, and
 //! one that fails is reported with its chain. Stand-in PipeWire tools; its
 //! own test binary: it points PATH, HOME and the XDG dirs at a scratch
 //! directory.
+#![cfg(unix)]
 
 use hushmic::config::Config;
 use hushmic::controller::{Applied, Controller, Paths, RunMode};

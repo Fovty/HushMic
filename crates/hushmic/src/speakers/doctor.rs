@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The speakers cleaner's section of `hushmic --doctor` (and Copy
 //! diagnostics): facts gathered once, rendered as lines the report marks
 //! as facts, problems or warnings. Judged only while the cleaner should

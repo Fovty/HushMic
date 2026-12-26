@@ -1,7 +1,10 @@
-//! The light textures, made once when the window opens (AppFx `textures()`):
-//! white with alpha from a falloff function and ±0.5 LSB triangular dither,
-//! so long faint ramps do not band near black. They are drawn stretched,
-//! tinted by vertex colour and, in dark, additive.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The light textures, made once when the window opens: white with alpha
+//! from a falloff function and ±0.5 LSB triangular dither, so long faint
+//! ramps do not band near black. They are drawn stretched, tinted by vertex
+//! colour and, in dark, additive.
 
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions};
 
@@ -60,7 +63,7 @@ fn make(
     h: usize,
     f: impl Fn(f32, f32, f32, f32) -> f32,
 ) -> TextureHandle {
-    // The same Park–Miller generator as AppFx, so the dither matches.
+    // Park–Miller with a fixed seed: the dither is always the same.
     let mut seed: u64 = 1_234_567;
     let mut rnd = || {
         seed = (seed * 16807) % 2_147_483_647;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The takeover runs on a worker: the caller never waits for the session
 //! manager, a slow box (about 1 s per call) still takes the default, and a
 //! takeover that keeps missing is never given up (while HushMic is not the
@@ -9,6 +12,7 @@
 //! pick ends it.
 //! A teardown waits for a write being sent, never for its read-back.
 //! Stand-in PipeWire tools keep the default in a file; its own test binary.
+#![cfg(unix)]
 
 use hushmic::config::Config;
 use hushmic::controller::{Controller, Paths};
@@ -208,10 +212,9 @@ exit 0"#,
     // Short caps only for the controller whose calls hang: there each one
     // ends at its cap however loaded the box is. Where calls answer, a
     // loaded CI runner can take longer than a short cap for one that does
-    // not hang, and a try would fail that should not (pipeline 7629), so
-    // the other controllers keep the real caps. The caps are the worker's,
-    // set before its first attempt: a controller keeps the ones it began
-    // with.
+    // not hang, and a try would fail that should not, so the other
+    // controllers keep the real caps. The caps are the worker's, set before
+    // its first attempt: a controller keeps the ones it began with.
     let short = Caps {
         call: Duration::from_secs(2),
         attempt: Duration::from_secs(5),

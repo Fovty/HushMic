@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A shared file mapping that is only ever touched through atomics.
 //!
 //! Both sides of every layout in this crate run in different processes, so

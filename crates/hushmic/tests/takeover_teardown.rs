@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A teardown that comes while an attempt writes the crash breadcrumb.
 //! The breadcrumb waits for the disk, for as long as the disk likes, and
 //! the write of the default comes after it. Off, Quit or the setting
@@ -14,6 +17,7 @@
 //! times in all; where the node stays or a new one follows (the setting
 //! turned off, a restart) it gets the one try.
 //! Stand-in PipeWire tools keep the default in a file; its own test binary.
+#![cfg(unix)]
 
 use hushmic::config::Config;
 use hushmic::controller::{Controller, Paths};
@@ -336,7 +340,8 @@ fn the_setting_turned_off_while_the_breadcrumb_waits_sends_no_write_afterwards()
     let host = c.host_generation();
     c.ensure_default_takeover(&cfg, true);
     held.wait_reached();
-    // "Set as default microphone" off: the host stays, the takeover ends.
+    // "Use HushMic as the default microphone" off: the host stays, the
+    // takeover ends.
     let off = Config {
         set_default: false,
         ..Config::default()
@@ -365,8 +370,8 @@ fn the_setting_turned_off_during_the_read_back_stays_handed_back() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(holding.exists(), "no read-back ({:?})", b.writes());
-    // "Set as default microphone" off, the write sent and not confirmed:
-    // the host stays, the user's default is written back.
+    // "Use HushMic as the default microphone" off, the write sent and not
+    // confirmed: the host stays, the user's default is written back.
     let off = Config {
         set_default: false,
         ..Config::default()
@@ -514,7 +519,8 @@ fn the_setting_turned_off_and_a_restart_give_the_restore_one_try() {
     let b = &bed();
     let cfg = wanted();
     let mut c = taken(b, &cfg);
-    // "Set as default microphone" off: the host and hushmic_source stay.
+    // "Use HushMic as the default microphone" off: the host and
+    // hushmic_source stay.
     let off = Config {
         set_default: false,
         ..Config::default()

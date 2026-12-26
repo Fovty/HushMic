@@ -1,5 +1,8 @@
-//! Small things the pages share: placing blocks at the boards' coordinates,
-//! Copy diagnostics, and opening links in the desktop's browser.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Small things the pages share: placing blocks at given coordinates, Copy
+//! diagnostics, and opening links in the desktop's browser.
 
 use std::hash::Hash;
 
@@ -13,7 +16,12 @@ pub mod url {
     pub const ISSUES: &str = "https://github.com/Fovty/hushmic/issues";
     pub const TROUBLESHOOTING: &str =
         "https://github.com/Fovty/hushmic/blob/main/docs/troubleshooting.md";
+    /// Its last part. What comes before it is about Linux.
+    pub const TROUBLESHOOTING_WINDOWS: &str =
+        "https://github.com/Fovty/hushmic/blob/main/docs/troubleshooting.md#windows";
     pub const USAGE: &str = "https://github.com/Fovty/hushmic/blob/main/docs/usage.md";
+    pub const USAGE_WINDOWS: &str =
+        "https://github.com/Fovty/hushmic/blob/main/docs/usage.md#windows";
     pub const HEADLESS: &str = "https://github.com/Fovty/hushmic/blob/main/docs/headless.md";
     pub const HOLD_RECIPE: &str = "https://github.com/Fovty/hushmic/blob/main/docs/headless.md\
                                    #push-to-talk-in-sway-i3-and-other-window-managers";
@@ -77,7 +85,7 @@ pub fn text_at(ui: &mut Ui, block: TextBlock, at: Pos2) -> Rect {
     rect
 }
 
-/// What a text block is to screen readers beyond its words (UX panel B16).
+/// What a text block is to screen readers beyond its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speak {
     /// A heading at this level: screen readers jump by headings.
@@ -153,8 +161,8 @@ pub fn row_link(ui: &mut Ui, label: &str, external: bool, quiet: bool) -> Respon
 }
 
 /// Wakes the window from a backend thread (Mic check, the level probe). On
-/// a software renderer no sooner than the live cadence allows (the
-/// software-GL guard, PLAN §1.4): the backend asks after every column.
+/// a software renderer no sooner than the live cadence allows: the backend
+/// asks after every column.
 pub fn wake(ctx: &egui::Context) -> crate::miccheck::Repaint {
     let ctx = ctx.clone();
     std::sync::Arc::new(move |d| {
@@ -167,17 +175,17 @@ pub fn wake(ctx: &egui::Context) -> crate::miccheck::Repaint {
     })
 }
 
-/// The page column (round 3, one rule for every page): at most
-/// [`COLUMN_MAX`] px of content, centred in `area` (the space right of the
-/// rail), with at least 32 px at the sides (24 px in the compact window).
-/// Returns its left edge and width.
+/// The page column (one rule for every page): at most [`COLUMN_MAX`] px of
+/// content, centred in `area` (the space right of the rail), with at least
+/// 32 px at the sides (24 px in the compact window). Returns its left edge
+/// and width.
 pub fn column(area: Rect, compact: bool) -> (f32, f32) {
     let side = if compact { 24.0 } else { 32.0 };
     let w = (area.width() - 2.0 * side).clamp(0.0, COLUMN_MAX);
     (area.left() + (area.width() - w) / 2.0, w)
 }
 
-/// The page header's block (round 3b): one title line, centred in it.
+/// The page header's block: one title line, centred in it.
 pub const HEAD_H: f32 = 40.0;
 /// The space between the header and what follows it.
 pub const HEAD_GAP: f32 = 20.0;
@@ -196,12 +204,12 @@ pub struct Head {
     pub bottom: f32,
 }
 
-/// The page header (round 3b, one rule for every page): the title alone,
-/// on one line in a 40 px block, cut with "…" and the full title on hover.
-/// `acts` is the widest the page's actions get (0: none, and a page whose
-/// actions change width reserves the widest, so a state change never
-/// moves the title): they sit at the right, centred on the title, while
-/// that leaves the title [`HEAD_TITLE_MIN`]; else in a row 12 px under it.
+/// The page header (one rule for every page): the title alone, on one line
+/// in a 40 px block, cut with "…" and the full title on hover. `acts` is
+/// the widest the page's actions get (0: none, and a page whose actions
+/// change width reserves the widest, so a state change never moves the
+/// title): they sit at the right, centred on the title, while that leaves
+/// the title [`HEAD_TITLE_MIN`]; else in a row 12 px under it.
 pub fn head(ui: &mut Ui, title: &str, x: f32, y: f32, w: f32, acts: f32) -> Head {
     use crate::ui::fonts::Type;
     let ctx = ui.ctx().clone();
@@ -261,7 +269,7 @@ pub fn reach(ui: &mut Ui, origin: Pos2, width: f32, bottom: f32) {
     ui.expand_to_include_rect(Rect::from_min_max(origin, pos2(origin.x + width, bottom)));
 }
 
-/// "Copy diagnostics" (Live's takeover, Settings › About): the window's
+/// "Copy diagnostics" (a notice's link, Settings › About): the window's
 /// [`Copier`](crate::window::diagnostics::Copier), polled once per frame,
 /// with the button's words.
 pub struct Diagnostics {
@@ -303,38 +311,12 @@ impl Diagnostics {
     }
 }
 
-/// Open `url` in the desktop's browser: the OpenURI portal (it works in
-/// the Flatpak too), else `xdg-open`. Never blocks the frame.
+/// Open `url` in the user's browser. Never blocks the frame.
 pub fn open_url(url: &str) {
     if cfg!(test) {
         return;
     }
-    let url = url.to_owned();
-    std::thread::spawn(move || {
-        if portal_open(&url).is_err() {
-            let _ = std::process::Command::new("xdg-open")
-                .arg(&url)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
-        }
-    });
-}
-
-fn portal_open(url: &str) -> Result<(), zbus::Error> {
-    use std::collections::HashMap;
-    use zbus::zvariant::Value;
-    let conn = zbus::blocking::Connection::session()?;
-    let proxy = zbus::blocking::Proxy::new(
-        &conn,
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.OpenURI",
-    )?;
-    let options: HashMap<&str, Value<'_>> = HashMap::new();
-    let _: zbus::zvariant::OwnedObjectPath = proxy.call("OpenURI", &("", url, options))?;
-    Ok(())
+    crate::links::open(url);
 }
 
 /// A rect at `x, y` with size `w × h`.
@@ -348,7 +330,7 @@ mod tests {
     #[test]
     fn the_column_is_centred_and_at_most_800_wide() {
         let area = |w: f32, rail: f32| Rect::from_min_max(pos2(rail, 0.0), pos2(w, 600.0));
-        // the boards' three sizes: 612 · 712 · 800
+        // the design's three sizes: 612 · 712 · 800
         assert_eq!(column(area(720.0, 60.0), true), (84.0, 612.0));
         assert_eq!(column(area(960.0, 184.0), false), (216.0, 712.0));
         assert_eq!(column(area(1440.0, 184.0), false), (412.0, 800.0));
@@ -376,8 +358,8 @@ mod tests {
         );
     }
 
-    /// The header (round 3b): one line in 40 px, cut with "…" and named
-    /// by its full title; actions beside it while it keeps 320 px.
+    /// The header: one line in 40 px, cut with "…" and named by its
+    /// full title; actions beside it while it keeps 320 px.
     #[test]
     fn the_header_is_one_line_with_actions_beside_or_under_it() {
         crate::i18n::pin_english();

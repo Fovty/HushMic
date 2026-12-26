@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! "2 recordings are ready.": the note when the files on the Files page
 //! are done while the window is closed or in the background, with Save all
 //! and Show. When every one of them was saved, "Saved 2 recordings." and
@@ -147,7 +150,7 @@ mod tests {
     #[test]
     fn a_note_says_where_they_were_saved_only_when_every_one_was() {
         crate::i18n::pin_english();
-        // not every one saved: ready, with Save all and Show (B11)
+        // not every one saved: ready, with Save all and Show
         let n = note(&cleaned(None));
         assert_eq!(
             (n.summary.as_str(), n.body.as_str()),
@@ -201,7 +204,7 @@ mod tests {
                 "/home/you/Recordings/Cleaned/a (cleaned).wav".into()
             )]
         );
-        // partly next to the originals, partly elsewhere: as before
+        // partly next to the originals, partly elsewhere: no place named
         let n = note(&cleaned(Some(&[
             ("/rec/a.wav", "/rec/a (cleaned).wav"),
             ("/talks/b.wav", "/home/you/Cleaned/b (cleaned).wav"),

@@ -1,15 +1,20 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Settings, one scrolling page in groups: General (autostart,
-//! notifications, hidden notices, appearance), Noise suppression (the model
-//! and the noise gate of the microphone in use, Stay on my voice), Tray (the icon and its style), Microphones
-//! (each one's own strength and model, with Reset), Files (where Save puts
-//! cleaned files), Advanced (the model engine, the docs) and About
-//! (version, Copy diagnostics, links, credits, licences).
+//! notifications, appearance), on Windows Microphone for your apps (the way
+//! out), on Linux Apps (the default microphone), Shortcuts
+//! ([`super::shortcuts`]), Noise suppression (the model and the noise gate
+//! of the microphone in use, Stay on my voice), Files (where Save puts
+//! cleaned files), Tray (the icon and its style), Microphones (each one's
+//! own strength and model, with Reset), Advanced (the model engine, the
+//! docs) and About (version, Copy diagnostics, links, credits, licences).
 
 use eframe::egui::{self, pos2, vec2, Align, Rect, Ui};
 
 use super::util::{self, child, rect, text_as, text_at, Speak};
-use super::{Cx, Feed};
-use crate::appstate::{Action, AppState, Mode, Model, Phase, Sound, Strength, TrayHost};
+use super::{way_out, Cx, Feed};
+use crate::appstate::{Action, AppState, Mode, Model, Platform, Sound, Strength, TrayHost};
 use crate::config::{Appearance, Inference, TrayIcon};
 use crate::miccheck::source::Listening;
 use crate::tr;
@@ -19,9 +24,12 @@ use crate::ui::paint::mark::{paint_logo, MarkState};
 use crate::ui::text;
 use crate::ui::tokens::Palette;
 use crate::ui::widgets::{self, Button, GroupUi, NoteKind, Segmented, Switch};
+use hushmic_live::proto::Output;
 use hushmic_shm::meter::MeterReader;
 
 pub(super) const SECTION_GAP: f32 = 28.0;
+/// A note about a group stands this far under it.
+const NOTE_GAP: f32 = 10.0;
 
 #[derive(Default)]
 pub struct SettingsPage {
@@ -31,6 +39,10 @@ pub struct SettingsPage {
     licenses: Licenses,
     place: FilesPlace,
     gate: GateLevel,
+    /// Windows: the keys of the shortcuts, one of them being set.
+    keys: super::shortcuts::record::Recorder,
+    /// Windows: the choice between the ways out.
+    ways: way_out::Choice,
 }
 
 /// Settings › Files while a change is under way: the folder chooser is
@@ -42,7 +54,7 @@ struct FilesPlace {
     /// The folder asked for (None: next to the original), and when.
     sent: Option<(Option<String>, f64)>,
     /// "In a folder…" is selected and no folder is chosen yet: "Choose a
-    /// folder…" opens the chooser (F19: selecting never opens it, so the
+    /// folder…" opens the chooser (selecting never opens it, so the
     /// arrows can pass over it).
     want: bool,
 }
@@ -170,7 +182,7 @@ impl GateLevel {
         }
         // through a restart of the chain too (see KeepAlive)
         self.listen.take_if(|l| !l.look());
-        let on = s.engine.phase == Phase::Ready;
+        let on = super::status::runs(s);
         let Some(path) = s.engine.meter.as_ref().filter(|_| on) else {
             self.meter = None;
             self.shown = None;
@@ -225,16 +237,29 @@ impl SettingsPage {
         }
     }
 
-    /// Another page took over, or the window was minimised.
+    /// Another page took over.
     pub fn hide(&mut self, link: &crate::window::Link) {
+        self.pause(link);
+        self.keys.stop();
+    }
+
+    /// The window is minimised.
+    pub fn pause(&mut self, link: &crate::window::Link) {
         self.flush(link);
         self.gate.rest();
         self.gate.listen = None;
+        self.keys.pause();
     }
 
-    /// The window closes: a threshold the keyboard just set is not lost.
+    /// The window closes: what the keyboard just set is not lost.
     pub fn flush(&mut self, link: &crate::window::Link) {
         self.gate.send(link, 0.0);
+        self.ways.flush(link);
+    }
+
+    /// The next keys are a shortcut's, not the window's.
+    pub fn records_keys(&self) -> bool {
+        self.keys.recording()
     }
 
     /// Open on About (the tray's and the CLI's "about").
@@ -245,6 +270,13 @@ impl SettingsPage {
     /// Open on Files (screenshots).
     pub fn scroll_to_files(&mut self) {
         self.to_files = true;
+    }
+
+    /// Screenshots: a shortcut waits for its keys ([`Recorder::pose`]).
+    ///
+    /// [`Recorder::pose`]: super::shortcuts::record::Recorder::pose
+    pub fn pose_keys(&mut self, s: &AppState, a: crate::shortcuts::Action, tried: Option<&str>) {
+        self.keys.pose(s, a, tried);
     }
 
     /// Open on Shortcuts (the CLI's and a notification's "shortcuts").
@@ -281,6 +313,27 @@ impl SettingsPage {
             "general",
             |g| general(g, cx, &pal),
         );
+        if autostart_blocked(s) {
+            let mut c = child(
+                ui,
+                rect(x, y - SECTION_GAP + NOTE_GAP, w, 200.0),
+                "set-start",
+            );
+            let link = widgets::note(
+                &mut c,
+                NoteKind::Warn,
+                &tr!("set-autostart-blocked-win"),
+                &tr!("set-autostart-blocked-body-win"),
+                Some(&tr!("set-autostart-open-win")),
+            );
+            if link.is_some_and(|l| l.clicked()) {
+                util::open_url(way_out::settings::STARTUP);
+            }
+            y = c.min_rect().bottom() + SECTION_GAP;
+        }
+        if way_out::windows(s) {
+            y = self.ways_out(ui, cx, x, y, w) + SECTION_GAP;
+        }
         if s.apps.can_set_default {
             y = section(ui, x, y, w, &tr!("set-apps"), None, &pal, "apps", |g| {
                 apps(g, cx)
@@ -309,7 +362,7 @@ impl SettingsPage {
             }
         }
         let shortcuts_top = y;
-        y = super::shortcuts::section(ui, cx, x, y, w) + SECTION_GAP;
+        y = super::shortcuts::section(ui, cx, &mut self.keys, x, y, w) + SECTION_GAP;
         if std::mem::take(&mut self.to_shortcuts) {
             ui.scroll_to_rect(
                 Rect::from_min_size(pos2(x, shortcuts_top - 24.0), vec2(w, 10.0)),
@@ -320,7 +373,7 @@ impl SettingsPage {
         y = section(ui, x, y, w, &tr!("set-sound"), None, &pal, "sound", |g| {
             sound(g, cx, gate)
         });
-        // F5: where Save puts files, in view without scrolling past every
+        // where Save puts files, in view without scrolling past every
         // microphone
         let place = &mut self.place;
         place.answered(cx);
@@ -334,7 +387,8 @@ impl SettingsPage {
                 Some(Align::Min),
             );
         }
-        let no_tray = s.tray == TrayHost::Waiting;
+        // Windows' taskbar always has a place for the icon
+        let no_tray = s.tray == TrayHost::Waiting && !way_out::windows(s);
         y = section(ui, x, y, w, &tr!("set-tray"), None, &pal, "tray", |g| {
             tray(g, cx)
         });
@@ -349,7 +403,11 @@ impl SettingsPage {
             );
             y = c.min_rect().bottom() + SECTION_GAP;
         }
-        let mics_cap = tr!("set-mics-cap");
+        let mics_cap = if way_out::windows(s) {
+            tr!("set-mics-cap-win")
+        } else {
+            tr!("set-mics-cap")
+        };
         y = section(
             ui,
             x,
@@ -395,6 +453,64 @@ impl SettingsPage {
     }
 }
 
+impl SettingsPage {
+    /// Settings › Microphone for your apps (Windows): what to pick there,
+    /// the two ways the cleaned voice can take, each with what it is and
+    /// whether it is on this computer, and what is wrong with the chosen
+    /// one. Returns its bottom.
+    fn ways_out(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, x: f32, y: f32, w: f32) -> f32 {
+        let ctx = ui.ctx().clone();
+        let pal = crate::ui::kit(&ctx).pal;
+        let s = cx.state;
+        let title = tr!("set-way-win");
+        let mut y = text_as(
+            ui,
+            text::layout(&ctx, &title, Type::EYEBROW, pal.ink_subtle, w),
+            pos2(x, y),
+            Speak::Heading(2),
+        )
+        .bottom()
+            + 6.0;
+        let pick = tr!("set-way-cap-win", device = way_out::microphone(s));
+        y = text_at(
+            ui,
+            text::layout(&ctx, &pick, Type::CAP, pal.ink_subtle, w),
+            pos2(x, y),
+        )
+        .bottom()
+            + 10.0;
+        let ways = rect(x, y, w, 4000.0);
+        let y = self.ways.ui(ui, cx, &title, ways);
+        let note = rect(x, y + 10.0, w, 400.0);
+        let Some(t) = way_out::trouble(s) else {
+            return match way_out::shared(s) {
+                Some(words) => words.note(ui, cx, NoteKind::Info, note, false),
+                None => y,
+            };
+        };
+        let bottom = way_out::note(ui, cx, &t, note, false);
+        if self.ways.answered(cx) {
+            way_out::bring_in(ui, note.with_max_y(bottom));
+        }
+        bottom
+    }
+}
+
+/// The label of the switch that starts HushMic with the session.
+pub(super) fn autostart_label(s: &AppState) -> String {
+    if way_out::windows(s) {
+        tr!("set-autostart-win")
+    } else {
+        tr!("set-autostart")
+    }
+}
+
+/// Windows' own switch for programs that start by themselves is off for
+/// HushMic: the setting is on and nothing starts.
+pub(super) fn autostart_blocked(s: &AppState) -> bool {
+    way_out::windows(s) && s.prefs.autostart && s.prefs.autostart_blocked
+}
+
 /// An eyebrow heading, an optional caption, and a group of rows. Returns
 /// where the next section starts.
 #[allow(clippy::too_many_arguments)]
@@ -419,7 +535,7 @@ fn section(
     .bottom()
         + 10.0;
     if let Some(c) = caption {
-        // `margin-top: -4px`
+        // 4 px closer to the title
         y = text_at(
             ui,
             text::layout(&ctx, c, Type::CAP, pal.ink_subtle, w),
@@ -533,7 +649,7 @@ fn switch_row(g: &mut GroupUi<'_>, label: &str, caption: &str, on: bool, send: i
     }
 }
 
-/// Settings › Apps: the default microphone (round 3b: it was on Live).
+/// Settings › Apps: the default microphone.
 fn apps(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
     let s = cx.state;
     switch_row(
@@ -547,7 +663,7 @@ fn apps(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
 
 fn general(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, _pal: &Palette) {
     let s = cx.state;
-    switch_row(g, &tr!("set-autostart"), "", s.prefs.autostart, |v| {
+    switch_row(g, &autostart_label(s), "", s.prefs.autostart, |v| {
         cx.send(Action::SetAutostart(v))
     });
     switch_row(
@@ -707,27 +823,24 @@ fn tray(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
     let mut v = s.prefs.tray_icon;
     let mut changed = false;
     let name = tr!("set-tray-icon");
+    let caption = if way_out::windows(s) {
+        tr!("set-tray-icon-cap-win")
+    } else {
+        tr!("set-tray-icon-cap")
+    };
     let on = s.prefs.tray;
-    srow(
-        g,
-        &name,
-        &tr!("set-tray-icon-cap"),
-        true,
-        300.0,
-        38.0,
-        |ui| {
-            // dims (and stops taking clicks) while the tray icon is off
-            let k = widgets::anim(ui.ctx(), egui::Id::new("set-tray-icon-dim"), !on, 0.16);
-            ui.set_opacity(1.0 - 0.6 * k);
-            ui.add_enabled_ui(on, |ui| {
-                changed = Segmented::new(&name, &mut v, &opts)
-                    .width(300.0)
-                    .id_salt("set-tray-icon")
-                    .show(ui)
-                    .changed();
-            });
-        },
-    );
+    srow(g, &name, &caption, true, 300.0, 38.0, |ui| {
+        // dims (and stops taking clicks) while the tray icon is off
+        let k = widgets::anim(ui.ctx(), egui::Id::new("set-tray-icon-dim"), !on, 0.16);
+        ui.set_opacity(1.0 - 0.6 * k);
+        ui.add_enabled_ui(on, |ui| {
+            changed = Segmented::new(&name, &mut v, &opts)
+                .width(300.0)
+                .id_salt("set-tray-icon")
+                .show(ui)
+                .changed();
+        });
+    });
     if changed && on {
         cx.send(Action::SetTrayIcon(v));
     }
@@ -746,20 +859,22 @@ pub fn sound_words(sound: &Sound) -> String {
         Model::Quality => tr!("model-quality"),
         Model::Light => tr!("model-light"),
     };
-    let words = tr!("set-mic-sound", strength = strength, model = model);
+    let mut words = tr!("set-mic-sound", strength = strength, model = model);
     if sound.noise_gate {
         let level = level_words(sound.noise_gate_level.round() as i32);
-        tr!("set-mic-sound-gate", sound = words, level = level)
-    } else {
-        words
+        words = tr!("set-mic-sound-gate", sound = words, level = level);
     }
+    if sound.raw {
+        words = tr!("set-mic-sound-raw-win", sound = words);
+    }
+    words
 }
 
 fn mics(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
     let s: &AppState = cx.state;
     let reset = tr!("set-mic-reset");
     // the microphone in use, by name, also before it has settings of its
-    // own (UX panel B2): it runs on the defaults until its first change
+    // own: it runs on the defaults until its first change
     let in_use = |device: &str| s.sound.owner.as_deref() == Some(device);
     if let Some(owner) = s.sound.owner.as_deref().filter(|_| !s.sound.saved) {
         let name = s.description_of(owner).unwrap_or(owner).to_owned();
@@ -840,10 +955,10 @@ enum Place {
     Folder,
 }
 
-/// Files: "Save cleaned files: Next to the original · In a folder…"
-/// (App-Files, Around: Settings › Files), the label, the choice and its
-/// caption stacked. In the Flatpak, which cannot write next to the
-/// original, the folder and Change… instead. Then where "Open with" is.
+/// Files: "Save cleaned files: Next to the original · In a folder…",
+/// the label, the choice and its caption stacked. In the Flatpak, which
+/// cannot write next to the original, the folder and Change… instead.
+/// Then where "Open with" is.
 fn files(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, place: &mut FilesPlace) {
     let s = cx.state;
     let folder = place.folder(s.files.folder.as_ref(), cx.now);
@@ -858,7 +973,7 @@ fn files(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, place: &mut FilesPlace) {
         let o = ui.cursor().min;
         let (n, f) = (tr!("set-files-next"), tr!("set-files-folder"));
         // the choice sits at the row's right like every other control
-        // (UX panel A24) when it fits beside the label, else under it
+        // when it fits beside the label, else under it
         let need = segmented_width(&ctx, &[n.as_str(), f.as_str()]).max(260.0);
         let side = !sandbox && w - need - 12.0 >= 260.0;
         let sw = if side { need } else { w.min(need.max(360.0)) };
@@ -967,16 +1082,16 @@ fn files(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, place: &mut FilesPlace) {
         // a short caption beside the choice still ends under it
         let bottom = if side { bottom.max(o.y + 38.0) } else { bottom };
         // the file manager's "Clean with HushMic": help text, not a row
-        // that looks like a setting (UX panel, newcomer); the AppImage
-        // installs no "Open with" entry
-        let bottom = if std::env::var_os("APPIMAGE").is_none() {
-            let cb = text::layout(
-                &ctx,
-                &tr!("set-files-open-with-help"),
-                Type::CAP,
-                pal.ink_subtle,
-                w,
-            );
+        // that looks like a setting. (The other system's page, drawn
+        // here, has it.)
+        let here = s.daemon.platform == Platform::HERE;
+        let bottom = if !here || crate::files::reveal::offers_hushmic() {
+            let help = if way_out::windows(s) {
+                tr!("set-files-open-with-help-win")
+            } else {
+                tr!("set-files-open-with-help")
+            };
+            let cb = text::layout(&ctx, &help, Type::CAP, pal.ink_subtle, w);
             text_at(ui, cb, pos2(o.x, bottom + 12.0)).bottom()
         } else {
             bottom
@@ -985,7 +1100,7 @@ fn files(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, place: &mut FilesPlace) {
     });
     let ctx = g.ui().ctx().clone();
     match chosen {
-        // selected only: the chooser opens from "Choose a folder…" (F19)
+        // selected only: the chooser opens from "Choose a folder…"
         Some(Place::Folder) => place.want = true,
         Some(Place::Next) => {
             place.want = false;
@@ -1000,7 +1115,30 @@ fn files(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, place: &mut FilesPlace) {
     }
 }
 
-fn advanced(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
+/// Advanced on Windows: the cable's other users, the microphone's own
+/// effects. The engine has one way to run there.
+fn advanced_windows(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
+    let s = cx.state;
+    if s.outputs.chosen == Output::VbCable {
+        switch_row(
+            g,
+            &tr!("set-cable-shared-win"),
+            &tr!("set-cable-shared-cap-win"),
+            s.prefs.cable_shared,
+            |v| cx.send(Action::SetCableShared(v)),
+        );
+    }
+    switch_row(
+        g,
+        &tr!("set-raw-win"),
+        &tr!("set-raw-cap-win"),
+        s.sound.current.raw,
+        |v| cx.send(Action::SetRaw(v)),
+    );
+}
+
+/// Which engine runs the model.
+fn engine_choice(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
     let s = cx.state;
     let (a, o) = (tr!("set-engine-auto"), tr!("set-engine-onnx"));
     let opts = [(Inference::Auto, a.as_str()), (Inference::Onnx, o.as_str())];
@@ -1017,15 +1155,27 @@ fn advanced(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
     if changed {
         cx.send(Action::SetInference(v));
     }
+}
+
+fn advanced(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
+    let windows = way_out::windows(cx.state);
+    if windows {
+        advanced_windows(g, cx);
+    } else {
+        engine_choice(g, cx);
+    }
     g.row(|ui| {
         // the links' own line, not the kit's 32 px interaction height
         ui.spacing_mut().interact_size.y = 0.0;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(20.0, 8.0);
             if util::row_link(ui, &tr!("set-terminal"), true, false).clicked() {
-                util::open_url(util::url::USAGE);
+                util::open_url(match windows {
+                    true => util::url::USAGE_WINDOWS,
+                    false => util::url::USAGE,
+                });
             }
-            if util::row_link(ui, &tr!("set-headless"), true, false).clicked() {
+            if !windows && util::row_link(ui, &tr!("set-headless"), true, false).clicked() {
                 util::open_url(util::url::HEADLESS);
             }
         });
@@ -1041,13 +1191,12 @@ fn about(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, pal: &Palette, licenses: &mut Lic
         let tw = ui.available_width() - 64.0;
         let nb = text::layout(&ctx, "HushMic", Type::T3, pal.ink, tw);
         let version = s.daemon.version.clone();
-        let vb = text::layout(
-            &ctx,
-            &tr!("set-version", version = version),
-            Type::CAP,
-            pal.ink_subtle,
-            tw,
-        );
+        let version = if way_out::windows(s) {
+            tr!("set-version-win", version = version)
+        } else {
+            tr!("set-version", version = version)
+        };
+        let vb = text::layout(&ctx, &version, Type::CAP, pal.ink_subtle, tw);
         let th = nb.size().y + 2.0 + vb.size().y;
         let ty = o.y + ((48.0 - th) / 2.0).max(0.0);
         let r = text_at(ui, nb, pos2(o.x + 64.0, ty));
@@ -1083,18 +1232,28 @@ fn about(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, pal: &Palette, licenses: &mut Lic
         });
     });
     g.row(|ui| {
-        // a caption inline in a plain 16 px block: its lines take the
-        // block's 21 px line boxes (Geist's normal line height at 16 px)
-        // and sit on the block's baseline, 16 px below each line's top
-        let ty = Type::CAP.with_line(21.0);
-        let drop = (1.005_f32 * 16.0).round() - ty.baseline_at(1.0);
-        // the name is the sentence, not the wrapped lines
-        let words = tr!("set-credits");
-        let block = text::layout(ui.ctx(), &words, ty, pal.ink_subtle, ui.available_width());
-        let (r, resp) = ui.allocate_exact_size(block.size(), egui::Sense::hover());
-        block.paint(ui.painter(), r.min + vec2(0.0, drop));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &words));
+        credits(ui, &tr!("set-credits"), pal);
+        if way_out::windows(s) {
+            ui.add_space(6.0);
+            credits(ui, &tr!("set-credits-cable-win"), pal);
+            ui.add_space(6.0);
+            credits(ui, &tr!("set-credits-usbip-win"), pal);
+        }
     });
+}
+
+/// A paragraph of About's credits.
+fn credits(ui: &mut Ui, words: &str, pal: &Palette) {
+    // a caption inline in a plain 16 px block: its lines take the
+    // block's 21 px line boxes (Geist's normal line height at 16 px)
+    // and sit on the block's baseline, 16 px below each line's top
+    let ty = Type::CAP.with_line(21.0);
+    let drop = (1.005_f32 * 16.0).round() - ty.baseline_at(1.0);
+    // the name is the sentence, not the wrapped lines
+    let block = text::layout(ui.ctx(), words, ty, pal.ink_subtle, ui.available_width());
+    let (r, resp) = ui.allocate_exact_size(block.size(), egui::Sense::hover());
+    block.paint(ui.painter(), r.min + vec2(0.0, drop));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words));
 }
 
 /// About › Licenses at one width and theme: where each entry sits. The
@@ -1143,7 +1302,7 @@ fn mono_wrap(text: &str, cols: usize) -> String {
 }
 
 /// The entries placed at `width` (cached); the blocks are laid out by
-/// [`license_block`].
+/// [`license_blocks`].
 fn laid_licenses(ctx: &egui::Context, width: f32) -> (egui::Id, f32) {
     let pal = crate::ui::kit(ctx).pal;
     let key = ((width * 4.0) as u32, pal.ink);
@@ -1336,7 +1495,7 @@ fn licenses_sheet(ctx: &egui::Context, open: &mut bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::appstate::mock::{state, Scenario};
+    use crate::appstate::mock::{state, Scenario, Windows};
     use crate::appstate::Page;
     use crate::pages::testing;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -1392,6 +1551,254 @@ mod tests {
                 Action::SetInference(Inference::Onnx),
             ]
         );
+    }
+
+    /// Settings on Windows, tall enough for the whole page.
+    fn on_windows(w: Windows) -> testing::Window {
+        windows_window(state(Scenario::Windows(w)))
+    }
+
+    fn windows_window(s: AppState) -> testing::Window {
+        let mut w = testing::window(s, Page::Settings, egui::vec2(960.0, 2600.0));
+        w.harness.run_steps(2);
+        w
+    }
+
+    const CABLE: &str = "VB-CABLE";
+    const USB: &str = "HushMic microphone (recommended)";
+
+    /// Windows: the two ways to the apps, each with whether it is there,
+    /// and the microphone to pick. A click chooses at once, the arrow keys
+    /// once they rest, for each change opens another device.
+    #[test]
+    fn the_way_out_is_chosen_with_what_it_needs() {
+        let has = |w: &testing::Window, words: &str| w.harness.query_by_label(words).is_some();
+        let way = |w: &testing::Window, name: &str| {
+            let n = option(w, "Microphone for your apps", name);
+            let n = n.accesskit_node();
+            let on = n.toggled() == Some(egui::accesskit::Toggled::True);
+            (on, n.description().unwrap_or_default())
+        };
+        // how one gets on the computer it says only while it isn't there
+        for (at, mic, there, about, other, others, picks) in [
+            (
+                Windows::InCall,
+                "Microphone (HushMic)",
+                USB,
+                "Installed. Your apps see a microphone named HushMic.",
+                CABLE,
+                "Not installed. In case the HushMic microphone doesn’t work on your PC. \
+                 You install VB-CABLE yourself.",
+                Output::VbCable,
+            ),
+            (
+                Windows::CableInCall,
+                "CABLE Output (VB-Audio Virtual Cable)",
+                CABLE,
+                "Installed. In case the HushMic microphone doesn’t work on your PC.",
+                USB,
+                "Not installed. Your apps see a microphone named HushMic. \
+                 Installs with one click.",
+                Output::UsbMic,
+            ),
+        ] {
+            let mut w = on_windows(at);
+            let pick = format!("In your apps, choose {mic} as the microphone.");
+            assert!(has(&w, &pick), "{at:?}");
+            assert_eq!(way(&w, there), (true, about.to_owned()));
+            assert_eq!(way(&w, other), (false, others.to_owned()));
+            // nothing is wrong with the chosen one
+            for button in ["Install microphone", "Get VB-CABLE"] {
+                assert!(!has(&w, button), "{at:?}: {button}");
+            }
+
+            option(&w, "Microphone for your apps", other).click();
+            w.harness.run_steps(2);
+            assert_eq!(w.link.sent(), vec![Action::SetOutput(picks)]);
+
+            // the arrows: there and back is no change, there and rest is one
+            let mut w = on_windows(at);
+            option(&w, "Microphone for your apps", there).focus();
+            w.harness.run_steps(2);
+            w.harness.key_press(egui::Key::ArrowDown);
+            w.harness.run_steps(1);
+            w.harness.key_press(egui::Key::ArrowUp);
+            w.harness.run_steps(10);
+            assert_eq!(w.link.sent(), vec![]);
+            w.harness.key_press(egui::Key::ArrowDown);
+            w.harness.run_steps(1);
+            assert_eq!(w.link.sent(), vec![], "not on every key");
+            w.harness.run_steps(10);
+            assert_eq!(w.link.sent(), vec![Action::SetOutput(picks)]);
+        }
+        // a VB-CABLE that came with HushMic is not the user's to install
+        let only = "Not installed. In case the HushMic microphone doesn’t work on your PC.";
+        let w = on_windows(Windows::CableBundled);
+        assert_eq!(way(&w, CABLE), (true, only.to_owned()));
+    }
+
+    /// A setup is for the way out that is chosen: until it ends, that one
+    /// stays. What is being removed holds nobody up.
+    #[test]
+    fn a_running_setup_keeps_the_way_out() {
+        for (at, other, locked) in [
+            (Windows::UsbSetup, CABLE, true),
+            (Windows::CableSetup, USB, true),
+            (Windows::UsbRemoval, CABLE, false),
+            (Windows::CableRemoval, USB, false),
+        ] {
+            let mut w = on_windows(at);
+            for name in [USB, CABLE] {
+                let row = option(&w, "Microphone for your apps", name);
+                assert_eq!(row.accesskit_node().is_disabled(), locked, "{at:?} {name}");
+            }
+            option(&w, "Microphone for your apps", other).click();
+            w.harness.run_steps(4);
+            assert_eq!(w.link.sent().is_empty(), locked, "{at:?}");
+        }
+    }
+
+    /// Chosen here, a way out that lacks its driver shows the button for it
+    /// also in a low window. Where that is in view already, nothing moves.
+    #[test]
+    fn what_a_chosen_way_out_lacks_comes_into_view() {
+        let top = |w: &testing::Window| {
+            let heading = w.harness.get_by_label("General");
+            heading.rect().top()
+        };
+        for (at, other, button) in [
+            (Windows::CableInCall, USB, "Install microphone"),
+            (Windows::InCall, CABLE, "Get VB-CABLE"),
+        ] {
+            for (height, moves) in [(640.0, false), (440.0, true)] {
+                let s = state(Scenario::Windows(at));
+                let mut w = testing::mock_window(s, Page::Settings, egui::vec2(960.0, height));
+                w.harness.run_steps(60);
+                let before = top(&w);
+                option(&w, "Microphone for your apps", other).click_accesskit();
+                w.harness.run_steps(60);
+                let button = w.harness.get_by_label(button).rect();
+                assert!(button.bottom() < height, "{button} in {height}");
+                assert_eq!(top(&w) < before, moves, "{at:?} {height}");
+            }
+        }
+    }
+
+    /// What keeps the chosen way from working stands under the two, with
+    /// the button that helps.
+    #[test]
+    fn the_way_out_says_what_is_wrong_with_it() {
+        let install = |o| Some(Action::SetupOutput(o));
+        let (cable, usb) = (Output::VbCable, Output::UsbMic);
+        for (at, words, button, sends) in [
+            (
+                Windows::CableMissing,
+                "VB-CABLE isn’t installed.",
+                "Get VB-CABLE",
+                None,
+            ),
+            (
+                Windows::UsbMissing,
+                "The HushMic microphone isn’t installed yet.",
+                "Install microphone",
+                install(usb),
+            ),
+            (
+                Windows::UsbNew,
+                "The driver of the HushMic microphone is newer than HushMic knows.",
+                "Use VB-CABLE",
+                Some(Action::SetOutput(cable)),
+            ),
+            (Windows::UsbRestart, "Restart Windows to finish.", "", None),
+            (
+                Windows::UsbMicOff,
+                "The HushMic microphone is switched off in Windows.",
+                "Open sound settings",
+                None,
+            ),
+            (
+                Windows::CableTaken,
+                "Voicemeeter has taken VB-CABLE for itself.",
+                "",
+                None,
+            ),
+            (
+                Windows::CableShared,
+                "Soundpad plays into VB-CABLE too.",
+                "",
+                None,
+            ),
+        ] {
+            let mut w = on_windows(at);
+            let note = w.harness.get_by_label_contains(words).rect();
+            assert!(note.top() > option(&w, "Microphone for your apps", USB).rect().bottom());
+            if !button.is_empty() {
+                w.harness.get_by_label(button).click();
+                w.harness.run_steps(2);
+            }
+            assert_eq!(w.link.sent(), Vec::from_iter(sends), "{at:?}");
+        }
+    }
+
+    /// What Windows doesn't have isn't there, and what only Windows has is.
+    #[test]
+    fn windows_shows_only_what_it_has() {
+        let mut w = on_windows(Windows::CableInCall);
+        for gone in [
+            "Start HushMic when you log in",
+            "Use HushMic as the default microphone",
+            "Model engine",
+            "ONNX Runtime",
+            "Run without a window",
+        ] {
+            assert!(w.harness.query_by_label(gone).is_none(), "{gone}");
+        }
+        for switch in [
+            "Start HushMic when you sign in",
+            "Leave VB-CABLE open to other sounds",
+            "Take the microphone without Windows’ effects",
+        ] {
+            w.harness.get_by_label(switch).click();
+            w.harness.run_steps(2);
+        }
+        assert_eq!(
+            w.link.sent(),
+            vec![
+                Action::SetAutostart(false),
+                Action::SetCableShared(true),
+                Action::SetRaw(true),
+            ]
+        );
+        for words in [
+            "Real-time noise suppression for Windows (beta)",
+            "The origin of VB-CABLE : www.vb-cable.com.",
+            "VB-CABLE is a donationware, all participations are welcome.",
+            "usbip-win2 (BSD 2-Clause)",
+        ] {
+            assert!(
+                w.harness.query_by_label_contains(words).is_some(),
+                "{words}"
+            );
+        }
+        // nobody else plays into the HushMic microphone
+        let w = on_windows(Windows::InCall);
+        let shared = "Leave VB-CABLE open to other sounds";
+        assert!(w.harness.query_by_label(shared).is_none());
+    }
+
+    /// Windows has a switch of its own for what starts by itself: a start
+    /// it keeps back is said, with the way to that switch.
+    #[test]
+    fn a_start_that_windows_blocks_is_said() {
+        let blocked = "Windows keeps HushMic from starting.";
+        let mut s = state(Scenario::Windows(Windows::AutostartBlocked));
+        let w = windows_window(s.clone());
+        assert!(w.harness.query_by_label_contains(blocked).is_some());
+        assert!(w.harness.query_by_label("Open startup settings").is_some());
+        // nothing is kept back that shall not start
+        s.prefs.autostart = false;
+        let w = windows_window(s);
+        assert!(w.harness.query_by_label_contains(blocked).is_none());
     }
 
     fn gate_window(on: bool) -> testing::Window {
@@ -1510,9 +1917,11 @@ mod tests {
         let sound = Sound::new(crate::appstate::QUALITY_MODEL, 100.0);
         assert_eq!(sound_words(&sound), "Maximum · Quality");
         assert_eq!(
-            sound_words(&sound.gate(true, -55.0)),
+            sound_words(&sound.clone().gate(true, -55.0)),
             "Maximum · Quality · Noise gate \u{2212}55 dB"
         );
+        let raw = Sound { raw: true, ..sound };
+        assert_eq!(sound_words(&raw), "Maximum · Quality · No effects");
     }
 
     fn files_state(folder: Option<&str>, sandbox: bool) -> AppState {
@@ -1556,6 +1965,23 @@ mod tests {
         assert!(next.left() - caption.left() < 8.0, "{next:?} {caption:?}");
     }
 
+    /// On Windows only the setup puts HushMic under "Open with": a copy
+    /// without one, as this test is, does not speak of it.
+    #[test]
+    fn open_with_is_named_where_it_is_offered() {
+        for (platform, entry) in [
+            (Platform::Linux, "“Clean with HushMic”"),
+            (Platform::Windows, "“Open with”"),
+        ] {
+            let mut s = files_state(None, false);
+            s.daemon.platform = platform;
+            let w = files_window(s);
+            let named = w.harness.query_by_label_contains(entry).is_some();
+            let copy = [platform, Platform::HERE] == [Platform::Windows; 2];
+            assert_eq!(named, !copy, "{platform:?}");
+        }
+    }
+
     #[test]
     fn files_save_next_to_the_original_or_in_a_chosen_folder() {
         use crate::pages::files::desktop::answer_next;
@@ -1575,8 +2001,8 @@ mod tests {
             let help = w.harness.get_by_label_contains("“Clean with HushMic”");
             assert_eq!(help.accesskit_node().role(), egui::accesskit::Role::Label);
         }
-        // F19: selecting "In a folder…" (the arrows, a click) opens
-        // nothing; "Choose a folder…" does
+        // selecting "In a folder…" (the arrows, a click) opens nothing;
+        // "Choose a folder…" does
         answer_next(vec![dir.clone()]);
         option(&w, "Save cleaned files", "In a folder…").click();
         w.harness.run_steps(3);
@@ -1599,7 +2025,7 @@ mod tests {
                 .toggled()
                 == Some(egui::accesskit::Toggled::True)
         );
-        // F19, from the keyboard: the arrows onto it open nothing
+        // from the keyboard: the arrows onto it open nothing
         let mut w = files_window(files_state(None, false));
         answer_next(vec![dir.clone()]);
         option(&w, "Save cleaned files", "Next to the original").focus();
@@ -1805,7 +2231,7 @@ mod tests {
             Page::Settings,
             egui::vec2(960.0, 2000.0),
         );
-        // round 3b: no hidden notices any more (the warning they hid went)
+        // there are no hidden notices to show again
         assert!(w.harness.query_by_label_contains("Show again").is_none());
         w.harness.get_by_label("Reset RODE NT-USB").click();
         w.harness.run_steps(2);

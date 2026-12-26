@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A file's picture: the spectrum of the original and of the cleaned
 //! sound over the whole file, the two lanes the page draws on one time
 //! axis.
@@ -18,9 +21,9 @@
 //! [`Sheet`], for the file it shows; the folder goes with the file.
 
 use crate::miccheck::spectrum::{self, Analyzer, Cell, COLUMN_BYTES, HOP, LEAD, ROWS, WINDOW};
+use crate::sys::FileExt;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 /// The picture's file in the cache folder.

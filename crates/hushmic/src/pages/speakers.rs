@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Speakers: the speakers cleaner (HushMic Speakers, an output whose sound
 //! reaches a real output with the noise removed). Built from Live's rules,
 //! without a picture: the header (the state, and the switch), then one
@@ -29,7 +32,7 @@ use crate::ui::tokens::Palette;
 use crate::ui::widgets::{self, Button, SelectItem, Switch};
 use crate::window::Link;
 
-/// The top row's padding and its hold button's height (Live's replay row).
+/// The top row's padding and its hold button's height.
 const ROW_PAD_TOP: f32 = 12.0;
 const ROW_PAD_X: f32 = 16.0;
 const ROW_PAD_BOTTOM: f32 = 12.0;
@@ -537,7 +540,7 @@ impl SpeakersPage {
         widgets::set_backdrop(ui, pal.card_fill());
         let row_bottom = self.top_row(ui, cx, x + 1.0, y + 1.0, w - 2.0);
         // the cards: Output, Cleaning, Status side by side; at the compact
-        // size Output | Status, Cleaning across under them (Live's rule)
+        // size Output | Status, Cleaning across under them
         let top = row_bottom + 1.0;
         let full = w - 2.0;
         let (out_col, clean_col, status_col) = if cx.compact {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Stand-in graph pieces for tests that run the daemon against fake
 //! PipeWire tools: the chain and the source host as pw-dump shows them,
 //! and a `pw-link` that lists their ports and the link between them.

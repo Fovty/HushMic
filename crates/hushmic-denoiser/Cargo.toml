@@ -20,16 +20,16 @@ load-dynamic = ["ort/load-dynamic", "dep:libloading"]
 # second inference engine: about half the CPU of ONNX Runtime per hop with
 # W7A8 matrix math on x86-64 CPUs with AVX2 and FMA, chosen per model at
 # load time with ONNX as the fallback (Denoiser::from_file_with). Needs a C
-# compiler that also assembles .S files (GCC) at build time on x86-64 Linux;
-# elsewhere nothing is compiled and ONNX runs.
+# compiler that also assembles .S files at build time on x86-64 Linux (GCC)
+# and Windows (Clang); elsewhere nothing is compiled and ONNX runs.
 # Off by default so the crate's default API and build needs stay as they
 # are; HushMic's plugin turns it on.
 native = ["dep:cc", "dep:sha2"]
 
 [dependencies]
 rustfft = "6"
-# Exact pre-release pin: fine for the git-dependency phase, but it MUST be
-# relaxed to a compatible range before any crates.io publish (an exact
+# Exact pre-release pin: fine while this crate is a git dependency, but it MUST
+# be relaxed to a compatible range before any crates.io publish (an exact
 # pre-release pin makes consumers' dependency resolution unmergeable). No ort
 # types leak into the public API, so relaxing it later is not a breaking change.
 ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "api-18"] }
@@ -45,6 +45,11 @@ cc = { version = "1.2", optional = true }
 [dev-dependencies]
 hound = "3.5"
 claxon = "0.4" # FLAC decode for the committed public parity fixtures
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel",
+] }
 
 # The asset-driven integration suites bring the runtime up through
 # init_runtime, which only exists under load-dynamic.

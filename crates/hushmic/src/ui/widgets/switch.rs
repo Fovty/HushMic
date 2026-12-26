@@ -1,8 +1,11 @@
-//! The switch (`.hm-switch`): a setting that applies at once. 44 × 24 track,
-//! 16 px knob; off is an outlined `line-strong` track with an `ink-muted`
-//! knob, on fills with the accent and the knob turns `on-accent`. The knob
-//! slides 20 px over 220 ms (ease-out), the colours change over 220 ms
-//! (ease-standard). The optional label sits 12 px right, 500 15/22.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The switch: a setting that applies at once. 44 × 24 track, 16 px knob;
+//! off is an outlined `line-strong` track with an `ink-muted` knob, on fills
+//! with the accent and the knob turns `on-accent`. The knob slides 20 px
+//! over 220 ms (ease-out), the colours change over 220 ms (ease-standard).
+//! The optional label sits 12 px right, 500 15/22.
 
 use eframe::egui::{
     self, pos2, vec2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, Widget, WidgetInfo,
@@ -22,8 +25,8 @@ pub struct Switch<'a> {
     name: Option<&'a str>,
     enabled: bool,
     /// On, but nothing comes of it right now (Live's Noise suppression
-    /// while nothing is filtered, UX panel B8): the knob stays on the
-    /// right, the track is outlined in the accent instead of filled.
+    /// while nothing is filtered): the knob stays on the right, the track is
+    /// outlined in the accent instead of filled.
     idle: bool,
 }
 

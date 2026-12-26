@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The default-source takeover's PipeWire calls, off the main loop.
 //!
 //! Reading and writing the "default" metadata waits for the session
@@ -152,8 +155,8 @@ pub fn attempt(job: &Job, caps: Caps, hold: Option<&Hold>, gate: &mut dyn Gate) 
             // run's persisted copy is the better answer (startup recovery
             // keeps its file when WirePlumber was not up yet), else the
             // newest real mic of WirePlumber's own history (a session that
-            // ended before WirePlumber saved the restore, UX panel A26),
-            // plugged in or not (A118 SF-T1)
+            // ended before WirePlumber saved the restore), plugged in or
+            // not
             Some(name) if name == "hushmic_source" => {
                 crate::controller::read_persisted_prior_default()
                     .or_else(|| pipewire::prior_from_history(&pipewire::wp_source_history()))

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 use hushmic::pipewire;
 use hushmic::pipewire::{
     chain_pins_quantum, merge_dump_batches, parse_core_version, parse_metadata_number,
@@ -559,7 +562,7 @@ fn default_source_parses_from_the_dump_metadata() {
     assert_eq!(parse_default_source("not json"), None);
 }
 
-/// "Set as default microphone" active: our node is both keys.
+/// "Use HushMic as the default microphone" on: our node is both keys.
 const META_DUMP_TAKEN: &str = r#"[
   { "id": 46, "type": "PipeWire:Interface:Node",
     "info": { "props": { "media.class": "Audio/Source",
@@ -639,9 +642,9 @@ fn repin_expectation_never_resolves_to_our_own_node() {
         repin_want(None, s("alsa_input.usb-mic"), None),
         s("alsa_input.usb-mic")
     );
-    // …EXCEPT when the default is our own output ("Set as default" on):
-    // the chain follows the pre-takeover default, which the controller
-    // remembers as its restore target.
+    // …EXCEPT when the default is our own output ("Use HushMic as the
+    // default microphone" on): the chain follows the pre-takeover default,
+    // which the controller remembers as its restore target.
     assert_eq!(
         repin_want(None, s("hushmic_source"), Some("alsa_input.usb-mic")),
         s("alsa_input.usb-mic")
@@ -827,12 +830,12 @@ fn healer_does(looks: &[(f64, Look)]) -> Vec<(f64, &'static str)> {
 
 #[test]
 fn repin_restarts_the_chain_when_a_relink_does_not_take() {
-    // FULL_E2E 7912 (Mint, WirePlumber 0.4): a theft healed at once; the
-    // move back landed while the stream's adapter was still set up for
-    // the theft ("was started"), so its link to the mic waited for a
-    // format for good. Fed by nothing on every 5 s look after it: one
-    // re-pin (the 7772 relink), then, still nothing, a chain restart. No
-    // notice: no app keeps re-routing it.
+    // Seen on Linux Mint (WirePlumber 0.4): a theft healed at once; the move
+    // back landed while the stream's adapter was still set up for the theft
+    // ("was started"), so its link to the mic waited for a format for good.
+    // Fed by nothing on every 5 s look after it: one re-pin (a relink),
+    // then, still nothing, a chain restart. No notice: no app keeps
+    // re-routing it.
     let mut looks = vec![(0.0, Look::Stolen)];
     looks.extend((0..4).map(|k| (4.5 + k as f64 * 5.0, Look::Unlinked)));
     assert_eq!(
@@ -843,8 +846,7 @@ fn repin_restarts_the_chain_when_a_relink_does_not_take() {
     looks.truncate(4);
     looks.extend((0..6).map(|k| (20.0 + k as f64 * 5.0, Look::Held)));
     assert_eq!(healer_does(&looks).len(), 3);
-    // A relink that takes (7772: the failed link was dropped) needs no
-    // restart.
+    // A relink that takes (the failed link was dropped) needs no restart.
     let looks = [
         (0.0, Look::Unlinked),
         (3.0, Look::Unlinked),
@@ -947,7 +949,7 @@ fn healer_loop(
         saw_stolen |= look == Look::Stolen;
         let stuck_before = r.gave_up();
         let step = r.observe(look, now);
-        // no app is blamed for a stream no app took (review A83, SF-MS1)
+        // no app is blamed for a stream no app took
         assert!(
             saw_stolen || !r.rerouted(),
             "rerouted at {t} with no theft: {steps:?}"
@@ -976,20 +978,20 @@ fn healer_loop(
     panic!("no end of looks: {steps:?}");
 }
 
-/// A chain restarted at `r` links its new stream a second later (VM 102:
-/// fed by the mic within 1 s of "restarting the chain").
+/// A chain restarted at `r` links its new stream a second later (in a
+/// virtual machine: fed by the mic within 1 s of "restarting the chain").
 fn restarted_links(t: f64, r: f64) -> Option<Look> {
     (t >= r + 1.0).then_some(Look::Held)
 }
 
 #[test]
 fn repin_heals_a_stuck_link_within_seconds_whatever_the_tick() {
-    // 7912 in the daemon: a theft at 0, seen at once (a new engine run
-    // asks for a look); our re-pin collides with the theft's move and the
-    // link sticks. The healer checks its correction, relinks once and
-    // restarts the chain 3.8 s after the theft at most, wherever the 5 s
-    // tick falls: the mic is fed again within 5 s, not 15. One restart,
-    // no notice, and then nothing more to do.
+    // In the daemon: a theft at 0, seen at once (a new engine run asks for a
+    // look); our re-pin collides with the theft's move and the link sticks.
+    // The healer checks its correction, relinks once and restarts the chain
+    // 3.8 s after the theft at most, wherever the 5 s tick falls: the mic is
+    // fed again within 5 s, not 15. One restart, no notice, and then nothing
+    // more to do.
     let stuck = |t: f64, corrected: Option<f64>, restarted: Option<f64>| match restarted {
         Some(r) => restarted_links(t, r),
         None if corrected.is_some() => Some(Look::Unlinked),
@@ -1010,8 +1012,8 @@ fn repin_heals_a_stuck_link_within_seconds_whatever_the_tick() {
         assert_eq!(steps.last().map(|s| s.1), Some("restart"), "{steps:?}");
         assert_eq!(steps.len(), 3, "a theft, a relink, a restart: {steps:?}");
     }
-    // A link stuck by moves not ours (two writes racing, the stuck
-    // battery): seen at the next tick, restarted 2.7 s after it at most.
+    // A link stuck by moves not ours (two writes racing): seen at the next
+    // tick, restarted 2.7 s after it at most.
     for k in 0..20 {
         let phase = k as f64 * 0.25;
         let steps = healer_loop(phase, 60.0, &[], |t, _, r| match r {
@@ -1049,8 +1051,8 @@ fn repin_heals_a_stuck_link_within_seconds_whatever_the_tick() {
         assert_eq!(what, ["repin", "repin", "notice", "restart"], "{steps:?}");
         assert!(steps[3].0 <= 18.3, "phase {phase}: {steps:?}");
     }
-    // A relink that takes (7772: linked 0.3 s after the write) restarts
-    // nothing; a healthy stream owes no looks.
+    // A relink that takes (linked 0.3 s after the write) restarts nothing;
+    // a healthy stream owes no looks.
     let steps = healer_loop(0.0, 60.0, &[], |t, c, _| match c {
         Some(c) if t >= c + 0.3 => Some(Look::Held),
         _ => Some(Look::Unlinked),
@@ -1075,7 +1077,7 @@ fn capture_look_takes_a_mic_gone_for_one_that_left() {
         Some(Look::Unlinked)
     );
     // fed by nothing, the mic gone (unplugged, nothing to fall back to):
-    // a mic that left, so the healer forgets the story (review A83)
+    // a mic that left, so the healer forgets the story
     assert_eq!(
         capture_look(&none, "usb_mic", true, false),
         Some(Look::OutOfReach)
@@ -1119,12 +1121,12 @@ fn repin_forgets_a_mic_that_does_not_connect_once_it_leaves() {
 
 #[test]
 fn repin_owes_no_look_a_probe_could_not_form() {
-    // Review A82 (SF-HL1): seen fed by nothing, then the wanted mic's node
-    // goes (a pinned USB mic unplugged, nothing to fall back to): the
-    // probes form no look, the wait's due stays in the past, and asking
-    // for it again would read the graph again at once, back to back,
-    // until the mic is back. Nothing is owed after such a probe: the tick
-    // looks on, and the mic back and linked is simply held.
+    // Seen fed by nothing, then the wanted mic's node goes (a pinned USB mic
+    // unplugged, nothing to fall back to): the probes form no look, the
+    // wait's due stays in the past, and asking for it again would read the
+    // graph again at once, back to back, until the mic is back. Nothing is
+    // owed after such a probe: the tick looks on, and the mic back and
+    // linked is simply held.
     use hushmic::pipewire::Repin;
     let gone = |t: f64, _: Option<f64>, _: Option<f64>| match t {
         t if t < 0.5 => Some(Look::Unlinked),
@@ -1199,8 +1201,8 @@ fn repin_stops_restarting_a_link_that_never_forms() {
         2,
         "{steps:?}"
     );
-    // The mic leaving ends it too (review A83, N-MS2): back, and still
-    // not linking, it is restarted again, from a fresh count.
+    // The mic leaving ends it too: back, and still not linking, it is
+    // restarted again, from a fresh count.
     let steps = healer_loop(0.0, 900.0, &[], |t, c, r| {
         if (200.0..260.0).contains(&t) {
             return Some(Look::OutOfReach);
@@ -1390,7 +1392,7 @@ fn readers_of_a_node_carry_what_the_apps_say() {
     assert!(parse_readers("not json", "x").is_empty());
     assert!(parse_readers(READERS_DUMP, "nobody").is_empty());
 
-    // Off remembers the streams by node, and knows them again (UX panel A1)
+    // Off remembers the streams by node, and knows them again
     assert_eq!(hm[0].id, 70);
     let users = hushmic::apps::app_streams(&hm, &|_| false);
     assert_eq!(
@@ -1405,15 +1407,15 @@ fn readers_of_a_node_carry_what_the_apps_say() {
     assert_eq!(all.iter().find(|s| s.id == 75).unwrap().pid, Some(77));
     assert!(hushmic::pipewire::parse_capture_streams("not json").is_empty());
     // every stream Off remembers is known again in the next read: a
-    // stream's process on its client only too (A107 SF-A1)
+    // stream's process on its client only too
     for u in &users {
         assert!(all.iter().any(|s| u.same(s)), "{u:?}");
     }
 }
 
-/// A107 SF-A1: a native PipeWire stream (pw-record, a PipeWire app) has
-/// its process on its client, not on its node; On must still know it
-/// again, by the client's process or by its serial.
+/// A native PipeWire stream (pw-record, a PipeWire app) has its process on
+/// its client, not on its node; On must still know it again, by the
+/// client's process or by its serial.
 #[test]
 fn a_native_streams_process_and_serial_are_read() {
     let dump = r#"[
@@ -1786,9 +1788,8 @@ fn stream_controls_read_mute_and_the_mixer_volume() {
     assert!(pipewire::stream_controls("[]").is_empty());
 }
 
-/// UX panel round 2, A5 and A107 SF-G1: what in `pw-mon`'s report makes
-/// the graph worth a read now: nodes and devices, and a link added, never
-/// the clients our own reads are.
+/// What in `pw-mon`'s report makes the graph worth a read now: nodes and
+/// devices, and a link added, never the clients our own reads are.
 #[test]
 fn the_monitor_pokes_on_nodes_devices_and_new_links_only() {
     use hushmic::pipewire::GraphEvents;
@@ -1843,7 +1844,7 @@ fn the_monitor_pokes_on_nodes_devices_and_new_links_only() {
 }
 
 /// WirePlumber 0.4.17's `default-nodes` after a session that ended with
-/// HushMic as the default (UX panel A26: the restore never got saved).
+/// HushMic as the default (the restore never got saved).
 const WP_DEFAULT_NODES: &str = "[default-nodes]
 default.configured.audio.sink=alsa_output.pci-0000_00_1b.0.analog-stereo
 default.configured.audio.sink.0=alsa_output.pci-0000_00_1b.0.analog-stereo
@@ -1881,7 +1882,7 @@ fn wireplumbers_source_history_reads_newest_first() {
 #[test]
 fn the_prior_mic_is_the_newest_real_one_plugged_in_or_not() {
     // ours is skipped, so are monitors; whether it is plugged in does not
-    // count (A118 SF-T1: a stand-in restored stays the default for good)
+    // count (a stand-in restored stays the default for good)
     let history = pipewire::parse_wp_source_history(WP_DEFAULT_NODES);
     assert_eq!(
         pipewire::prior_from_history(&history).as_deref(),

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The real source: the daemon's file jobs (`AppState.files`), its
 //! actions, and the window's own player (`files::player`), mapped onto the
 //! page's [`Source`]. The daemon cleans; the window plays the cleaned
@@ -28,7 +31,7 @@ const PICTURE_EVERY: Duration = Duration::from_millis(200);
 /// The pass's speed is judged over this much of its recent progress.
 const SPEED_WINDOW: Duration = Duration::from_secs(8);
 /// The time left shown follows a new reading this slowly (seconds): a
-/// pass's speed wobbles, the estimate should not (F8).
+/// pass's speed wobbles, the estimate should not.
 const ETA_EASE: f64 = 20.0;
 /// The page's strength waits this long for the daemon to report it.
 const STRENGTH_WAIT: Duration = Duration::from_secs(3);
@@ -67,6 +70,8 @@ enum Choosing {
 pub struct DaemonFiles {
     wake: Repaint,
     jobs: Vec<FileJob>,
+    /// [`Row::winget`].
+    winget: bool,
     yielding: bool,
     /// Save can't go next to the originals (a sandbox) and no folder is
     /// chosen yet.
@@ -140,6 +145,7 @@ impl DaemonFiles {
         DaemonFiles {
             wake,
             jobs: Vec::new(),
+            winget: false,
             yielding: false,
             ask_place: false,
             place_next: Vec::new(),
@@ -205,6 +211,12 @@ impl DaemonFiles {
                 if let Some(id) = found.filter(|id| self.selected != Some(*id)) {
                     self.select(Some(id));
                 }
+            }
+            // "Install ffmpeg and add the file again" (only Windows' words
+            // say so): the daemon cleans one that lacked it anew, and leaves
+            // any other as it is.
+            if self.winget {
+                self.out.extend(i.already.into_iter().map(Action::FilesAdd));
             }
             self.out.extend(i.add.into_iter().map(Action::FilesAdd));
         }
@@ -514,7 +526,7 @@ impl DaemonFiles {
             .unwrap_or_else(|| j.path.clone());
         let length = j.frames.unwrap_or(0) as f64 / RATE;
         let save = match (&j.saved, j.saving, j.state) {
-            // the output is prepared at the page's strength, then linked or
+            // the output is prepared at the file's strength, then linked or
             // copied into place (prepared already: about done); also a
             // Save again at another strength
             (_, true, JobState::Done) => Save::Writing {
@@ -595,6 +607,8 @@ impl DaemonFiles {
             reduced: j.reduced,
             tracks: j.tracks.max(1),
             dropped: j.dropped,
+            sound_only: j.sound_only,
+            winget: self.winget,
             track: j.track,
             titles: j.titles.clone(),
             strength: step_of(self.strength_db(Some(j))),
@@ -674,6 +688,8 @@ fn reason(j: &FileJob, gone: bool) -> Reason {
         Some(Problem::NotMedia) => Reason::NotMedia,
         Some(Problem::Empty) => Reason::Empty,
         Some(Problem::Engine) => Reason::Engine,
+        Some(Problem::Processor) => Reason::Processor,
+        Some(Problem::EngineFiles) => Reason::EngineFiles,
         Some(Problem::Cache) => Reason::Cache { bytes: None },
         // the daemon's check of the cache's free space
         Some(Problem::NoSpace) => Reason::Cache {
@@ -800,6 +816,7 @@ impl Source for DaemonFiles {
                 .collect();
             self.jobs = jobs.clone();
         }
+        self.winget = super::super::way_out::windows(s);
         self.yielding = s.files.yielding;
         self.yield_app = s.apps.using.first().and_then(|a| a.name.clone());
         self.cleared = s.files.cleared;
@@ -1203,7 +1220,7 @@ mod tests {
         assert!(!d.view(20.0).files[0].stalled);
     }
 
-    /// F8: a speed that wobbles (a busy machine) moves the time left a
+    /// A speed that wobbles (a busy machine) moves the time left a
     /// little, counting down, not by minutes at each reading; two files
     /// cleaning side by side each have their own.
     #[test]
@@ -1278,6 +1295,8 @@ mod tests {
             ),
             (Problem::Unreadable, Reason::Unreadable),
             (Problem::Engine, Reason::Engine),
+            (Problem::Processor, Reason::Processor),
+            (Problem::EngineFiles, Reason::EngineFiles),
             (Problem::Cache, Reason::Cache { bytes: None }),
             (Problem::Failed, Reason::Failed { again: false }),
             (Problem::Crashed, Reason::Crashed { again: false }),
@@ -1571,8 +1590,8 @@ mod tests {
         assert_eq!(d.actions(), vec![Action::FilesSave(2)]);
     }
 
-    /// A2: saved at Maximum, then the page moved to Strong: the row says
-    /// it and offers Save at Strong, and Save all takes it again. The
+    /// Saved at Maximum, then the page moved to Strong: the row says it
+    /// and offers Save at Strong, and Save all takes it again. The
     /// headline names the file Save really wrote.
     #[test]
     fn a_copy_saved_at_another_strength_offers_save_again() {
@@ -1648,7 +1667,7 @@ mod tests {
         assert_eq!((v.selected, v.cleared), (Some(2), 0));
     }
 
-    /// B10: files added together select the first of them (the one that
+    /// Files added together select the first of them (the one that
     /// cleans first), not the last.
     #[test]
     fn files_added_together_select_the_first_of_them() {
@@ -1662,7 +1681,7 @@ mod tests {
         assert_eq!(d.view(2.0).selected, Some(2));
     }
 
-    /// B13: a video's icon from its name at once, before it opened; once
+    /// A video's icon from its name at once, before it opened; once
     /// open, what it is.
     #[test]
     fn a_videos_icon_comes_from_its_name_at_once() {
@@ -1677,7 +1696,7 @@ mod tests {
         assert_eq!(d.view(2.0).files[0].kind, Kind::Audio);
     }
 
-    /// B9: a drop is sorted off the frame: recordings are added, a text
+    /// A drop is sorted off the frame: recordings are added, a text
     /// file is noted and left out, and one already on the page is
     /// selected, not added again.
     #[test]
@@ -1721,7 +1740,7 @@ mod tests {
         );
         // a file already there: selected, and said
         d.note = None;
-        d.send(Cmd::Add(vec![a]));
+        d.send(Cmd::Add(vec![a.clone()]));
         let got = wait(&mut d);
         assert!(
             !got.iter().any(|a| matches!(a, Action::FilesAdd(_))),
@@ -1733,6 +1752,13 @@ mod tests {
             v.note.map(|n| n.0).as_deref(),
             Some("a.wav is already in the list.")
         );
+        // Windows: to the daemon as well, which looks for ffmpeg then
+        let mut on_windows = s.clone();
+        on_windows.daemon.platform = crate::appstate::Platform::Windows;
+        d.state(&on_windows, 4.0);
+        d.note = None;
+        d.send(Cmd::Add(vec![a.clone()]));
+        assert_eq!(wait(&mut d), vec![Action::FilesAdd(a)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1809,10 +1835,13 @@ mod tests {
         assert_eq!(place(Some(&j)), Place::Folder("Music/Cleaned".into()));
         // a folder the document portal handed over: never by its ID, by
         // the host path the portal gives, else by its own name
-        j.saved = Some("/run/user/1000/doc/9f3e01aa/Musik/talk (cleaned).flac".into());
-        assert_eq!(place(Some(&j)), Place::Folder("Musik".into()));
-        crate::files::docpath::answered("9f3e01aa", Some("/home/a/Musik"));
-        assert_eq!(place(Some(&j)), Place::Folder("a/Musik".into()));
+        #[cfg(unix)]
+        {
+            j.saved = Some("/run/user/1000/doc/9f3e01aa/Musik/talk (cleaned).flac".into());
+            assert_eq!(place(Some(&j)), Place::Folder("Musik".into()));
+            crate::files::docpath::answered("9f3e01aa", Some("/home/a/Musik"));
+            assert_eq!(place(Some(&j)), Place::Folder("a/Musik".into()));
+        }
         assert_eq!(
             output_name(Path::new("/a/talk.mp4"), "m4a", None),
             "talk (cleaned).m4a"
@@ -1821,7 +1850,7 @@ mod tests {
             output_name(Path::new("/a/talk.flac"), "", None),
             "talk (cleaned).flac"
         );
-        // F5: a Save again at another strength says which
+        // a Save again at another strength says which
         assert_eq!(
             output_name(Path::new("/a/talk.flac"), "", Some("Gentle")),
             "talk (cleaned, Gentle).flac"

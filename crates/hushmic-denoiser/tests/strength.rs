@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The strength (attenuation limit) is a blend after the model: the output
 //! is `a * noisy + (1 - a) * enhanced`, `a = 10^(-dB/20)`, with the noisy
 //! reference delayed by exactly the latency through the same synthesis. So

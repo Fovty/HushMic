@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Starting this program again: the window and the file workers.
 //!
 //! They run `/proc/self/exe`, the very binary the daemon runs, not the
@@ -8,14 +11,27 @@
 //! `/proc/self/exe`, the kernel would call it "exe", and `ps`, `pgrep -x
 //! hushmic` and the desktop's task lists go by that name.
 
+#[cfg(any(unix, test))]
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+#[cfg(any(unix, test))]
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::process::Command;
 
+#[cfg(unix)]
 const SELF: &str = "/proc/self/exe";
 const NAME: &str = "hushmic";
 
+/// A command that starts this program again. (Windows never replaces the
+/// file of a running program: its path is enough.)
+#[cfg(windows)]
+pub fn command() -> Command {
+    Command::new(std::env::current_exe().unwrap_or_else(|_| NAME.into()))
+}
+
 /// A command that starts this program again (see the module docs).
+#[cfg(unix)]
 pub fn command() -> Command {
     use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe().ok();
@@ -31,6 +47,7 @@ pub fn command() -> Command {
 
 /// The path as `argv[0]`, without the " (deleted)" Linux adds to the link
 /// of a binary that was replaced.
+#[cfg(any(unix, test))]
 fn arg0(exe: &Path) -> OsString {
     let s = exe.as_os_str().to_string_lossy();
     match s.strip_suffix(" (deleted)") {
@@ -41,6 +58,7 @@ fn arg0(exe: &Path) -> OsString {
 
 /// Started through `/proc/self/exe`, this process is called "exe": call it
 /// `hushmic` again. A process started any other way keeps its name.
+#[cfg(unix)]
 pub fn restore_name() {
     let comm = std::fs::read_to_string("/proc/self/comm").unwrap_or_default();
     if comm.trim_end() == "exe" {
@@ -74,6 +92,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&out.stdout).contains("selfexe::tests::"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_replaced_binary_still_starts_through_proc_self_exe() {
         // The kernel side of it, with a shell that removes its own file

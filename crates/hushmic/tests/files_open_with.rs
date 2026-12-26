@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! "Open with HushMic" (`hushmic open-files FILE…`) against a stand-in for
 //! the running instance's control socket: each file goes on the Files page
 //! by its absolute path, then the window opens there; a file the instance
 //! refuses is named and the exit code says so. The desktop entry it comes
 //! from is valid.
+#![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -84,8 +88,8 @@ fn files_go_on_the_page_then_the_window_opens_there() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// F6: a folder gives its recordings, its top level, or with -r its
-/// subfolders too; not HushMic's own copies, and not text named .wav.
+/// A folder gives its recordings, its top level, or with -r its subfolders
+/// too; not HushMic's own copies, and not text named .wav.
 #[test]
 fn a_folder_gives_its_recordings() {
     let dir = scratch("folder");

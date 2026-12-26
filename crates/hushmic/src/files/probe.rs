@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A file's first look, as it is added: does it open, and does its first
 //! second decode? A file that won't is marked at once, with what is really
 //! wrong, instead of failing when its turn comes (in a queue, many minutes
@@ -238,10 +241,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// SF-B9a: a recording's name and bytes HushMic has no signature for,
-    /// with no ffmpeg to open them (a TTA or DTS file on an install
-    /// without ffmpeg): a format not supported here, not "isn't an audio
-    /// or video file".
+    /// A recording's name and bytes HushMic has no signature for, with no
+    /// ffmpeg to open them (a TTA or DTS file on an install without
+    /// ffmpeg): a format not supported here, not "isn't an audio or video
+    /// file".
     #[test]
     fn without_ffmpeg_a_recordings_name_is_believed() {
         let dir = std::env::temp_dir().join(format!("hushmic-probe3-{}", std::process::id()));

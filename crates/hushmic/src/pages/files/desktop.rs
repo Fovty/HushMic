@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! What the Files page asks the desktop itself: the file chooser (the
-//! FileChooser portal, which works in the Flatpak too), showing a file in
-//! its folder (`files::reveal`) and opening it (the OpenURI portal). None of
-//! it blocks the frame: each runs on its own thread.
+//! FileChooser portal, which works in the Flatpak too) and showing a file
+//! in its folder (`files::reveal`). Neither blocks the frame: each runs on
+//! its own thread.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;

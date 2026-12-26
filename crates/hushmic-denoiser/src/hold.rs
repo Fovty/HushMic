@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Voice hold: the model keeps to the talker it last passed.
 //!
 //! DPDFNet decides which voice is the talker from its recurrent memory of

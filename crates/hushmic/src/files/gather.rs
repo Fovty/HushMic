@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Recordings out of what was handed over: a drop, the chooser, or a
 //! command line (`open-files`, `clean`). A folder opens into the
 //! recordings in it, by their names and then their first bytes (a `.wav`
@@ -179,9 +182,9 @@ mod tests {
         }
     }
 
-    /// F6: a folder opens into its recordings (its top level, or all the
-    /// way down with `recursive`), not text named .wav, not HushMic's
-    /// own copies of files beside them.
+    /// A folder opens into its recordings (its top level, or all the way
+    /// down with `recursive`), not text named .wav, not HushMic's own
+    /// copies of files beside them.
     #[test]
     fn a_folder_gives_its_recordings() {
         let dir = std::env::temp_dir().join(format!("hushmic-gather-{}", std::process::id()));

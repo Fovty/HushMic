@@ -1,0 +1,27 @@
+[package]
+name = "hushmic-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "HushMic's live engine around the denoiser: the overload ladder, the gates, the engine view and the worker"
+
+[features]
+# The native inference engine (hushmic-denoiser's feature of the same name).
+default = ["native"]
+native = ["hushmic-denoiser/native"]
+
+[dependencies]
+hushmic-denoiser = { path = "../hushmic-denoiser" }
+hushmic-shm = { path = "../hushmic-shm" }
+
+# The worker and its realtime request: only PipeWire needs them.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rtrb = "0.4.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }

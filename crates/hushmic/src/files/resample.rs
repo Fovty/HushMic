@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Sample-rate conversion to and from the engine's 48 kHz.
 //!
 //! The output is exactly as long as the input at the new rate (rounded to
 //! the nearest frame) and rubato's own delay is taken out, so the converted
-//! sound starts on the same instant as the original: the spike's converter
-//! was 320 frames (6.7 ms) late without this.
+//! sound starts on the same instant as the original: with the delay left in,
+//! a first test came 320 frames (6.7 ms) late.
 
 use rubato::{FftFixedInOut, Resampler};
 

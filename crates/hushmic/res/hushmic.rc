@@ -1,0 +1,40 @@
+// The resources of hushmic.exe. build.rs compiles them and writes version.h
+// from the crate's version.
+#pragma code_page(65001)
+#include "version.h"
+
+// Explorer shows the first icon.
+1 ICON "hushmic.ico"
+
+// 24: a manifest, 1: of a program
+1 24 "hushmic.exe.manifest"
+
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0
+FILEOS 0x40004 // Windows NT, 32 and 64 bits
+FILETYPE 1 // a program
+FILESUBTYPE 0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0" // English (United States), Unicode
+    BEGIN
+      VALUE "CompanyName", "HushMic"
+      // Task Manager, the volume mixer and "Open with" show this one.
+      VALUE "FileDescription", "HushMic"
+      VALUE "FileVersion", VERSION_TEXT
+      VALUE "InternalName", "hushmic"
+      VALUE "LegalCopyright", "Copyright (c) 2026 hushmic"
+      VALUE "OriginalFilename", "hushmic.exe"
+      VALUE "ProductName", "HushMic"
+      VALUE "ProductVersion", VERSION_TEXT
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

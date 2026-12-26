@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 use hushmic::config::Config;
 
 #[test]
@@ -6,8 +9,7 @@ fn defaults_are_sane() {
     assert_eq!(c.model, "dpdfnet8_48khz_hr");
     assert_eq!(c.attn_limit, 100.0);
     assert!(c.enabled);
-    // Repointing the SYSTEM default input is invasive and must be opt-in
-    // (matches the README's documented flow).
+    // Repointing the SYSTEM default input is invasive and must be opt-in.
     assert!(!c.set_default);
 }
 

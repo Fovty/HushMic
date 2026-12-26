@@ -1,0 +1,19 @@
+# The Windows program carries its C runtime with it: nothing to install
+# first, and the engine's results depend on this build alone.
+#
+# 0x800 is LOAD_LIBRARY_SEARCH_SYSTEM32: the libraries it is linked with
+# come from Windows' own folder, never from the program's, where every
+# program of the user can put one. Some of Windows' own look for others
+# without that care, so they are loaded at their first use, when
+# `win::only_windows_own_libraries` has seen to it. (4199: a program that
+# does not use them.) crates/hushmic/tests/program_file.rs finds the next one.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+    "-C", "link-arg=/DELAYLOAD:newdev.dll",
+    "-C", "link-arg=/DELAYLOAD:opengl32.dll",
+    "-C", "link-arg=/DELAYLOAD:wtsapi32.dll",
+    "-C", "link-arg=delayimp.lib",
+    "-C", "link-arg=/IGNORE:4199",
+]

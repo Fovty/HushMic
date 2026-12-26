@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Painted line icons (Lucide geometry, ISC: `licenses/ISC-Lucide.txt`).
 //!
-//! The boards draw their icons as SVG on a 24-unit grid with a 1.5-unit
-//! stroke, round caps and joins; at 16 px that is a 1 px line. egui paints
-//! the same paths: parsed once, flattened to polylines, stroked at the
-//! board's width. Nothing to rasterise, crisp at every scale.
+//! The icons are SVG paths on a 24-unit grid with a 1.5-unit stroke, round
+//! caps and joins; at 16 px that is a 1 px line. egui paints the same paths:
+//! parsed once, flattened to polylines, stroked at that width. Nothing to
+//! rasterise, crisp at every scale.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -230,8 +233,8 @@ pub fn subpaths(icon: Icon) -> std::sync::Arc<Vec<Sub>> {
         .clone()
 }
 
-/// Paint `icon` centred on `center` in a `size` px box with the boards' UI
-/// stroke (1.5 units on the 24 grid: 1 px at 16 px).
+/// Paint `icon` centred on `center` in a `size` px box with the UI's stroke
+/// (1.5 units on the 24 grid: 1 px at 16 px).
 pub fn paint(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
     paint_with(painter, icon, center, size, color, 1.5 * size / 24.0, None);
 }
@@ -273,7 +276,7 @@ pub fn paint_with(
 /// then is a one-pixel square in the dot's pixel row, shared by the pixels
 /// it straddles (a lone dot: the info and warning icons). The keyboard's
 /// keys, dots in one path with the space bar, come out at half that in
-/// quarter steps on the boards.
+/// quarter steps.
 fn hairline_dot(painter: &Painter, at: Pos2, color: Color32, faint: bool) {
     let ppp = painter.pixels_per_point();
     let (x, y) = (at.x * ppp, (at.y * ppp).floor());
@@ -618,12 +621,12 @@ mod tests {
 
     #[test]
     fn keyboard_keys_show_at_1x() {
-        // the board's 1x keyboard: each key a quarter-strength pixel in its
-        // row, two where the key sits on a pixel edge
+        // Chrome's 1x keyboard: each key a quarter-strength pixel in its row,
+        // two where the key sits on a pixel edge
         let ctx = eframe::egui::Context::default();
         let out = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(eframe::egui::LayerId::background());
-            // the Shortcuts board's rail icon, box at (22, 145)
+            // the Shortcuts icon in a 16 px box at (22, 145)
             paint(&p, Icon::Keys, pos2(30.0, 153.0), 16.0, Color32::WHITE);
         });
         let mut keys = Vec::new();

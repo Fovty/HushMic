@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `hushmic --doctor` end-to-end: prints the diagnostics report and exits
 //! 0 (healthy) or 1 (problems found) — never a usage error or a crash,
 //! even on a machine with no PipeWire at all (the CI runner).

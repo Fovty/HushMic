@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Single-instance guard + relaunch forwarding.
 //!
 //! hushmic must run as exactly one process per user session: a second
@@ -11,9 +14,10 @@
 //! the lock held connects to it and exits, and the running instance opens its
 //! window — so clicking the app icon always does something visible.
 
+use crate::sys::net::{self, Listener, Stream};
+use crate::sys::{self, Lock};
 use std::fs::{File, OpenOptions};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 /// The runtime directory every instance of hushmic sees as the SAME directory.
@@ -23,6 +27,7 @@ use std::path::{Path, PathBuf};
 /// and the show socket must live there or two sandboxed launches simply
 /// cannot see each other (each would take "the" lock and fight over
 /// `hushmic_source`).
+#[cfg(unix)]
 fn shared_runtime_dir() -> Option<PathBuf> {
     let base = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     Some(match crate::sandbox::flatpak_app_id() {
@@ -31,42 +36,39 @@ fn shared_runtime_dir() -> Option<PathBuf> {
     })
 }
 
-/// Default lock path (per-user, wiped on logout). The fallback lives in the
-/// world-shared temp dir, so it is keyed by uid — a fixed name there could be
-/// squatted by another local user (every launch would then silently exit
-/// "already running") and would wrongly serialize two different users'
-/// sessions against each other.
-pub fn default_lock_path() -> PathBuf {
+/// `NAME.EXT` in the runtime dir. The fallback lives in the world-shared
+/// temp dir, so it is keyed by uid — a fixed name there could be squatted by
+/// another local user (every launch would then silently exit "already
+/// running") and would wrongly serialize two different users' sessions
+/// against each other.
+#[cfg(unix)]
+fn per_user(name: &str, ext: &str) -> PathBuf {
     match shared_runtime_dir() {
-        Some(d) => d.join("hushmic.lock"),
-        None => {
-            let uid = unsafe { libc::getuid() };
-            std::env::temp_dir().join(format!("hushmic-{uid}.lock"))
-        }
+        Some(d) => d.join(format!("{name}.{ext}")),
+        None => std::env::temp_dir().join(format!("{name}-{}.{ext}", sys::uid())),
     }
+}
+
+/// `NAME.EXT` in the user's own profile.
+#[cfg(windows)]
+fn per_user(name: &str, ext: &str) -> PathBuf {
+    crate::dirs::run().join(format!("{name}.{ext}"))
+}
+
+/// Default lock path (per-user, wiped on logout).
+pub fn default_lock_path() -> PathBuf {
+    per_user("hushmic", "lock")
 }
 
 /// Default path of the "show" socket, next to the lock file.
 pub fn default_show_socket_path() -> PathBuf {
-    match shared_runtime_dir() {
-        Some(d) => d.join("hushmic-show.sock"),
-        None => {
-            let uid = unsafe { libc::getuid() };
-            std::env::temp_dir().join(format!("hushmic-show-{uid}.sock"))
-        }
-    }
+    per_user("hushmic-show", "sock")
 }
 
 /// Default path of the CLI control socket, next to the lock file (same
 /// flatpak-shared-dir and /tmp-fallback reasoning as its siblings).
 pub fn default_control_socket_path() -> PathBuf {
-    match shared_runtime_dir() {
-        Some(d) => d.join("hushmic-control.sock"),
-        None => {
-            let uid = unsafe { libc::getuid() };
-            std::env::temp_dir().join(format!("hushmic-control-{uid}.sock"))
-        }
-    }
+    per_user("hushmic-control", "sock")
 }
 
 /// Bind the show socket. Only the lock holder ever calls this, so a leftover
@@ -74,23 +76,23 @@ pub fn default_control_socket_path() -> PathBuf {
 /// first. In the /tmp fallback a foreign-uid squatter file makes the unlink
 /// fail and the bind error out: the caller logs it and relaunch forwarding is
 /// simply off, same failure posture as the lock's ownership check.
-pub fn bind_show_socket(path: &Path) -> std::io::Result<UnixListener> {
+pub fn bind_show_socket(path: &Path) -> std::io::Result<Listener> {
     unlink_and_bind(path)
 }
 
 /// Bind the CLI control socket — identical stale-file posture: only the
 /// lock holder binds, so any leftover file is a dead predecessor's.
-pub fn bind_control_socket(path: &Path) -> std::io::Result<UnixListener> {
+pub fn bind_control_socket(path: &Path) -> std::io::Result<Listener> {
     unlink_and_bind(path)
 }
 
-fn unlink_and_bind(path: &Path) -> std::io::Result<UnixListener> {
+fn unlink_and_bind(path: &Path) -> std::io::Result<Listener> {
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    UnixListener::bind(path)
+    Listener::bind(path)
 }
 
 /// The display variables, and the desktop's name (the desktop reader of a
@@ -141,12 +143,10 @@ pub fn parse_display_env(line: &str) -> Vec<(String, String)> {
 /// closes that; the sticky bit stops anyone else swapping the file after
 /// the check.
 pub fn request_show(path: &Path) -> bool {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    match std::fs::symlink_metadata(path) {
-        Ok(md) if md.uid() == unsafe { libc::getuid() } && md.file_type().is_socket() => {}
-        _ => return false,
+    if !net::is_ours(path) {
+        return false;
     }
-    let Ok(mut stream) = UnixStream::connect(path) else {
+    let Ok(mut stream) = Stream::connect(path) else {
         return false;
     };
     // Best effort: a daemon that never reads the line (pre-0.8) still got
@@ -161,8 +161,8 @@ pub fn request_show(path: &Path) -> bool {
 /// leniently — an empty or unreadable line is a plain "show".
 /// Bounded in both time (1 s per peer; the forwarding thread serves
 /// peers one at a time, so a silent peer delays the next show by at most
-/// that) and size (the three variables fit in far less than 4 KiB).
-pub fn read_show_line(stream: &UnixStream) -> Vec<(String, String)> {
+/// that) and size (the four variables fit in far less than 4 KiB).
+pub fn read_show_line(stream: &Stream) -> Vec<(String, String)> {
     use std::io::{BufRead, Read};
     if stream
         .set_read_timeout(Some(std::time::Duration::from_secs(1)))
@@ -203,6 +203,20 @@ pub fn holder(path: &Path) -> Option<(u32, String)> {
     Some((pid.parse().ok()?, mode.to_string()))
 }
 
+/// The instance that runs, by what it noted in the lock file at `path`. The
+/// lock itself is not tried: an instance that starts in that moment would
+/// find it taken, and end.
+#[cfg(windows)]
+pub fn running(path: &Path) -> Option<u32> {
+    let (pid, _) = holder(path)?;
+    // After a crash the note is still there, and Windows gives the number to
+    // another process.
+    let file = |p: PathBuf| Some(p.file_name()?.to_ascii_lowercase());
+    let theirs = file(sys::program_of(pid)?);
+    let same = theirs == file(std::env::current_exe().ok()?);
+    (same && pid != std::process::id()).then_some(pid)
+}
+
 /// What tells a unit's own process from one merely run beside systemd:
 /// `INVOCATION_ID` is inherited, so a shell in a terminal whose server is
 /// a systemd service (gnome-terminal-server) carries it too.
@@ -221,23 +235,31 @@ pub struct Invocation {
     pub tty: bool,
 }
 
+#[cfg(unix)]
+fn parent_is_manager() -> bool {
+    let ppid = std::os::unix::process::parent_id();
+    ppid == 1
+        || std::fs::read_to_string(format!("/proc/{ppid}/comm"))
+            .is_ok_and(|c| c.trim() == "systemd")
+}
+
+#[cfg(not(unix))]
+fn parent_is_manager() -> bool {
+    false
+}
+
 impl Invocation {
     /// This process's own facts.
     pub fn here() -> Invocation {
-        let ppid = std::os::unix::process::parent_id();
-        let parent_is_manager = ppid == 1
-            || std::fs::read_to_string(format!("/proc/{ppid}/comm"))
-                .is_ok_and(|c| c.trim() == "systemd");
         Invocation {
             invocation_id: std::env::var_os("INVOCATION_ID").is_some(),
             exec_pid: std::env::var("SYSTEMD_EXEC_PID")
                 .ok()
                 .and_then(|p| p.trim().parse().ok()),
             own_pid: std::process::id(),
-            parent_is_manager,
+            parent_is_manager: parent_is_manager(),
             flatpak: crate::sandbox::is_flatpak(),
-            // SAFETY: isatty only reads the descriptor's state
-            tty: unsafe { libc::isatty(0) } == 1,
+            tty: std::io::stdin().is_terminal(),
         }
     }
 
@@ -261,9 +283,9 @@ impl Invocation {
 /// started by systemd ([`Invocation::by_systemd`]) 0, as before 1.0, so a unit any
 /// version generated never restarts on it (`Restart=on-failure` leaves a
 /// clean exit alone); elsewhere [`EXIT_ALREADY_RUNNING`], for scripts.
-/// The hint fits the case (UX panel round 2, A11): two ways of starting at
-/// login only when the one running is the systemd unit's
-/// ([`HOLDER_UNIT`]); otherwise how to reach the one running.
+/// The hint fits the case: two ways of starting at login only when the one
+/// running is the systemd unit's ([`HOLDER_UNIT`]); otherwise how to reach
+/// the one running.
 pub fn already_running(under_systemd: bool, holder: Option<(u32, String)>) -> (i32, String) {
     let unit = holder
         .as_ref()
@@ -305,11 +327,12 @@ pub fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
         .open(path)?;
     // The /tmp fallback lives in a world-writable dir: refuse a lock file
     // owned by another uid, or a squatter pre-holding the flock would make
-    // every launch exit "already running" (success-coded, fully silent).
+    // every launch exit "already running" while no HushMic runs.
+    #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let md = file.metadata()?;
-        let me = unsafe { libc::getuid() };
+        let me = sys::uid();
         if md.uid() != me {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -322,17 +345,8 @@ pub fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
             ));
         }
     }
-    // LOCK_NB: fail fast instead of blocking behind the running instance.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        Ok(Some(file))
-    } else {
-        let err = std::io::Error::last_os_error();
-        match err.raw_os_error() {
-            Some(libc::EWOULDBLOCK) => Ok(None), // held by another instance
-            _ => Err(err),
-        }
-    }
+    // Fail fast instead of blocking behind the running instance.
+    Ok(sys::lock(&file, Lock::Try)?.then_some(file))
 }
 
 #[cfg(test)]
@@ -372,7 +386,7 @@ mod tests {
             "hushmic is already running. hushmic status shows what it does; hushmic quit stops it."
         );
         // the unit's instance runs: the two login starts are the likely
-        // cause (UX panel round 2, A11)
+        // cause
         let (code, line) = already_running(false, Some((7, format!("headless{HOLDER_UNIT}"))));
         assert_eq!(code, EXIT_ALREADY_RUNNING);
         assert_eq!(
@@ -519,6 +533,8 @@ mod tests {
             parse_display_env(&display_env_line()),
             "the show line carries the caller's display vars"
         );
+        // (An open connection holds a named pipe's name on Windows.)
+        drop(conn);
 
         // a dead socket file (crashed instance): connect is refused, and the
         // next holder's bind unlinks and rebinds over it. Refused once

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 # Build all hushmic release artifacts into dist/ (version from Cargo.toml):
 #   * hushmic-<ver>-x86_64.tar.gz   (portable tarball + install.sh)
 #   * hushmic_<ver>-1_amd64.deb     (Debian/Ubuntu package)

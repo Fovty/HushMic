@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Which models a host gets when it instantiates the plugin the way
 //! EasyEffects does: through the LADSPA descriptor, with none of the
 //! variables the HushMic app sets. The model paths and the ONNX Runtime
@@ -5,9 +8,8 @@
 //! one subprocess per case with a controlled environment, and reads the
 //! plugin's stderr. Asset-gated like the other suites.
 //!
-//! On the timing sweep's realtime list, which allows a 25% CPU quota. Its
-//! CPU check judges a hang by CPU used, not by a clock, so the sweep proves
-//! it at the 6% the other suites get; a failure there is a real finding.
+//! A hang is judged by CPU used, not by a clock, so the suite is tested at
+//! the 6% CPU quota the other suites get; a failure there is a real fault.
 
 mod common;
 

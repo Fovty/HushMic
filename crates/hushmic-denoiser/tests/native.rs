@@ -1,8 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Native engine (feature `native`): parity against ONNX through the full
 //! Denoiser (STFT -> model -> iSTFT), engine selection, fallbacks, reset
 //! determinism, and the vendored sources against their recorded checksums.
 //! The asset-driven tests need the dev models plus their
-//! `<model>.weights.f32` (scripts/setup-assets.sh) and self-skip without.
+//! `<model>.weights.f32` (scripts/setup-assets.sh) and self-skip without; the
+//! ones that compare with ONNX or fall back to it also need its runtime,
+//! which the assets do not have for Windows.
 
 mod common;
 
@@ -20,8 +25,8 @@ const FIXTURES: [&str; 3] = [
 /// STFT/OLA + model-state warm-up, as in the parity suite.
 const SKIP: usize = 4 * HOP;
 
-/// The model path with its weights beside it, runtime up; None to skip.
-fn assets(model: &str) -> Option<PathBuf> {
+/// The model path with its weights beside it; None to skip.
+fn native_assets(model: &str) -> Option<PathBuf> {
     let mp = model_path(&format!("{model}.onnx"))?;
     let weights = mp.with_file_name(format!("{model}.weights.f32"));
     if !weights.exists() {
@@ -31,6 +36,12 @@ fn assets(model: &str) -> Option<PathBuf> {
         eprintln!("skipping: native weights not provisioned");
         return None;
     }
+    Some(mp)
+}
+
+/// [`native_assets`] with ONNX Runtime up; None to skip.
+fn assets(model: &str) -> Option<PathBuf> {
+    let mp = native_assets(model)?;
     init_dev_runtime()?;
     Some(mp)
 }
@@ -48,7 +59,16 @@ fn cpu_has_native() -> bool {
     }
 }
 
+/// The first CPU has AVX-VNNI.
+fn cpu_has_avx_vnni() -> bool {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    return std::is_x86_feature_detected!("avxvnni");
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    cpu_flag("avx_vnni")
+}
+
 /// A flag of the first CPU in /proc/cpuinfo.
+#[cfg(not(windows))]
 fn cpu_flag(flag: &str) -> bool {
     std::fs::read_to_string("/proc/cpuinfo")
         .unwrap_or_default()
@@ -92,6 +112,15 @@ fn snr_db(reference: &[f32], x: &[f32]) -> f64 {
 
 fn bits(v: &[f32]) -> Vec<u32> {
     v.iter().map(|x| x.to_bits()).collect()
+}
+
+/// `to` as another name of the file `from`. (A symbolic link needs a
+/// privilege on Windows: a copy there.)
+fn link(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(from, to);
+    #[cfg(not(unix))]
+    std::fs::copy(from, to).map(drop)
 }
 
 /// A scratch directory unique to this test.
@@ -139,7 +168,11 @@ fn native_matches_onnx_through_the_full_denoiser() {
 #[test]
 fn auto_picks_native_where_the_cpu_has_it() {
     for model in MODELS {
-        let Some(mp) = assets(model) else { return };
+        let mp = match cpu_has_native() {
+            true => native_assets(model),
+            false => assets(model),
+        };
+        let Some(mp) = mp else { return };
         let d = Denoiser::from_file_with(&mp, Inference::Auto).unwrap();
         if cpu_has_native() {
             assert_eq!(d.engine(), Engine::NativeInt8);
@@ -149,7 +182,7 @@ fn auto_picks_native_where_the_cpu_has_it() {
             // instructions; never claim them on a CPU without.
             let kernels = d.native_kernels().unwrap();
             assert!(kernels == "avx2" || kernels == "avx-vnni", "{kernels}");
-            if !cpu_flag("avx_vnni") {
+            if !cpu_has_avx_vnni() {
                 assert_eq!(kernels, "avx2");
             }
         } else {
@@ -170,7 +203,9 @@ fn processing_fits_in_a_one_mib_stack() {
         return;
     }
     for model in MODELS {
-        let Some(mp) = assets(model) else { return };
+        let Some(mp) = native_assets(model) else {
+            return;
+        };
         let mut d = Denoiser::from_file_with(&mp, Inference::Auto).unwrap();
         assert_eq!(d.engine(), Engine::NativeInt8, "{:?}", d.fallback_reason());
         let noisy = read_flac("noisy_public_48k.flac");
@@ -202,7 +237,9 @@ fn reset_and_fresh_instances_are_deterministic() {
         return;
     }
     for model in MODELS {
-        let Some(mp) = assets(model) else { return };
+        let Some(mp) = native_assets(model) else {
+            return;
+        };
         let noisy = read_flac("noisy_keyboard_48k.flac");
         let clip = &noisy[..300 * HOP];
         let mut d = Denoiser::from_file_with(&mp, Inference::NativeInt8).unwrap();
@@ -247,7 +284,7 @@ fn missing_damaged_or_truncated_weights_fall_back_to_onnx() {
     let Some(mp) = assets(model) else { return };
     let tmp = scratch("weights");
     let onnx = tmp.join(format!("{model}.onnx"));
-    std::os::unix::fs::symlink(&mp, &onnx).unwrap();
+    link(&mp, &onnx).unwrap();
     let weights = tmp.join(format!("{model}.weights.f32"));
 
     let mut d = Denoiser::from_file_with(&onnx, Inference::Auto).unwrap();
@@ -282,8 +319,8 @@ fn a_model_is_recognized_by_content_not_by_name() {
     };
     let tmp = scratch("rename");
     let onnx = tmp.join(format!("{}.onnx", MODELS[0]));
-    std::os::unix::fs::symlink(&light, &onnx).unwrap();
-    std::os::unix::fs::symlink(
+    link(&light, &onnx).unwrap();
+    link(
         quality.with_file_name(format!("{}.weights.f32", MODELS[0])),
         tmp.join(format!("{}.weights.f32", MODELS[0])),
     )
@@ -304,14 +341,16 @@ fn the_native_engine_runs_without_the_onnx_file() {
     let noisy = read_flac("noisy_public_48k.flac");
     let clip = &noisy[..100 * HOP];
     for model in MODELS {
-        let Some(mp) = assets(model) else { return };
+        let Some(mp) = native_assets(model) else {
+            return;
+        };
         let gone = tmp.join(format!("{model}.onnx"));
         let e = Denoiser::native_from_file(&gone, Inference::Auto)
             .err()
             .unwrap();
         assert!(e.to_string().contains("not installed"), "{e}");
         let w = format!("{model}.weights.f32");
-        std::os::unix::fs::symlink(mp.with_file_name(&w), tmp.join(&w)).unwrap();
+        link(mp.with_file_name(&w), tmp.join(&w)).unwrap();
         let mut alone = Denoiser::from_file_with(&gone, Inference::Auto).unwrap();
         assert_eq!(alone.engine(), Engine::NativeInt8);
         let mut both = Denoiser::from_file_with(&mp, Inference::Auto).unwrap();
@@ -323,7 +362,7 @@ fn the_native_engine_runs_without_the_onnx_file() {
     // the light model's weights under the quality model's name: refused
     let swapped = tmp.join(format!("{}.weights.f32", MODELS[0]));
     std::fs::remove_file(&swapped).unwrap();
-    std::os::unix::fs::symlink(tmp.join(format!("{}.weights.f32", MODELS[1])), &swapped).unwrap();
+    link(tmp.join(format!("{}.weights.f32", MODELS[1])), &swapped).unwrap();
     assert!(
         Denoiser::native_from_file(tmp.join(format!("{}.onnx", MODELS[0])), Inference::Auto)
             .is_err()
@@ -371,7 +410,7 @@ fn vendored_sources_are_unmodified() {
                 dirs.push(p);
             } else {
                 let rel = p.strip_prefix(native_dir()).unwrap();
-                present.push(rel.to_str().unwrap().to_string());
+                present.push(rel.to_str().unwrap().replace('\\', "/"));
             }
         }
     }

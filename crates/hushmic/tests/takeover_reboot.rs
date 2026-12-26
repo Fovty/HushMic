@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! After a reboot that ended the session with HushMic still the configured
 //! default (WirePlumber never saved the quit's restore), the takeover finds
 //! `hushmic_source` already the default and no saved prior mic. It takes
-//! the user's mic from WirePlumber's own history instead (UX panel A26), so
-//! quitting hands it back, also when it was unplugged at login (A118
-//! SF-T1). Stand-in PipeWire tools keep the default in a file; its own test
-//! binary.
+//! the user's mic from WirePlumber's own history instead, so quitting hands
+//! it back, also when it was unplugged at login. Stand-in PipeWire tools
+//! keep the default in a file; its own test binary.
+#![cfg(unix)]
 
 use hushmic::config::Config;
 use hushmic::controller::{Controller, Paths};
@@ -28,14 +31,14 @@ fn default_source(store: &Path) -> Option<String> {
 /// Only the computer's own mic: the user's is unplugged at login.
 const DUMP_UNPLUGGED: &str = r#"[
   { "id": 40, "type": "PipeWire:Interface:Node",
-    "info": { "props": { "media.class": "Audio/Source", "node.name": "qemu_mic",
+    "info": { "props": { "media.class": "Audio/Source", "node.name": "builtin_mic",
       "node.description": "Built-in Audio" } } }
 ]"#;
 
 /// The user's mic plugged back in.
 const DUMP: &str = r#"[
   { "id": 40, "type": "PipeWire:Interface:Node",
-    "info": { "props": { "media.class": "Audio/Source", "node.name": "qemu_mic",
+    "info": { "props": { "media.class": "Audio/Source", "node.name": "builtin_mic",
       "node.description": "Built-in Audio" } } },
   { "id": 41, "type": "PipeWire:Interface:Node",
     "info": { "props": { "media.class": "Audio/Source", "node.name": "virt_mic",
@@ -70,9 +73,9 @@ fn state_dir(root: &Path) -> PathBuf {
 
 #[test]
 fn a_reboot_with_the_default_on_hushmic_restores_the_mic_from_wireplumbers_history() {
-    // A118 SF-T1: the newest mic of the history is unplugged at login (a
-    // laptop started without its headset), plugged in later; quitting
-    // then hands it back, never the computer's mic that stood in
+    // the newest mic of the history is unplugged at login (a laptop started
+    // without its headset), plugged in later; quitting then hands it back,
+    // never the computer's mic that stood in
     let root = std::env::temp_dir().join(format!("hm-reboot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let bin = root.join("bin");
@@ -124,7 +127,7 @@ exit 0"#,
          default.configured.audio.source=hushmic_source\n\
          default.configured.audio.source.0=hushmic_source\n\
          default.configured.audio.source.1=virt_mic\n\
-         default.configured.audio.source.2=qemu_mic\n",
+         default.configured.audio.source.2=builtin_mic\n",
     )
     .unwrap();
     std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
@@ -149,7 +152,7 @@ exit 0"#,
         model_dir: root.join("models"),
         dylib: root.join("libonnxruntime.so"),
     });
-    // Nothing hangs here: room for a stand-in call a starved CI pod
+    // Nothing hangs here: room for a stand-in call a starved CI runner
     // answers late (as in takeover_capture).
     c.set_takeover_caps(Caps {
         call: Duration::from_secs(3),

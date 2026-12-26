@@ -280,8 +280,8 @@ modules:
       # (rename-icon does that for the app icon, at every size)
       - |
         set -e
-        # the app icon ladder exists from v1.0 on; drop the fallback once the
-        # source pin below is a v1.0 tag or later
+        # the app icon ladder exists from v1.0 on; an older source has the
+        # 256 px icon alone
         if [ -d packaging/tray/hicolor/16x16/apps ]; then
           for size in 16x16 22x22 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do
             install -Dm644 "packaging/tray/hicolor/$size/apps/hushmic.png" \

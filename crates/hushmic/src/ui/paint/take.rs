@@ -1,4 +1,8 @@
-//! The Mic check timeline (AppTake, Take E · Hold to stand).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The Mic check timeline, drawn by the gallery and a replica (dev only).
+//! Live shows a replay in its own picture ([`super::spectro`]).
 //!
 //! Live: the last 10 seconds scroll by, newest at the right: grey hairlines
 //! are what the microphone hears, cyan bars what apps hear, on one lit line,
@@ -6,9 +10,8 @@
 //! freezes and a playhead crosses it (10 s for the full width); the part not
 //! yet heard is at 50 %. Holding the original makes the grey noise stand up
 //! in front of the cyan line in 180 ms (ease-out) and dims the cyan to 25 %;
-//! letting go lays it down again. Levels map as on Live's picture (the
-//! room's noise stands low under the speech), since Live shows a replay
-//! with this view.
+//! letting go lays it down again. Levels map as on the one-line picture
+//! ([`super::live`]): the room's noise stands low under the speech.
 
 use std::collections::VecDeque;
 

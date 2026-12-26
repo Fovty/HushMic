@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `hushmic config`: the keys, their value grammar and validation, the
 //! renderers, and the diff the daemon uses to decide what to apply. Pure
 //! apart from the file-fallback helpers at the bottom — the daemon (live)
@@ -5,6 +8,7 @@
 //! whether or not HushMic is running.
 
 use crate::config::{Appearance, Config, Inference, TrayIcon};
+use crate::controller::{model_file, MODEL_ENDING};
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,6 +31,15 @@ pub enum Key {
     MicPrefs,
     HiddenNotices,
     CloseNoticeSent,
+    /// The way out: VB-CABLE or the USB microphone.
+    #[cfg(windows)]
+    Output,
+    #[cfg(windows)]
+    CableShared,
+    #[cfg(windows)]
+    Raw,
+    #[cfg(windows)]
+    ShortcutKeys,
     /// The speakers cleaner's switch (`[speakers]` `enabled`).
     #[cfg(feature = "speakers")]
     SpeakersEnabled,
@@ -41,9 +54,12 @@ pub enum Key {
 /// How many of the keys are HushMic Speakers' (none in a build without it).
 const SPEAKERS_KEYS: usize = 3 * cfg!(feature = "speakers") as usize;
 
+/// How many only Windows has.
+const WINDOWS_KEYS: usize = 4 * cfg!(windows) as usize;
+
 /// The one key table: listing order (what a user asks about first,
 /// app-managed keys last), the file/CLI name, and whether `set` takes it.
-const KEYS: [(Key, &str, bool); 18 + SPEAKERS_KEYS] = [
+const KEYS: [(Key, &str, bool); 18 + SPEAKERS_KEYS + WINDOWS_KEYS] = [
     (Key::Enabled, "enabled", false),
     (Key::Mic, "mic", true),
     (Key::Model, "model", true),
@@ -58,6 +74,14 @@ const KEYS: [(Key, &str, bool); 18 + SPEAKERS_KEYS] = [
     (Key::Inference, "inference", true),
     (Key::VoiceHold, "voice_hold", true),
     (Key::Appearance, "appearance", true),
+    #[cfg(windows)]
+    (Key::Output, "output", true),
+    #[cfg(windows)]
+    (Key::CableShared, "cable_shared", true),
+    #[cfg(windows)]
+    (Key::Raw, "raw", true),
+    #[cfg(windows)]
+    (Key::ShortcutKeys, "shortcut_keys", false),
     #[cfg(feature = "speakers")]
     (Key::SpeakersEnabled, "speakers.enabled", true),
     #[cfg(feature = "speakers")]
@@ -72,7 +96,7 @@ const KEYS: [(Key, &str, bool); 18 + SPEAKERS_KEYS] = [
 
 /// Every key, in listing order.
 pub fn listed() -> impl Iterator<Item = Key> {
-    KEYS.iter().map(|(k, _, _)| *k)
+    KEYS.iter().map(|(k, _, _)| *k).filter(|k| k.here())
 }
 
 /// The keys `config` lists: the settings, and each microphone's own
@@ -84,9 +108,15 @@ pub fn shown() -> impl Iterator<Item = Key> {
 }
 
 fn names(settable_only: bool) -> String {
-    KEYS.iter()
-        .filter(|(k, _, s)| if settable_only { *s } else { !k.internal() })
-        .map(|(_, n, _)| *n)
+    listed()
+        .filter(|k| {
+            if settable_only {
+                k.settable()
+            } else {
+                !k.internal()
+            }
+        })
+        .map(Key::name)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -103,6 +133,11 @@ impl Key {
             .find(|(k, _, _)| *k == self)
             .is_some_and(|(_, _, s)| *s)
     }
+    /// This system has what it is about. On Windows there is one engine, and
+    /// HushMic does not make itself the default microphone.
+    fn here(self) -> bool {
+        cfg!(unix) || !matches!(self, Key::SetDefault | Key::Inference)
+    }
     /// The app's own bookkeeping, not a setting (see [`shown`]).
     pub fn internal(self) -> bool {
         matches!(
@@ -113,6 +148,10 @@ impl Key {
     /// Kept per microphone: `set` changes the settings in effect, or the
     /// defaults with `--defaults`.
     pub fn per_mic(self) -> bool {
+        #[cfg(windows)]
+        if self == Key::Raw {
+            return true;
+        }
         matches!(
             self,
             Key::Model | Key::AttnLimit | Key::NoiseGate | Key::NoiseGateLevel
@@ -121,9 +160,8 @@ impl Key {
 }
 
 pub fn parse_key(s: &str) -> Result<Key, String> {
-    KEYS.iter()
-        .find(|(_, n, _)| *n == s)
-        .map(|(k, _, _)| *k)
+    listed()
+        .find(|k| k.name() == s)
         .ok_or_else(|| format!("unknown key '{s}' (keys: {})", names(false)))
 }
 
@@ -146,6 +184,8 @@ pub enum Value {
     /// An output by node name; None = the system default.
     #[cfg(feature = "speakers")]
     Output(Option<String>),
+    #[cfg(windows)]
+    Way(hushmic_live::proto::Output),
     Model(String),
     Attn(f32),
     /// The noise gate's threshold, dBFS.
@@ -156,7 +196,7 @@ pub enum Value {
     Appearance(Appearance),
 }
 
-/// Named strengths — the tray's presets (tray.rs ATTN_PRESETS). The
+/// Named strengths — the tray's presets (tray.rs STRENGTHS). The
 /// window calls 6 dB "gentle"; "light" stays accepted.
 const ATTN_WORDS: [(&str, f32); 5] = [
     ("maximum", 100.0),
@@ -167,9 +207,10 @@ const ATTN_WORDS: [(&str, f32); 5] = [
 ];
 
 /// Validate a value for `key` exactly as the daemon will accept it. A
-/// model must exist as `<model_dir>/<id>.onnx` NOW: `Controller::enable`
-/// tears the chain down before its own preflight, so letting it discover
-/// a typo would leave the mic dead and the typo in the file.
+/// model must exist NOW as `<model_dir>/<id>.onnx` (on Windows: its
+/// weights): `Controller::enable` tears the chain down before its own
+/// preflight, so letting it discover a typo would leave the mic dead and
+/// the typo in the file.
 pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -189,13 +230,14 @@ pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, Strin
                 "light" => crate::controller::LIGHT_MODEL,
                 _ => raw,
             };
-            if raw.contains('/') || raw.contains("..") {
+            let path = raw.contains('/') || cfg!(windows) && raw.contains(['\\', ':']);
+            if path || raw.contains("..") {
                 return Err(format!(
-                    "'{raw}' is not a model id (a file name without .onnx under {})",
+                    "'{raw}' is not a model id (a file name without {MODEL_ENDING} under {})",
                     model_dir.display()
                 ));
             }
-            let p = model_dir.join(format!("{raw}.onnx"));
+            let p = model_file(model_dir, raw);
             if !p.exists() {
                 if typed != raw {
                     return Err(format!(
@@ -267,6 +309,22 @@ pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, Strin
         | Key::NoiseGate => parse_bool(key, raw),
         #[cfg(feature = "speakers")]
         Key::SpeakersEnabled => parse_bool(key, raw),
+        #[cfg(windows)]
+        Key::CableShared | Key::Raw => parse_bool(key, raw),
+        #[cfg(windows)]
+        Key::Output => {
+            use hushmic_live::proto::Output;
+            Output::parse(&raw.to_ascii_lowercase())
+                .map(Value::Way)
+                .ok_or_else(|| {
+                    format!(
+                        "output must be {}, not '{raw}'",
+                        Output::VALUES.join(" or ")
+                    )
+                })
+        }
+        #[cfg(windows)]
+        Key::ShortcutKeys => Err("shortcut keys are set with: hushmic shortcuts set".to_string()),
         Key::Enabled
         | Key::ShortcutsSetup
         | Key::MicPrefs
@@ -309,7 +367,7 @@ fn installed_models(model_dir: &Path) -> Vec<String> {
             rd.filter_map(|e| e.ok())
                 .filter_map(|e| {
                     let n = e.file_name().to_string_lossy().into_owned();
-                    n.strip_suffix(".onnx").map(str::to_string)
+                    n.strip_suffix(MODEL_ENDING).map(str::to_string)
                 })
                 .collect()
         })
@@ -339,6 +397,12 @@ pub fn apply(cfg: &mut Config, key: Key, value: Value, device: Option<&str>) {
         (Key::Inference, Value::Inference(v)) => cfg.inference = v,
         (Key::VoiceHold, Value::Bool(b)) => cfg.voice_hold = b,
         (Key::Appearance, Value::Appearance(v)) => cfg.appearance = v,
+        #[cfg(windows)]
+        (Key::Output, Value::Way(o)) => cfg.output = o,
+        #[cfg(windows)]
+        (Key::CableShared, Value::Bool(b)) => cfg.cable_shared = b,
+        #[cfg(windows)]
+        (Key::Raw, Value::Bool(b)) => cfg.set_raw_for(device, b),
         #[cfg(feature = "speakers")]
         (Key::SpeakersEnabled, Value::Bool(b)) => cfg.speakers_mut().enabled = b,
         #[cfg(feature = "speakers")]
@@ -374,6 +438,23 @@ pub fn get(cfg: &Config, key: Key, device: Option<&str>) -> String {
         Key::Inference => cfg.inference.as_str().to_string(),
         Key::VoiceHold => cfg.voice_hold.to_string(),
         Key::Appearance => cfg.appearance.as_str().to_string(),
+        #[cfg(windows)]
+        Key::Output => cfg.output.as_str().to_string(),
+        #[cfg(windows)]
+        Key::CableShared => cfg.cable_shared.to_string(),
+        #[cfg(windows)]
+        Key::Raw => cfg.profile_for(device).raw.to_string(),
+        #[cfg(windows)]
+        Key::ShortcutKeys if cfg.shortcut_keys.is_empty() => "(none)".into(),
+        #[cfg(windows)]
+        Key::ShortcutKeys => {
+            let pairs: Vec<_> = cfg
+                .shortcut_keys
+                .iter()
+                .map(|(a, k)| format!("{a}: {k}"))
+                .collect();
+            pairs.join("; ")
+        }
         #[cfg(feature = "speakers")]
         Key::SpeakersEnabled => cfg.speakers().enabled.to_string(),
         #[cfg(feature = "speakers")]
@@ -394,7 +475,8 @@ pub fn get(cfg: &Config, key: Key, device: Option<&str>) -> String {
                             true => format!(", noise gate {} dBFS", attn_text(p.noise_gate_level)),
                             false => String::new(),
                         };
-                        format!("{m}: {} {} dB{gate}", p.model, attn_text(p.attn_limit))
+                        let raw = if p.raw { ", raw" } else { "" };
+                        format!("{m}: {} {} dB{gate}{raw}", p.model, attn_text(p.attn_limit))
                     })
                     .collect::<Vec<_>>()
                     .join("; ")
@@ -439,6 +521,14 @@ fn json_value(cfg: &Config, key: Key, device: Option<&str>) -> serde_json::Value
         Key::Inference => json!(cfg.inference.as_str()),
         Key::VoiceHold => json!(cfg.voice_hold),
         Key::Appearance => json!(cfg.appearance.as_str()),
+        #[cfg(windows)]
+        Key::Output => json!(cfg.output.as_str()),
+        #[cfg(windows)]
+        Key::CableShared => json!(cfg.cable_shared),
+        #[cfg(windows)]
+        Key::Raw => json!(cfg.profile_for(device).raw),
+        #[cfg(windows)]
+        Key::ShortcutKeys => json!(cfg.shortcut_keys),
         #[cfg(feature = "speakers")]
         Key::SpeakersEnabled => json!(cfg.speakers().enabled),
         #[cfg(feature = "speakers")]
@@ -452,15 +542,18 @@ fn json_value(cfg: &Config, key: Key, device: Option<&str>) -> serde_json::Value
             cfg.mic_prefs
                 .iter()
                 .map(|(m, p)| {
-                    (
-                        m.clone(),
-                        json!({
-                            "model": p.model,
-                            "attn_limit": p.attn_limit,
-                            "noise_gate": p.noise_gate,
-                            "noise_gate_level": p.noise_gate_level,
-                        }),
-                    )
+                    #[allow(unused_mut)]
+                    let mut v = json!({
+                        "model": p.model,
+                        "attn_limit": p.attn_limit,
+                        "noise_gate": p.noise_gate,
+                        "noise_gate_level": p.noise_gate_level,
+                    });
+                    #[cfg(windows)]
+                    {
+                        v["raw"] = json!(p.raw);
+                    }
+                    (m.clone(), v)
                 })
                 .collect(),
         ),
@@ -494,7 +587,7 @@ pub fn model_word(id: &str) -> &str {
 /// `config set`'s answer, before any qualifier: the key and its value in
 /// the words `set` takes ("model = light", not the model's id), and where
 /// a per-microphone one went: the microphone in use, or the defaults
-/// (`defaults`: `config set --defaults`). F13.
+/// (`defaults`: `config set --defaults`).
 pub fn set_echo(cfg: &Config, k: Key, device: Option<&str>, defaults: bool) -> String {
     let at = if defaults { None } else { device };
     let value = |device| match k {
@@ -515,7 +608,7 @@ pub fn set_echo(cfg: &Config, k: Key, device: Option<&str>, defaults: bool) -> S
 
 /// `line` with `note` (" (…)") in its own closing parenthesis, if it has
 /// one: "attn_limit = 24 (saved for usbmic; the defaults stay 30; applies
-/// when HushMic starts)", never two in a row, "saved" once (A106 N-C1).
+/// when HushMic starts)", never two in a row, "saved" once.
 pub fn fold(line: &str, note: &str) -> String {
     let inner = note.strip_prefix(" (").and_then(|n| n.strip_suffix(')'));
     match (line.strip_suffix(')'), inner) {
@@ -543,13 +636,13 @@ pub fn set_qualifier(key: Key, daemon_running: bool) -> &'static str {
 }
 
 /// What changed between two configs, grouped by what the daemon must do
-/// about it. Also the shape a file reload will use (every chain-relevant
-/// field, not just the ones `set` can touch).
+/// about it: every chain-relevant field, not just the ones `set` can touch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Diff {
     /// enabled / mic / model / attn_limit / noise_gate(_level) /
-    /// set_default / mic_prefs / inference / voice_hold: the filter chain
-    /// re-renders, or takes the change live.
+    /// set_default / mic_prefs / inference / voice_hold (and on Windows
+    /// raw / output / cable_shared): the filter chain re-renders, or takes
+    /// the change live.
     pub chain: bool,
     pub autostart: bool,
     pub notifications: bool,
@@ -563,6 +656,9 @@ pub fn diff(old: &Config, new: &Config) -> Diff {
             || old.attn_limit != new.attn_limit
             || old.noise_gate != new.noise_gate
             || old.noise_gate_level != new.noise_gate_level
+            || old.raw != new.raw
+            || old.output != new.output
+            || old.cable_shared != new.cable_shared
             || old.set_default != new.set_default
             || old.mic_prefs != new.mic_prefs
             || old.inference != new.inference
@@ -594,10 +690,14 @@ pub fn offline_get(
 /// `set` refer to without a daemon (see
 /// [`crate::pipewire::resolve_chain_target`]). A crashed run's takeover
 /// breadcrumb counts, as in `--doctor`.
+#[cfg(unix)]
 pub fn offline_device(cfg: &Config) -> Option<String> {
     let prior = crate::controller::persisted_prior_default();
     crate::pipewire::resolve_chain_target(cfg.mic.as_deref(), prior.as_deref()).profile_device
 }
+
+#[cfg(windows)]
+pub use crate::win::live::offline_device;
 
 /// The no-daemon path: validate exactly like the daemon, write the file,
 /// and do the autostart side effect (the entry IS what "autostart" means).
@@ -627,7 +727,7 @@ pub fn offline_set(
         } else {
             crate::autostart::set_autostart(cfg.autostart)
                 .map_err(|e| format!("saved, but the autostart entry could not be written: {e}"))?;
-            if cfg.autostart && crate::service::unit_enabled() {
+            if cfg!(unix) && cfg.autostart && crate::service::unit_enabled() {
                 note.push_str(
                     " (note: the systemd unit hushmic.service is enabled too; use one or the other)",
                 );
@@ -700,6 +800,9 @@ pub fn render_devices(
 mod tests {
     use super::*;
 
+    /// How many keys only this system has.
+    const SYSTEM_KEYS: usize = if cfg!(windows) { WINDOWS_KEYS } else { 2 };
+
     /// A throwaway model dir, removed on drop.
     struct ModelDir(std::path::PathBuf);
     impl Drop for ModelDir {
@@ -714,7 +817,7 @@ mod tests {
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("dpdfnet2_48khz_hr.onnx"), b"x").unwrap();
+        std::fs::write(model_file(&d, "dpdfnet2_48khz_hr"), b"x").unwrap();
         ModelDir(d)
     }
 
@@ -730,17 +833,21 @@ mod tests {
         assert!(e.contains("hushmic mode"), "{e}");
         assert!(parse_settable_key("mic_prefs").is_err());
         assert!(parse_settable_key("shortcuts_setup").is_err());
-        assert_eq!(listed().count(), 18 + SPEAKERS_KEYS);
+        assert_eq!(listed().count(), 16 + SPEAKERS_KEYS + SYSTEM_KEYS);
         assert!(parse_settable_key("close_notice_sent").is_err());
         assert_eq!(
             listed().filter(|k| k.settable()).count(),
-            13 + SPEAKERS_KEYS
+            // the shortcuts have a command of their own on Windows
+            11 + SPEAKERS_KEYS + SYSTEM_KEYS - cfg!(windows) as usize
         );
         assert_eq!(parse_settable_key("voice_hold"), Ok(Key::VoiceHold));
         assert_eq!(parse_settable_key("noise_gate"), Ok(Key::NoiseGate));
         assert_eq!(parse_settable_key("appearance"), Ok(Key::Appearance));
         assert!(parse_settable_key("hidden_notices").is_err());
+        #[cfg(unix)]
         assert_eq!(parse_settable_key("inference"), Ok(Key::Inference));
+        #[cfg(windows)]
+        assert!(parse_key("inference").is_err() && parse_key("set_default").is_err());
         assert_eq!(parse_key("tray_icon"), Ok(Key::TrayIcon));
         assert_eq!(parse_settable_key("tray_icon"), Ok(Key::TrayIcon));
         for k in listed() {
@@ -821,7 +928,7 @@ mod tests {
             light_only.starts_with("the quality model is not installed"),
             "{light_only}"
         );
-        std::fs::write(md.join("dpdfnet8_48khz_hr.onnx"), b"x").unwrap();
+        std::fs::write(model_file(&md, "dpdfnet8_48khz_hr"), b"x").unwrap();
         for (w, id) in [
             ("quality", "dpdfnet8_48khz_hr"),
             ("light", "dpdfnet2_48khz_hr"),
@@ -835,10 +942,15 @@ mod tests {
         }
         let e = parse_value(Key::Model, "nope", &md).unwrap_err();
         assert!(e.contains("quality or light"), "{e}");
-        assert!(e.contains("nope.onnx"), "{e}");
+        assert!(e.contains(&format!("nope{MODEL_ENDING}")), "{e}");
         assert!(e.contains("dpdfnet2_48khz_hr"), "lists installed: {e}");
         assert!(parse_value(Key::Model, "../etc", &md).is_err());
         assert!(parse_value(Key::Model, "a/b", &md).is_err());
+        #[cfg(windows)]
+        for path in [r"a\b", "c:b"] {
+            let e = parse_value(Key::Model, path, &md).unwrap_err();
+            assert!(e.contains("is not a model id"), "{e}");
+        }
         assert_eq!(
             parse_value(Key::AttnLimit, "24", &md),
             Ok(Value::Attn(24.0))
@@ -946,8 +1058,8 @@ mod tests {
         // landing there…
         apply(&mut c, Key::AttnLimit, Value::Attn(18.0), rode);
         assert_eq!(c.mic_prefs["rode"].attn_limit, 18.0);
-        // …and a device without one gets its own on the first edit (UX
-        // panel B2), the defaults stay.
+        // …and a device without one gets its own on the first edit, the
+        // defaults stay.
         apply(&mut c, Key::AttnLimit, Value::Attn(6.0), Some("jabra"));
         assert_eq!(c.mic_prefs["jabra"].attn_limit, 6.0);
         assert_eq!(c.attn_limit, 100.0);
@@ -987,11 +1099,12 @@ mod tests {
             );
         }
         // the app's bookkeeping is out of the listing, and still read
-        assert_eq!(shown().count(), 14 + SPEAKERS_KEYS);
+        assert_eq!(shown().count(), 12 + SPEAKERS_KEYS + SYSTEM_KEYS);
         assert_eq!(get(&c, Key::CloseNoticeSent, None), "false");
         assert!(plain.contains("mic = default\n"), "{plain}");
         assert!(plain.contains("tray = true\n"), "{plain}");
         assert!(plain.contains("tray_icon = auto\n"), "{plain}");
+        #[cfg(unix)]
         assert!(plain.contains("inference = auto\n"), "{plain}");
         assert!(plain.contains("voice_hold = false\n"), "{plain}");
         assert!(plain.contains("noise_gate = false\n"), "{plain}");
@@ -1005,6 +1118,7 @@ mod tests {
         assert_eq!(v["attn_limit"], 100.0);
         assert_eq!(v["tray"], true);
         assert_eq!(v["tray_icon"], "auto");
+        #[cfg(unix)]
         assert_eq!(v["inference"], "auto");
         assert_eq!(v["voice_hold"], false);
         assert!(v["mic_prefs"].is_object());
@@ -1086,10 +1200,7 @@ mod tests {
         assert_eq!(set_qualifier(Key::Inference, true), "");
         let mut e = a.clone();
         e.enabled = false;
-        assert!(
-            diff(&a, &e).chain,
-            "a reload sees enabled as a chain change"
-        );
+        assert!(diff(&a, &e).chain, "enabled is a chain change");
         assert_eq!(
             diff(&a, &a),
             Diff {
@@ -1147,8 +1258,8 @@ mod tests {
         assert!(w.starts_with("warning: nosuch is not a microphone"), "{w}");
     }
 
-    /// F13: `config set` says where model/attn_limit went, in the words
-    /// it takes; `--defaults` leaves the microphone's own alone.
+    /// `config set` says where model/attn_limit went, in the words it
+    /// takes; `--defaults` leaves the microphone's own alone.
     #[test]
     fn set_says_where_it_saved() {
         let mut c = Config::default();
@@ -1176,7 +1287,7 @@ mod tests {
             set_echo(&c, Key::Tray, Some("usbmic"), false),
             "tray = true"
         );
-        // A106 N-C1: one parenthesis, never two in a row
+        // one parenthesis, never two in a row
         let echo = set_echo(&c, Key::AttnLimit, Some("usbmic"), false);
         assert_eq!(
             fold(&echo, set_qualifier(Key::AttnLimit, false)),

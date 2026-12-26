@@ -54,6 +54,10 @@ resolved in this order:
 3. The bare soname `libonnxruntime.so`: a copy next to your executable wins,
    then the normal dynamic linker search, which finds a distro package.
 
+On Windows the file is `onnxruntime.dll`, and an app should bring its own:
+Windows 11 has a copy in System32 that is too old (1.17), which the crate
+refuses.
+
 ONNX Runtime 1.18 or newer works (the crate uses API version 18). Once a
 model runs on ONNX Runtime, the crate keeps its environment until the process
 exits instead of releasing it at exit, which crashed runtimes before 1.23.
@@ -71,8 +75,10 @@ ort = { version = "=2.0.0-rc.12", features = ["download-binaries"] }
 
 The `native` feature adds a second engine: the DPDFNet authors' optimized
 C runtime, included in this crate (`native/`) and compiled by `build.rs`.
-It is x86-64 Linux only and needs a C compiler that also assembles `.S`
-files; upstream tests GCC only, and a clang build prints a warning. The
+It is for x86-64 Linux and Windows and needs a C compiler that also
+assembles `.S` files. On Linux that is GCC: upstream tests nothing else, and
+a clang build prints a warning. On Windows it is Clang, which `build.rs`
+finds where LLVM's installer puts it (`winget install LLVM.LLVM`). The
 AVX-VNNI kernels are built only when the toolchain supports them (GCC 11
 and binutils 2.36 or newer), otherwise the AVX2 kernels run everywhere.
 On CPUs with AVX2 and FMA it runs the models with W7A8 matrix math (7-bit
@@ -100,7 +106,8 @@ the native engine cannot run (no AVX2/FMA, missing or damaged weights, an
 unrecognized model file); `Denoiser::fallback_reason` says why. On CPUs
 that run the native engine, ONNX Runtime is never loaded and the `.onnx`
 file may be missing: the model is then recognized by the file's name.
-`Denoiser::native_from_file` is the same without the fallback. The thread
+`Denoiser::native_from_file` is the same without the fallback, and
+`native_supported()` says beforehand whether the CPU can run it. The thread
 that processes audio needs at least 1 MiB of stack (a spawned Rust thread
 has 2 MiB). `Inference::NativeInt8` asks for the native engine explicitly
 (the name is from the earlier INT8 runtime); `Inference::NativeFp32` is

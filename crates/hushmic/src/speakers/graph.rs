@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! What the speakers cleaner reads from a `pw-dump` snapshot: the real
 //! outputs, the system default output, whether its own nodes are up, where
 //! its cleaned sound goes and what plays into it. Pure parsing, plus the

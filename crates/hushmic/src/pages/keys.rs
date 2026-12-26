@@ -1,19 +1,23 @@
-//! The window's keys (appux proposal §2): Ctrl+W closes the window, Ctrl+Q
-//! quits HushMic and, while files clean or an app is using it, asks first.
-//! Escape closes an open list, menu, sheet or dialog, and never the window
-//! (UX panel A8: pressed by reflex, it made the window vanish, first run
-//! and a replay included). The More menu shows both shortcuts. Closing the
-//! window never stops noise suppression; the daemon says so on the first
-//! close.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The window's keys: Ctrl+W closes the window, Ctrl+Q quits HushMic and,
+//! while files clean or an app is using it, asks first. Escape closes an
+//! open list, menu, sheet or dialog, and never the window (pressed by
+//! reflex, it made the window vanish, first run and a replay included).
+//! The More menu shows Ctrl+Q. Closing the window never stops noise
+//! suppression; the daemon says so on the first close.
 
 use eframe::egui::{self, Key, Modifiers};
 
+use super::way_out;
 use crate::appstate::{Action, AppState, Ask, Mode};
 use crate::tr;
 use crate::ui::fonts::Type;
 use crate::ui::text;
 use crate::ui::widgets::{self, Button};
 use crate::window::Link;
+use hushmic_live::proto::Output;
 
 pub struct Keys {
     /// The window's own question is up (an app uses HushMic): Quit, or
@@ -27,8 +31,8 @@ pub struct Keys {
     files_fresh: bool,
     /// What had the keyboard when a question came up (More, after its
     /// menu; the control under Ctrl+Q), and whether the ring showed: the
-    /// keyboard goes back there when the question is answered (UX panel
-    /// B21: Escape left it nowhere). The outer None: no question yet.
+    /// keyboard goes back there when the question is answered (Escape
+    /// left it nowhere). The outer None: no question yet.
     opener: Option<Option<(egui::Id, bool)>>,
     /// The opener, to take the keyboard back the frame after the answer:
     /// the controls under the sheet let go of focus while it shows, for a
@@ -82,8 +86,8 @@ impl Keys {
     }
 
     /// Turn off HushMic (More › Turn off HushMic): while an app is using
-    /// it, ask first, as for Quit (UX panel A3: off, the app hears the
-    /// microphone with the noise).
+    /// it, ask first, as for Quit (off, the app hears the microphone
+    /// with the noise).
     pub fn turn_off(&mut self, s: &AppState, link: &Link, keyboard: bool) {
         if self.asking.is_some() {
             return;
@@ -97,11 +101,10 @@ impl Keys {
     }
 
     /// The quit question, while it is up (drawn over the pages): one sheet
-    /// for both questions (round 3), centred on the page column. Quit while
-    /// an app is using HushMic (Cancel · Quit), and Quit while files clean,
-    /// the tray's or the window's (Keep cleaning · Quit). Quit is the
-    /// primary: the user chose it; the keyboard starts on the safe answer
-    /// and Escape is it.
+    /// for both questions, centred on the page column. Quit while an app is
+    /// using HushMic (Cancel · Quit), and Quit while files clean, the
+    /// tray's or the window's (Keep cleaning · Quit · Save all and quit).
+    /// The keyboard starts on the safe answer and Escape is it.
     pub fn ui(&mut self, ctx: &egui::Context, s: &AppState, link: &Link) {
         if let Some((id, shown)) = self.refocus.take() {
             if shown {
@@ -211,13 +214,13 @@ impl Keys {
             text::label(ui, &ask.body, Type::SUB, pal.ink_muted);
             ui.add_space(8.0);
         }
-        // how Quit and Turn off differ (UX panel round 2, A19)
+        // how Quit and Turn off differ
         text::label(ui, &ask.means, Type::SUB, pal.ink);
         ui.add_space(20.0);
         // the safe answer, then the acts, at the right (reading and Tab
         // order); "Save all and quit" is the primary where it shows. The
         // act takes something away: the danger outline, never the white
-        // primary (A19)
+        // primary
         let save = ask.save_go.as_deref().map(|l| Button::primary(l).sm());
         let (q, c) = (
             Button::danger(&ask.go).sm(),
@@ -295,14 +298,8 @@ impl Question {
         );
         let files = asked == Asked::Files;
         let n = s.apps.using.len();
-        let apps = (n > 0).then(|| {
-            let what = if off {
-                tr!("off-ask-body", count = n)
-            } else {
-                tr!("quit-ask-body", count = n)
-            };
-            format!("{} {what}", super::live::apps_line(s))
-        });
+        let apps =
+            (n > 0).then(|| format!("{} {}", super::live::apps_line(s), apps_lose(s, off, n)));
         let (body, safe) = if !files {
             (apps.unwrap_or_default(), tr!("quit-ask-cancel"))
         } else {
@@ -350,6 +347,20 @@ impl Question {
     }
 }
 
+/// What the `n` apps using HushMic lose when it quits, or goes `off`. On
+/// Windows a cable stays and falls silent; the HushMic microphone is unplugged.
+fn apps_lose(s: &AppState, off: bool, n: usize) -> String {
+    let way = way_out::windows(s).then_some(s.outputs.chosen);
+    match (way, off) {
+        (None, false) => tr!("quit-ask-body", count = n),
+        (None, true) => tr!("off-ask-body", count = n),
+        (Some(Output::VbCable), false) => tr!("quit-ask-body-win", count = n),
+        (Some(Output::VbCable), true) => tr!("off-ask-body-win", count = n),
+        (Some(Output::UsbMic), false) => tr!("quit-ask-usb-body-win", count = n),
+        (Some(Output::UsbMic), true) => tr!("off-ask-usb-body-win", count = n),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::appstate::mock::Scenario;
@@ -386,8 +397,8 @@ mod tests {
         closed
     }
 
-    /// Ctrl+W closes the window; Escape never does (UX panel A8), on any
-    /// page, first run and a replay included.
+    /// Ctrl+W closes the window; Escape never does, on any page, first
+    /// run and a replay included.
     #[test]
     fn ctrl_w_closes_the_window_and_escape_never_does() {
         let mut w = testing::scenario(Scenario::OnInCall, Page::Live);
@@ -424,8 +435,8 @@ mod tests {
     }
 
     /// More's Turn off says how it differs from Quit, under its label and
-    /// to screen readers (UX panel round 2, A19); without a tray, it keeps
-    /// HushMic running. Quit has no line: its name says it.
+    /// to screen readers; without a tray, it keeps HushMic running. Quit
+    /// has no line: its name says it.
     #[test]
     fn more_says_how_turn_off_differs_from_quit() {
         crate::i18n::pin_english();
@@ -520,7 +531,7 @@ mod tests {
         assert_eq!(w.link.sent(), vec![Action::Quit]);
     }
 
-    /// UX panel B21: the arrows stay in their group and never open a menu.
+    /// The arrows stay in their group and never open a menu.
     #[test]
     fn arrows_stay_in_their_group() {
         crate::i18n::pin_english();
@@ -561,8 +572,8 @@ mod tests {
         assert!(w.harness.get_by_label("Continue").is_focused());
     }
 
-    /// UX panel A3: More › Turn off HushMic asks first while an app uses
-    /// HushMic, as Quit does; with none, it turns off at once.
+    /// More › Turn off HushMic asks first while an app uses HushMic, as
+    /// Quit does; with none, it turns off at once.
     #[test]
     fn turn_off_asks_first_while_an_app_uses_hushmic() {
         crate::i18n::pin_english();
@@ -595,7 +606,7 @@ mod tests {
             ))
         );
         assert!(w.harness.get_by_label("Cancel").is_focused());
-        // Escape keeps it on, and the keyboard goes back to More (B21)
+        // Escape keeps it on, and the keyboard goes back to More
         assert!(!press(&mut w, Modifiers::NONE, Key::Escape));
         assert!(w.harness.query_by_label(question).is_none());
         assert!(w.link.sent().is_empty());
@@ -611,8 +622,57 @@ mod tests {
         );
     }
 
-    /// UX panel A3: the tray's Quit or Off has the window ask; the answer
-    /// goes to the daemon, which acts on it.
+    /// Windows: no app falls back to the raw microphone by itself. A cable
+    /// stays and is silent, the HushMic microphone is unplugged.
+    #[test]
+    fn the_questions_say_what_the_apps_lose_on_windows() {
+        use crate::appstate::mock::{state, Windows};
+        use crate::appstate::Ask;
+        crate::i18n::pin_english();
+        for (at, ask, want) in [
+            (
+                Windows::CableInCall,
+                Ask::Quit,
+                "It hears nothing from you until HushMic runs again.",
+            ),
+            (
+                Windows::CableInCall,
+                Ask::TurnOff,
+                "It hears nothing from you until HushMic is on again.",
+            ),
+            (
+                Windows::InCall,
+                Ask::Quit,
+                "Quitting removes the HushMic microphone from it. It then hears nothing, or \
+                 another microphone with the noise.",
+            ),
+            (
+                Windows::InCall,
+                Ask::TurnOff,
+                "Turning it off removes the HushMic microphone from it. It then hears nothing, \
+                 or another microphone with the noise.",
+            ),
+        ] {
+            let mut s = state(Scenario::Windows(at));
+            s.ask = Some(ask);
+            let who = crate::pages::live::apps_line(&s);
+            let mut w = testing::at_60hz(s, Page::Live, egui::vec2(960.0, 640.0));
+            w.harness.run_steps(3);
+            let title = match ask {
+                Ask::Quit => "Quit HushMic?",
+                Ask::TurnOff => "Turn off HushMic?",
+            };
+            let d = testing::by_role(&w.harness, title, testing::Role::AlertDialog);
+            let says = d.accesskit_node().description().unwrap_or_default();
+            assert!(
+                says.starts_with(&format!("{who} {want} ")),
+                "{at:?}: {says}"
+            );
+        }
+    }
+
+    /// The tray's Quit or Off has the window ask; the answer goes to the
+    /// daemon, which acts on it.
     #[test]
     fn the_trays_question_is_asked_and_answered() {
         use crate::appstate::Ask;
@@ -682,8 +742,8 @@ mod tests {
     }
 
     /// The question the daemon asks while files clean, as the window's own
-    /// sheet: on Files (it moves there), Quit the primary, Keep cleaning
-    /// the safe answer with the keyboard, the call in the same sentence.
+    /// sheet: on Files (it moves there), Keep cleaning the safe answer with
+    /// the keyboard, the call in the same sentence.
     #[test]
     fn quit_while_files_clean_is_the_one_quit_sheet() {
         let size = egui::vec2(960.0, 640.0);
@@ -713,7 +773,7 @@ mod tests {
         w.harness.get_by_label("Quit").click();
         w.harness.run_steps(2);
         assert_eq!(w.link.sent(), vec![Action::FilesQuit(true)]);
-        // F3: or saves them all first, then quits
+        // or saves them all first, then quits
         let mut w = testing::at_60hz(cleaning(true), Page::Files, size);
         w.harness.run_steps(3);
         w.harness.get_by_label("Save all and quit").click();
@@ -753,7 +813,7 @@ mod tests {
         assert!(w.link.sent().contains(&Action::FilesQuit(true)));
     }
 
-    /// Quit with cleaned files no Save wrote asks too (A1): they would be
+    /// Quit with cleaned files no Save wrote asks too: they would be
     /// cleaned again. Next to one still cleaning, both are named.
     #[test]
     fn quit_with_cleaned_files_not_saved_asks_first() {

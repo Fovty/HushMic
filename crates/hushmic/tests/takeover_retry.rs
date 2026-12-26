@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A takeover write whose read-back got no answer may have landed or not,
 //! and the user may pick a device before the next try. The retry looks
 //! first: the user's pick sticks (the takeover ends without a write), a
 //! write that landed after all is confirmed without another one, and only
 //! a write that was lost is made again. Stand-in PipeWire tools keep the
 //! default in a file; its own test binary.
+#![cfg(unix)]
 
 use hushmic::config::Config;
 use hushmic::controller::{Controller, Paths};
@@ -166,7 +170,7 @@ exit 0"#,
     };
     // A hanging read-back ends at its call cap; the attempts that must land
     // run under the same caps (they are the worker's), so they leave room
-    // for a stand-in call a starved CI pod answers late (as in
+    // for a stand-in call a starved CI runner answers late (as in
     // takeover_capture).
     let caps = Caps {
         call: Duration::from_secs(3),

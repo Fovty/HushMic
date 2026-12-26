@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Alignment for the fallback source (two recording streams instead of
 //! the engine tap): how far the clean capture trails the raw one.
 //!

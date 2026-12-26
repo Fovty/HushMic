@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! When an app began using HushMic's microphone, on the engine meter's
 //! clock: the window cuts the meter's history there
 //! ([`crate::meter::EngineMeter::history_since`]), so Live never draws

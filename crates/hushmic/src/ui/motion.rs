@@ -1,13 +1,17 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Easing, the display-rate moment clock, and the software-GL frame cap.
 //!
-//! Rules (constraints §4): nothing loops; a still window asks for no
-//! frames; a moment asks for every display frame while it runs, then
-//! nothing; live levels step at 20 Hz (10 Hz on a software renderer).
+//! Rules: nothing loops; a still window asks for no frames; a moment asks
+//! for every display frame while it runs, then nothing; live levels step at
+//! 20 Hz (10 Hz on a software renderer).
 
 use std::time::Duration;
 
-/// cubic-bezier(x1, y1, x2, y2) as a function of x (Newton, as the design
-/// system's JS does it).
+/// cubic-bezier(x1, y1, x2, y2) as a function of x (Newton's method). Never
+/// more than 1: what is left of a fade is `1.0 - this`, and a colour takes
+/// no factor below 0.
 pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0;
@@ -28,7 +32,7 @@ pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
         }
         t -= (at(t, x1, x2) - x) / s;
     }
-    at(t.clamp(0.0, 1.0), y1, y2)
+    at(t.clamp(0.0, 1.0), y1, y2).min(1.0)
 }
 
 /// `ease-out`: cubic-bezier(0.16, 1, 0.3, 1). Everything that enters or
@@ -67,7 +71,7 @@ pub fn lerp(a: f32, b: f32, k: f32) -> f32 {
 /// The clock of a display-rate moment (the switch-on settle, the beam, the
 /// Mark's morph). It starts on the first frame drawn and advances by the
 /// frame time, clamped to 34 ms, so a late frame slows the moment for one
-/// frame instead of skipping ahead (appeng §5.3).
+/// frame instead of skipping ahead.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MomentClock {
     t_ms: f32,
@@ -81,7 +85,7 @@ impl MomentClock {
         MomentClock::default()
     }
 
-    /// A clock frozen at `t_ms` (review and screenshots).
+    /// A clock frozen at `t_ms` (screenshots and tests).
     pub fn at(t_ms: f32) -> MomentClock {
         MomentClock { t_ms, last: None }
     }
@@ -179,6 +183,17 @@ mod tests {
         }
         // ease-out front-loads: half way in time is well past half way
         assert!(ease_out(0.5) > 0.85);
+    }
+
+    /// Near the end the sums round up to 1.0000001.
+    #[test]
+    fn no_curve_goes_past_its_end() {
+        for i in 0..=4096 {
+            let x = i as f32 / 4096.0;
+            for v in [ease_out(x), ease_standard(x)] {
+                assert!((0.0..=1.0).contains(&v), "{v} at {x}");
+            }
+        }
     }
 
     /// The delays egui hands the windowing loop while `f` runs one frame

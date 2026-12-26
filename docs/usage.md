@@ -1,5 +1,7 @@
 # Usage
 
+This page describes HushMic on Linux. The window, the modes, Files and most commands are the same on Windows; what differs there is under [Windows (beta)](#windows).
+
 ## Launching
 
 | command | what happens |
@@ -127,7 +129,7 @@ A folder is cleaned file by file, as `open-files` takes it: its top level, or wi
 
 Like the page, it cleans at idle priority (and on the efficiency cores of hybrid Intel CPUs), so a call on the live microphone comes first; `HUSHMIC_NO_CPU_PIN=1` lets it use every core. It checks first that the cleaned sound fits in the cache folder. `--out DIR` saves into DIR instead of next to each original (the folder in Settings › Files is the window's; it does not apply here).
 
-It prints one line per file (`FILE → OUTPUT`, or `FILE: what went wrong`); `--json` prints one JSON object per file instead: `file`; `output` (where the copy went) and `same_format`, once saved; `strength` and `model`; `tracks` and `tracks_dropped` (the sound tracks the copy keeps, and those of the original it lacks); `track_cleaned` (a number from 1, or `"all"`; null for a file that did not open); `damaged_at` (a damaged file: how much was cleaned, in seconds to the millisecond); `reduced_quality` (true: cleaned from an HE-AAC file's core, without ffmpeg); and for a file that could not be cleaned, `problem` (a stable word: `not_media`, `unreadable`, `no_sound`, …) and `detail`. A file a folder left out gets a line too, with `problem` `skipped` and `detail` saying why; it does not count as a failure.
+It prints one line per file (`FILE → OUTPUT`, or `FILE: what went wrong`); `--json` prints one JSON object per file instead: `file`; `output` (where the copy went) and `same_format`, once saved; `sound_only` (true: a video saved without its picture, because there is no ffmpeg); `strength` and `model`; `tracks` and `tracks_dropped` (the sound tracks the copy keeps, and those of the original it lacks); `track_cleaned` (a number from 1, or `"all"`; null for a file that did not open); `damaged_at` (a damaged file: how much was cleaned, in seconds to the millisecond); `reduced_quality` (true: cleaned from an HE-AAC file's core, without ffmpeg); and for a file that could not be cleaned, `problem` (a stable word: `not_media`, `unreadable`, `no_sound`, …) and `detail`. A file a folder left out gets a line too, with `problem` `skipped` and `detail` saying why; it does not count as a failure.
 
 Exit codes: 0 every file cleaned, 1 some could not be, or only in part, or invalid usage. A damaged file (cut short, or broken partway) is cleaned as far as it can be read and saved; its line ends with `(damaged: the first m:ss only)` and it counts towards exit code 1.
 
@@ -227,3 +229,88 @@ Booleans also accept `on`/`off`, `yes`/`no` and `1`/`0`. `tray = false` hides th
 `hushmic config` lists the keys above and `mic_prefs`; `config --json` uses the same words (`"mic": "default"`). The file also holds `enabled` (set with `hushmic mode`), `mic_prefs` (model, strength and noise gate per microphone), `shortcuts_setup`, `hidden_notices` (apps left out of the list of apps recording the microphone directly, set with `hushmic notice`), `close_notice_sent` (the first close of the window said that HushMic keeps running), `files_folder` (where cleaned files go when not next to the original: Settings › Files, or in the Flatpak the first Save) and `files_strength` (the strength the Files page starts new files at), all managed by the app. The top-level `model`, `attn_limit`, `noise_gate` and `noise_gate_level` are the defaults for microphones without an entry in `mic_prefs`. `tray` and `notifications` are only written when false, `tray_icon` and `inference` when they are not `auto`, `appearance` when it is not `system`, `mic_prefs` and `hidden_notices` when non-empty and `shortcuts_setup` and `close_notice_sent` when true, so a file from an older version stays unchanged.
 
 `SIGTERM`, `SIGINT` and `SIGHUP` all stop HushMic cleanly. There is no reload signal; use `hushmic config set`.
+
+## <a name="windows"></a>Windows (beta)
+
+### The microphone in your apps
+
+At the first start, click **Install microphone** and choose **Yes** when Windows asks for your permission. Then choose **Microphone (HushMic)** in your app. You can also install it later, on Live or in **Settings › Microphone for your apps**.
+
+![The Settings page on Windows](img/hushmic-settings-windows.png)
+
+Apps list the microphone while HushMic runs and is turned on. Your voice arrives about 90 ms later. There is no **Use HushMic as the default microphone** on Windows: choose the microphone in the app.
+
+The HushMic microphone is a virtual USB microphone. Its driver comes with HushMic: the signed driver of the [usbip-win2](https://github.com/vadimgrn/usbip-win2) project. Installing the driver takes administrator rights; HushMic itself needs none. HushMic and the driver talk to each other inside the PC (`127.0.0.1`); nothing leaves it. Once the driver is installed, any program on the computer can add virtual USB devices. HushMic's uninstaller asks whether it goes too, and in a terminal `hushmic output remove usb-mic` removes it.
+
+### VB-CABLE
+
+If the HushMic microphone doesn't work on your PC, HushMic can use [VB-CABLE](https://vb-audio.com/Cable/) instead, a virtual cable by VB-Audio (donationware):
+
+1. Choose **VB-CABLE** at the first start or in **Settings › Microphone for your apps**, and click **Get VB-CABLE**.
+2. Unpack the download and run `VBCABLE_Setup_x64` as administrator. The restart it asks for can wait.
+3. Choose **CABLE Output (VB-Audio Virtual Cable)** in your app.
+
+With it your voice arrives about 140 ms later. You need version 3.5.2.0 or newer. HushMic never removes a VB-CABLE that you installed: Windows does, under Settings › Apps › Installed apps.
+
+While an app listens, HushMic takes VB-CABLE for itself: that is faster, and a shared screen does not carry your voice a second time. If something else plays into VB-CABLE too, a soundboard for example, turn on **Leave VB-CABLE open to other sounds** (`cable_shared`). Your voice then arrives a little later, and it is part of the sound of a shared screen, even while you're muted in the app.
+
+After a change between the HushMic microphone and VB-CABLE, choose the other one in your apps too. If an app was using HushMic, a notification reminds you.
+
+In a terminal, `usb-mic` is the HushMic microphone (the default) and `vb-cable` is VB-CABLE:
+
+```text
+hushmic output                               how both stand, and what helps
+hushmic output setup usb-mic|vb-cable        install the microphone, or open VB-CABLE's page
+hushmic output remove usb-mic|vb-cable       remove the driver, if HushMic installed it
+hushmic config set output usb-mic|vb-cable   use the one or the other
+```
+
+### Off and quitting
+
+Turning HushMic off or quitting it unplugs its microphone. An app that uses it then hears nothing, or takes another microphone, with the noise. If the app stays with that one when HushMic is back, choose **Microphone (HushMic)** in it again. With VB-CABLE the app keeps its microphone and hears nothing until HushMic is on again.
+
+Muting and turning off noise suppression work as on Linux: the app keeps its microphone.
+
+If HushMic does not answer any more, `hushmic quit --force` ends it.
+
+### The open window
+
+While its window shows Live, HushMic listens to the microphone, and Windows does not go to sleep as long as something does. When nobody has touched the computer for five minutes and no app uses HushMic, it stops listening, and goes on with the next key or mouse movement.
+
+### The tray icon
+
+HushMic's icon is next to the clock. Windows puts new icons behind the arrow there. To always see whether you're muted, turn **HushMic** on in Windows under Settings › Personalization › Taskbar › Other system tray icons.
+
+### Shortcuts
+
+**Settings › Shortcuts** has a **Set key** button for each action; press the keys you want. In a terminal: `hushmic shortcuts` lists them, `hushmic shortcuts set toggle-mute ctrl+alt+m` sets one and `hushmic shortcuts set toggle-mute none` removes it. No other app gets these keys while HushMic runs. While a window that runs as administrator is in front, only keys with Ctrl, Alt or the Windows key reach HushMic, and it isn't told when you let go of them: push to talk doesn't work there, and push to mute stays muted until you press its key again.
+
+### Your microphone's own effects
+
+Windows and the maker of a microphone can change its sound before HushMic hears it. If your voice sounds thin or words are missing, turn on **Take the microphone without Windows' effects** (`raw`), for the microphone in use.
+
+### Files
+
+File Explorer offers HushMic under *Open with* for audio and video files. For videos with their picture and for MP3 and M4A, install `ffmpeg` (`winget install Gyan.FFmpeg`); HushMic finds it by itself.
+
+### What `status` shows
+
+In place of `chain:` there are two lines: `output:` names the microphone to choose in your apps, and `sound:` says whether the sound runs or what is wrong, with what helps in brackets. `latency:` is what HushMic itself adds, without the devices' own delay. It is measured while an app records; until then the line says `at least 50 ms`.
+
+In `status --json`, `mic.configured` and `mic.active` are ids from `hushmic devices`, and `windows` holds:
+
+- `phase`: `off`, `starting`, `ready`, `reconnecting` or `down`.
+- `fault`: what is wrong, as in `watch`, and `problem`: the same in words. Both are `null` while all is well.
+- `output`: `usb-mic` or `vb-cable`, and `microphone`: its name in your apps (`null` while it is not there).
+- `stats`: what HushMic measures while the sound runs, else `null`. `queued_ms` is the sound that waits behind the noise suppression (it is part of `latency_samples`), `gaps` counts the breaks since the sound began, and `mic_format` and `way_out` name the formats in use.
+- `shortcuts`: the keys, and whether HushMic got them.
+
+### Where things are
+
+| | |
+|-|-|
+| settings | `%APPDATA%\HushMic\config.toml` |
+| the log, notes of crashes, files that are being cleaned | `%LOCALAPPDATA%\HushMic` |
+| the program | `%LOCALAPPDATA%\Programs\HushMic` |
+
+`mic` in the settings takes a microphone's name as Windows shows it, or its id from `hushmic devices`. The keys `set_default` and `inference` do not exist on Windows, and neither do `hushmic service` and `--enable-once`.

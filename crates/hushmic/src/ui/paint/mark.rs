@@ -1,13 +1,16 @@
-//! The HushMic Mark (F1 "Brighten"): four noise bars that brighten towards
-//! the voice line lying down after them, its five states, and the morph
-//! from unfiltered (standing bars) to filtered (the line).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The HushMic Mark: four noise bars that brighten towards the voice line
+//! lying down after them, its five states, and the morph from unfiltered
+//! (standing bars) to filtered (the line).
 //!
-//! Two drawings of the same mark exist on the boards and both are here:
-//! - [`paint_mark`]: AppFx `drawMark` (the Live picture, AppMark, Launch B):
-//!   any size, continuous morph, the muted cut-out with round ends.
-//! - [`paint_logo`]: the design system's `HushMic.Mark` (rail, About, the
-//!   error page): the 16-grid small cut at 20 px and below, the display cut
-//!   above, cut-outs with the SVG mask's square ends.
+//! There are two drawings of the same mark:
+//! - [`paint_mark`] (the Live picture, the launch screen): any size,
+//!   continuous morph, the muted cut-out with round ends.
+//! - [`paint_logo`] (rail, About, the error page): the 16-grid small cut at
+//!   20 px and below, the display cut above, cut-outs with the SVG mask's
+//!   square ends.
 //!
 //! egui has no `destination-out`: a cut-out is painted in the ground colour,
 //! which is exact because the Mark always sits on `bg` (never over glow).
@@ -28,7 +31,7 @@ pub enum MarkState {
 }
 
 /// The morph (unfiltered → filtered) in ms: the beam's impact, every later
-/// switch-on and Launch B. Back to unfiltered takes two thirds.
+/// switch-on and the launch screen. Back to unfiltered takes two thirds.
 pub const MORPH_MS: f32 = 600.0;
 pub const UNMORPH_MS: f32 = 400.0;
 
@@ -186,9 +189,9 @@ pub fn grow_round(poly: &[Pos2], d: f32) -> Vec<Pos2> {
     out
 }
 
-/// AppFx `drawMark`: the Mark's 24-unit box at `top_left`, `u` points per
-/// unit (24 px box: u = 1). `t` is the morph (0 unfiltered … 1 filtered);
-/// Off draws the filtered Mark at 35 %, Bypass forces t = 0.
+/// The Mark's 24-unit box at `top_left`, `u` points per unit (24 px box:
+/// u = 1). `t` is the morph (0 unfiltered … 1 filtered); Off draws the
+/// filtered Mark at 35 %, Bypass forces t = 0.
 pub fn paint_mark(
     p: &Painter,
     top_left: Pos2,
@@ -299,17 +302,16 @@ fn error_badge(
     p.circle_filled(o + vec2(dot[0] * u, dot[1] * u), dot[2] * u, pal.bg);
 }
 
-/// The design system's `HushMic.Mark` as a still logo: the small cut at
-/// `size` ≤ 20 (rail), the display cut above (About, error page). Never
-/// animates: the rail's Mark shows the state, the settle belongs to the
-/// Live picture.
+/// The Mark as a still logo: the small cut at `size` ≤ 20 (rail), the
+/// display cut above (About, error page). Never animates: the rail's Mark
+/// shows the state, the settle belongs to the Live picture.
 pub fn paint_logo(p: &Painter, top_left: Pos2, size: f32, state: MarkState, pal: &Palette) {
     let alpha = if state == MarkState::Off { 0.35 } else { 1.0 };
     if size > 20.0 {
         let t = if state == MarkState::Bypass { 0.0 } else { 1.0 };
         let u = size / 24.0;
         let at = |x: f32, y: f32| top_left + vec2(x * u, y * u);
-        // the same body as the canvas drawing, the SVG's cut-outs
+        // the same body as `paint_mark` draws, the SVG's cut-outs
         let body = match state {
             MarkState::Bypass => MarkState::Bypass,
             _ => MarkState::Active,
@@ -413,9 +415,9 @@ pub fn paint_logo(p: &Painter, top_left: Pos2, size: f32, state: MarkState, pal:
     }
 }
 
-/// AppMark: the Mark at any size with the morph between unfiltered and
-/// filtered (600 ms forward, linear in time because each bar eases itself;
-/// 400 ms back, eased). A still Mark asks for no frames.
+/// The Mark at any size with the morph between unfiltered and filtered
+/// (600 ms forward, linear in time because each bar eases itself; 400 ms
+/// back, eased). A still Mark asks for no frames.
 #[derive(Clone, Copy, Debug)]
 pub struct MarkMorph {
     t: f32,
@@ -535,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn the_appmark_runs_forward_in_600_and_back_in_400() {
+    fn the_mark_runs_forward_in_600_and_back_in_400() {
         let mut m = MarkMorph::new(false);
         assert!(m.set(1.0, true, false));
         assert!((m.value(1.3) - 0.5).abs() < 1e-3);

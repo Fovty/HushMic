@@ -1,21 +1,24 @@
-//! Files: clean a recording (PLAN "Clean a file", App-Files). Adding a
-//! file starts one background pass at full strength; the strength, the
-//! hold and Save are mixes of that pass and the original, so none of them
-//! cleans again. Nothing plays until Play.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Files: clean a recording. Adding a file starts one background pass at
+//! full strength; the strength, the hold and Save are mixes of that pass
+//! and the original, so none of them cleans again. Nothing plays until
+//! Play.
 //!
-//! The header says what happens (a title and one reserved second line);
-//! the figure holds the selected file's picture (two spectrograms on one
-//! time axis, the whole file wide: the original above, the cleaned sound
-//! below as far as it is cleaned, one playhead across both; a click or a
-//! drag on either seeks; where the file is and how long it is stand in
-//! its upper right corner, how far the cleaned copy is in the lower
-//! lane's caption) and Live's row of controls: the file's strength ·
-//! Play · Hold to hear the original. Under it (App-Files2) a toolbar
-//! holds what is for every file (Add files…, Save all, Clear all), and
-//! one row per file its state, its one action and its ×. The list has no
-//! white button: its toolbar's are outlined, a row's are quiet icons
-//! ([`quiet_icon`]). The card reaches the page's end: the list takes what
-//! its rows need and the lanes the rest ([`share`]).
+//! The header says what happens (a title alone); the figure holds the
+//! selected file's picture (two spectrograms on one time axis, the whole
+//! file wide: the original above, the cleaned sound below as far as it is
+//! cleaned, one playhead across both; a click or a drag on either seeks;
+//! where the file is and how long it is stand in its upper right corner,
+//! how far the cleaned copy is in the lower lane's caption) and Live's
+//! row of controls: the file's strength · Play · Hold to hear the
+//! original. Under it a toolbar holds what is for every file (Add files…,
+//! Save all, Clear all), and one row per file its state, its one action
+//! and its ×. The list has no white button: its toolbar's are outlined, a
+//! row's are quiet icons ([`quiet_icon`]). The card reaches the page's
+//! end: the list takes what its rows need and the lanes the rest
+//! ([`share`]).
 
 pub mod daemon;
 pub mod demo;
@@ -46,9 +49,8 @@ use std::sync::Arc;
 /// Under the row of controls under the picture (10 px above it:
 /// [`replay::PAD_TOP`]).
 const PLAYER_PAD: f32 = 12.0;
-/// The empty page under the picture (App-Files3 `.s3-empty { gap: 10px;
-/// padding: 4px 16px 20px }`): the button 4 px under it, the formats line
-/// 10 px under the button, 20 px under the line.
+/// The empty page under the picture: the button 4 px under it, the
+/// formats line 10 px under the button, 20 px under the line.
 const EMPTY_GAP: (f32, f32, f32) = (4.0, 10.0, 20.0);
 /// What a file that never opened says under the picture: its gaps above
 /// the words, between them and the buttons, and under those.
@@ -60,9 +62,9 @@ const LIST_SHARE: f32 = 0.4;
 /// to this many rows in view.
 const LANE_FLOOR: f32 = 56.0;
 const LIST_ROWS_MIN: usize = 2;
-/// The card's padding around the toolbar and the rows (`.hm-fx`): the
-/// rows' boxes line up with the toolbar's edges, and the last row ends as
-/// far above the card's border.
+/// The card's padding around the toolbar and the rows: the rows' boxes
+/// line up with the toolbar's edges, and the last row ends as far above
+/// the card's border.
 const LIST_PAD: f32 = 16.0;
 pub struct FilesPage {
     feed: Feed,
@@ -85,7 +87,7 @@ pub struct FilesPage {
     drag: bool,
     /// Screenshots: the drag-over look without a drag.
     pin_drag: bool,
-    /// Screenshots: open on this board state, `secs` into it.
+    /// Screenshots: open on this state, `secs` into it.
     pub preset: Option<(String, f64)>,
     /// The toast after Clear all (or a row's ×): how many it took (and the
     /// name of one alone), and since when (−∞ once Undo was pressed: it
@@ -94,14 +96,14 @@ pub struct FilesPage {
     /// The note shown last ([`View::note`]'s number), and since when.
     noted: Option<(u64, f64)>,
     /// "Choose files…" had the keyboard focus when it went (the first
-    /// files came): "Add files…" takes it over (UX panel B21).
+    /// files came): "Add files…" takes it over.
     focus_to_add: bool,
     /// The selected file whose row the list last brought into view.
     in_view: Option<FileId>,
 }
 
-/// A note about a drop shows this long (F4: about as long as the
-/// toast, so a file that went is noticed).
+/// A note about a drop shows this long (about as long as the toast, so
+/// a file that went is noticed).
 const NOTE_FOR: f64 = 8.0;
 
 /// The toast after Clear all shows this long (the daemon keeps the files
@@ -133,7 +135,7 @@ impl FilesPage {
     fn source(&mut self, ctx: &egui::Context, now: f64) -> &mut Box<dyn Source> {
         let (feed, preset) = (self.feed, self.preset.clone());
         if self.source.is_none() {
-            // the board's "Drag over" still: files held over the window
+            // the "drag-over" screenshot: files held over the window
             self.pin_drag = preset.as_ref().is_some_and(|(n, _)| n == "drag-over");
         }
         self.source.get_or_insert_with(|| -> Box<dyn Source> {
@@ -298,12 +300,12 @@ impl FilesPage {
 
     // ---------------------------------------------------------------- header
 
-    /// The header: the title alone (round 3b; Quit's question is the
-    /// window's sheet). Returns where it ends.
+    /// The header: the title alone (Quit's question is the window's
+    /// sheet). Returns where it ends.
     fn header(&mut self, ui: &mut Ui, v: &View, row: Option<&Row>, x: f32, y: f32, w: f32) -> f32 {
         let ctx = ui.ctx().clone();
         let title = copy(v, row, self.hold.compare.latched, self.drag);
-        // "Save all and quit" waits: Cancel keeps HushMic (A104 SF-Q1)
+        // "Save all and quit" waits: Cancel keeps HushMic
         if v.quitting.is_some() {
             let label = tr!("files-quit-cancel");
             let b = Button::secondary(&label);
@@ -326,7 +328,7 @@ impl FilesPage {
             return head.bottom;
         }
         // the call's sentence is whole over two lines where one doesn't
-        // hold it (A104 N-Y1): what to expect is its second half
+        // hold it: what to expect is its second half
         if title == paused_line(v) && !fits(&ctx, &title, w) {
             let pal = crate::ui::kit(&ctx).pal;
             let block = text::layout_rows(&ctx, &title, Type::H, pal.ink, w, 2);
@@ -358,12 +360,12 @@ impl FilesPage {
         let inner_x = x + 1.0;
         let inner_w = w - 2.0;
         let p = ui.painter().clone();
-        // the card's fill, under everything in it (UX panel D1); its size
-        // is known at the end
+        // the card's fill, under everything in it; its size is known at
+        // the end
         let fill_at = p.add(egui::Shape::Noop);
 
         let file_row = row.filter(|r| r.length > 0.0);
-        // a file that never opened and needs attention (F15)
+        // a file that never opened and needs attention
         let failed_row = row.filter(|r| r.length <= 0.0 && r.attention().is_some());
         // under the picture: the row of controls, or what a file that
         // never opened says instead
@@ -399,7 +401,7 @@ impl FilesPage {
             cy + ((bottom - 1.0 - cy - block) / 2.0).max(EMPTY_GAP.0)
         };
         // the figure's one white button: "Choose files…" on the empty
-        // page (a file's next step is on its row: round 3)
+        // page (a file's next step is on its row)
         let cta = match row {
             None => Some((tr!("files-choose"), Cmd::Choose)),
             Some(_) => None,
@@ -431,10 +433,9 @@ impl FilesPage {
             }
         }
 
-        // ---- the files: the toolbar and the rows; the card ends after
-        // them (the page is as tall as its content). With no file, no
-        // toolbar and no strength yet (round 3): the one way in, "Choose
-        // files…", and what opens under it
+        // ---- the files: the toolbar and the rows. With no file, no
+        // toolbar and no strength yet: the one way in, "Choose files…",
+        // and what opens under it
         let end = if v.files.is_empty() {
             let t = text::layout(
                 &ctx,
@@ -471,7 +472,7 @@ impl FilesPage {
     }
 
     /// Under the picture, for a file that never opened: what happened and
-    /// what to do, and its way off the page or to its folder (F15).
+    /// what to do, and its way off the page or to its folder.
     fn failed_card(&mut self, ui: &mut Ui, r: &Row, x: f32, y: f32, w: f32) {
         let ctx = ui.ctx().clone();
         let pal = crate::ui::kit(&ctx).pal;
@@ -479,7 +480,7 @@ impl FilesPage {
             return;
         };
         let help = attention(r, a).1;
-        let t = text::layout(&ctx, &help, Type::CAP, pal.ink_muted, w);
+        let t = text::layout(&ctx, &help, Type::CAP, pal.ink_muted, w).centered(&ctx);
         let s = t.size();
         let ty = text_at(ui, t, pos2(x + (w - s.x) / 2.0, y + FAILED_GAP.0)).bottom();
         let remove = tr!("files-remove");
@@ -742,11 +743,12 @@ impl FilesPage {
             .look(&hold, playable(r), v.original)
             .sm()
             .width(ctx);
-        let plan = replay::row_plan(room, leads, (play_width(ctx), replay::ROW_H), hw);
+        let short = Button::secondary("").sm().icon_only(Icon::Play).width(ctx);
+        let plan = replay::row_plan(room, leads, (play_width(ctx), short), hw);
         let pad = if plan.lead + 0.5 < leads.0 { 6.0 } else { 10.0 };
-        // all its tracks kept (F1): which one is cleaned, and a menu to
-        // clean another, under its long label (A109) where the row is
-        // wide enough for that
+        // all its tracks kept: which one is cleaned, and a menu to
+        // clean another, under its long label where the row is wide
+        // enough for that
         let picker = (r.tracks > 1 && r.dropped == 0).then(|| {
             let full = cleans_track(r);
             let fw = Button::secondary(&full)
@@ -915,8 +917,8 @@ impl FilesPage {
     // ---------------------------------------------------------------- files
 
     /// Under the player, once there is a file: the toolbar (Add files…,
-    /// Save all, Clear all) and one row per file (App-Files2). `top`: the
-    /// area's border line; `rows`: how many rows the list shows at once
+    /// Save all, Clear all) and one row per file. `top`: the area's
+    /// border line; `rows`: how many rows the list shows at once
     /// ([`share`]; more scroll). Returns the area's end (the card's
     /// border goes under it).
     #[allow(clippy::too_many_arguments)]
@@ -935,7 +937,7 @@ impl FilesPage {
         let pal = kit.pal;
         ui.painter()
             .rect_filled(rect(x, top, w, 1.0), 0.0, pal.line);
-        // `.hm-fx`: padding 12 16 16
+        // padding: 12 above, 16 at the sides and below
         let (bx, bw) = (x + LIST_PAD, w - 2.0 * LIST_PAD);
         let by = top + 1.0 + 12.0;
         let many = v.files.len() > 1;
@@ -993,7 +995,7 @@ impl FilesPage {
             self.send(cmd);
         }
 
-        // ---- the list, clear of the toolbar (round 3b)
+        // ---- the list, clear of the toolbar
         let ly = by + BAR + LIST_GAP;
         let max_h = rows.max(1) as f32 * ROW_H;
         // the scroll bar in the card's right padding, not over the rows
@@ -1121,8 +1123,8 @@ impl FilesPage {
             .map(|a| act_width(&ctx, a))
             .fold(QUIET, f32::max);
         // and one state column, as wide as the widest state shown: the
-        // names end where it starts, and take the room it leaves (F15)
-        // (a wide list lets a long state be read whole: "Not saved: the
+        // names end where it starts, and take the room it leaves (a
+        // wide list lets a long state be read whole: "Not saved: the
         // folder can't be written" was cut with half the row empty)
         let most = if cx.compact {
             STATUS_W_COMPACT
@@ -1263,7 +1265,7 @@ fn minutes(secs: f64) -> String {
     )
 }
 
-/// The header: what happens (title) and what to do (the second line).
+/// The header's title: what happens.
 pub fn copy(v: &View, row: Option<&Row>, latched: bool, drag: bool) -> String {
     let title = headline(v, row, latched, drag);
     match row {
@@ -1273,7 +1275,7 @@ pub fn copy(v: &View, row: Option<&Row>, latched: bool, drag: bool) -> String {
 }
 
 /// A headline that ends in a file's name keeps no full stop after its
-/// extension ("Cleaning talk.mp3", not "talk.mp3."; F17).
+/// extension ("Cleaning talk.mp3", not "talk.mp3.").
 fn no_stop_after(title: String, names: &[&str]) -> String {
     let ext = |n: &str| {
         std::path::Path::new(n)
@@ -1404,7 +1406,7 @@ fn attention(r: &Row, a: &Reason) -> (String, String, String) {
             tr!("files-help-incomplete"),
             tr!("files-row-incomplete"),
         ),
-        // a recording's name, bytes that aren't one: damaged (F15)
+        // a recording's name, bytes that aren't one: damaged
         Reason::NotMedia if r.kind != Kind::Other => (
             tr!("files-title-broken"),
             tr!("files-help-broken"),
@@ -1435,9 +1437,19 @@ fn attention(r: &Row, a: &Reason) -> (String, String, String) {
             tr!("files-help-engine"),
             tr!("files-row-engine"),
         ),
+        Reason::Processor => (
+            tr!("files-title-processor-win"),
+            tr!("files-help-processor-win"),
+            tr!("files-row-engine"),
+        ),
+        Reason::EngineFiles => (
+            tr!("files-title-engine-files-win"),
+            tr!("files-help-engine-files-win"),
+            tr!("files-row-engine"),
+        ),
         Reason::Cache { bytes: Some(b) } => {
             // GB with one decimal, at least 0.1
-            let gb = format!("{:.1}", (*b as f64 / 1e9).max(0.1));
+            let gb = crate::i18n::one_decimal((*b as f64 / 1e9).max(0.1));
             (
                 tr!("files-title-cache", gb = gb.clone()),
                 tr!("files-help-cache"),
@@ -1507,9 +1519,11 @@ fn attention(r: &Row, a: &Reason) -> (String, String, String) {
 /// cleans again.
 fn next_step(r: &Row) -> Option<(String, Cmd)> {
     match r.attention()? {
-        Reason::Engine | Reason::Cache { .. } | Reason::Failed { .. } | Reason::Crashed { .. } => {
-            Some((tr!("files-try-again"), Cmd::Retry(r.id)))
-        }
+        Reason::Engine
+        | Reason::EngineFiles
+        | Reason::Cache { .. }
+        | Reason::Failed { .. }
+        | Reason::Crashed { .. } => Some((tr!("files-try-again"), Cmd::Retry(r.id))),
         Reason::Damaged => Some((
             tr!("files-clean-first", time = clock(r.damaged.unwrap_or(0.0))),
             Cmd::CleanFirst(r.id),
@@ -1528,14 +1542,14 @@ fn clock_or_none(r: &Row) -> String {
     }
 }
 
-/// A row's height (`.hm-fr`, round 3b: no gap, a hairline between).
+/// A row's height (no gap, a hairline between).
 const ROW_H: f32 = 36.0;
 /// The space between the toolbar and the first row.
 const LIST_GAP: f32 = 12.0;
 
 /// The list-wide facts the toolbar and the rows go by.
 struct Batch {
-    /// Save all works: a file is left to save (F4: also one alone among
+    /// Save all works: a file is left to save (also one alone among
     /// files that need attention; it shows with two files or more).
     save_all: bool,
 }
@@ -1576,13 +1590,13 @@ struct Act {
     tip: Option<String>,
 }
 
-/// What a row shows besides its name and length (`.hm-fr`).
+/// What a row shows besides its name and length.
 struct Look {
     cap: String,
     /// The cap's colour: warn (needs attention), muted (saved), else subtle.
     att: bool,
     saved: bool,
-    /// A check before it: a saved copy at the page's strength.
+    /// A check before it: a saved copy at the file's strength.
     check: bool,
     act: Option<Act>,
     /// What to do about a problem: the row's tooltip, and part of its
@@ -1591,7 +1605,7 @@ struct Look {
     /// The × (not while its save writes: Cancel first).
     remove: bool,
     /// How far its pass (or its save) is, after the state words
-    /// ("Ready in about 6 min · 42%"); the player keeps the bar.
+    /// ("Ready in about 6 min · 42%").
     pct: Option<f32>,
 }
 
@@ -1638,7 +1652,7 @@ fn row_look(r: &Row, many: bool, offer_next: bool, yielded_tip: &str) -> Look {
         remove: true,
         pct: Some(frac),
     };
-    // F5: which file a Save wrote, on the row's tooltip
+    // which file a Save wrote, on the row's tooltip
     let saved_as =
         (!r.saved_name.is_empty()).then(|| tr!("files-row-saved-as", name = r.saved_name.clone()));
     match (&r.pass, &r.save) {
@@ -1742,13 +1756,13 @@ fn row_look(r: &Row, many: bool, offer_next: bool, yielded_tip: &str) -> Look {
             let label = tr!("files-clean-anyway");
             let name = named(&label);
             look.act = act(label, None, Cmd::CleanAnyway, name);
-            // how far it got stays said (A114 SF-P1: a call can last an hour)
+            // how far it got stays said (a call can last an hour)
             if r.cleaned() <= 0.0 {
                 look.pct = None;
             }
         }
         // waiting its turn: one stopped partway (another file is played,
-        // or an app uses HushMic) keeps its bar
+        // or an app uses HushMic) says how far it got
         (Pass::Waiting, _) => {
             if many {
                 look.cap = tr!("files-row-waiting");
@@ -1756,7 +1770,7 @@ fn row_look(r: &Row, many: bool, offer_next: bool, yielded_tip: &str) -> Look {
             if r.cleaned() <= 0.0 {
                 look.pct = None;
             }
-            // F8: this one before the others that wait
+            // this one before the others that wait
             if offer_next {
                 let label = tr!("files-clean-next");
                 let name = named(&label);
@@ -1777,7 +1791,13 @@ fn row_look(r: &Row, many: bool, offer_next: bool, yielded_tip: &str) -> Look {
         let said: Vec<String> = [
             look.saved.then_some(saved_as).flatten(),
             tracks_line(r),
-            r.reduced.then(|| tr!("files-reduced-tip")),
+            r.reduced.then(|| {
+                if r.winget {
+                    tr!("files-reduced-tip-win")
+                } else {
+                    tr!("files-reduced-tip")
+                }
+            }),
         ]
         .into_iter()
         .flatten()
@@ -1790,12 +1810,25 @@ fn row_look(r: &Row, many: bool, offer_next: bool, yielded_tip: &str) -> Look {
 /// What a file's sound tracks come to: "Only the first of 2 sound tracks
 /// is kept. Install ffmpeg…" when Save can't keep them all (the page also
 /// says that under the player), "Cleans track 2 · Mic, of 2. The other
-/// sound tracks are kept as they are." for an OBS recording (F1: only
-/// the voice is cleaned); nothing for one track.
+/// sound tracks are kept as they are." for an OBS recording (only the
+/// voice is cleaned); nothing for one track.
+///
+/// Windows comes without ffmpeg: a video says there that it loses its
+/// picture, together with the tracks it loses.
 fn tracks_line(r: &Row) -> Option<String> {
     let all = r.tracks + r.dropped;
-    if r.dropped > 0 {
-        Some(tr!("files-tracks-dropped", count = all))
+    if r.winget && r.sound_only {
+        Some(if r.dropped > 0 {
+            tr!("files-sound-only-tracks-win", count = all)
+        } else {
+            tr!("files-sound-only-win")
+        })
+    } else if r.dropped > 0 {
+        Some(if r.winget {
+            tr!("files-tracks-dropped-win", count = all)
+        } else {
+            tr!("files-tracks-dropped", count = all)
+        })
     } else if r.tracks > 1 {
         Some(format!(
             "{}. {}",
@@ -1821,19 +1854,17 @@ fn cleans_track(r: &Row) -> String {
     }
 }
 
-/// How far a file not yet cleaned is, under the player (the row, which
-/// says it too, may be scrolled away; A114 SF-P1: a part not yet cleaned
-/// is empty in the picture's lower lane, and says how far): on one line
-/// where it fits,
-/// "Cleaning… 38% · ready in about 6 min"; else its two halves, each a
-/// line ("Cleaning… 38%", "Ready in about 6 min", the row's words). A
-/// file paused for a call: "Paused at 38% · continues after your call".
-/// One stopped partway and waiting (another file was played, or an app
-/// uses HushMic and one file cleans at a time): "Waiting at 38% · play it
-/// to continue", since playing a file cleans it first (`Jobs::play`;
-/// Clean next only puts it after the ones cleaning). While a call holds
-/// every file, playing it wouldn't: "Waiting at 38%" alone ("Stopped"
-/// is a failed pass).
+/// How far a file not yet cleaned is, in the lower lane's caption (the
+/// row, which says it too, may be scrolled away): whole where it fits,
+/// "Cleaning… 38% · ready in about 6 min"; else the first of its two
+/// halves alone, "Cleaning… 38%" (the second, "Ready in about 6 min", is
+/// the row's words). A file paused for a call: "Paused at 38% · continues
+/// after your call". One stopped partway and waiting (another file was
+/// played, or an app uses HushMic and one file cleans at a time):
+/// "Waiting at 38% · play it to continue", since playing a file cleans it
+/// first (`Jobs::play`; Clean next only puts it after the ones cleaning).
+/// While a call holds every file, playing it wouldn't: "Waiting at 38%"
+/// alone ("Stopped" is a failed pass).
 #[derive(Clone, Debug, PartialEq)]
 struct Progress {
     one: String,
@@ -1928,7 +1959,8 @@ fn row_words(
     if room <= 48.0 {
         return None;
     }
-    let dropped = Some(r).filter(|r| r.dropped > 0).and_then(tracks_line)?;
+    let loses = r.dropped > 0 || (r.winget && r.sound_only);
+    let dropped = loses.then_some(r).and_then(tracks_line)?;
     let rows = |b: &text::TextBlock| (b.size().y / Type::CAP.line).round() as usize;
     let all = text::layout(ctx, &dropped, Type::CAP, pal.ink_muted, room);
     if rows(&all) <= 2 {
@@ -2037,8 +2069,9 @@ fn paused_line(v: &View) -> String {
     }
 }
 
-/// The strength's tooltip: what it does to a recording (F9: Maximum
-/// silences the pauses), and with more files that it is every file's.
+/// The strength's tooltip: what it does to a recording (Maximum
+/// silences the pauses), and with more files that it is this file's and
+/// that of the files added next.
 fn strength_tip(s: model::Strength, many: bool) -> String {
     let line = s.files_line();
     if many {
@@ -2094,7 +2127,7 @@ fn status_width(ctx: &egui::Context, look: &Look) -> f32 {
 }
 
 /// A row's tooltip, over the row rather than under it: it never covers
-/// the next file (F15).
+/// the next file.
 fn tip_above(resp: egui::Response, tip: &str) -> egui::Response {
     let mut t = egui::Tooltip::for_enabled(&resp);
     t.popup = t
@@ -2200,9 +2233,10 @@ fn act_button(a: &Act) -> Button<'_> {
 }
 
 /// One file: its kind, name and state, its length, its one action and the
-/// × (`.hm-fr`, round 3b: `minmax(0, 1fr) status_w 44px act_w 28px`, 8
-/// apart, 4 at the right, 36 px tall); `rule`: the hairline on its top
-/// edge. `cols`: the state's and the action's widths.
+/// × (the name takes what the other columns leave: the state's, 44 px for
+/// the length, the action's and 28 px for the ×, 8 apart, 4 at the right;
+/// 36 px tall); `rule`: the hairline on its top edge. `cols`: the state's
+/// and the action's widths.
 fn file_row(
     ui: &mut Ui,
     r: &Row,
@@ -2230,8 +2264,8 @@ fn file_row(
     let cy = area.center().y;
 
     let p = ui.painter().clone();
-    // the selection's fill in its hairline, one model in both themes
-    // (UX panel round 2, A18); hover is the lighter highlight
+    // the selection's fill in its hairline, one model in both themes;
+    // hover is the lighter highlight
     let hovered = ui.rect_contains_pointer(area);
     let filled = selected || hovered;
     if selected {
@@ -2424,7 +2458,7 @@ mod tests {
     use crate::pages::testing;
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    /// What the boards' header says in each state (App-Files).
+    /// What the header says in each state.
     const TITLES: [(&str, &str); 19] = [
         ("empty", "Clean a file."),
         ("drag-over", "Drop to clean them."),
@@ -2440,7 +2474,7 @@ mod tests {
         ("saving", "lecture-03.mp4 is cleaned."),
         ("saved", "Saved interview (cleaned).m4a"),
         ("queue", "interview.m4a is cleaned."),
-        // never "Cleaning" over a paused row (F2)
+        // never "Cleaning" over a paused row
         (
             "yield",
             "Paused while Zoom uses your microphone. Your call comes first.",
@@ -2452,7 +2486,7 @@ mod tests {
     ];
 
     #[test]
-    fn every_board_state_has_its_header() {
+    fn every_state_has_its_header() {
         crate::i18n::pin_english();
         for (name, title) in TITLES {
             assert!(STATES.contains(&name), "{name}");
@@ -2484,8 +2518,8 @@ mod tests {
         assert_eq!(copy(&v, v.row(), true, false), "The original is on.");
     }
 
-    /// The daemon's problems without a board (PLAN §3, appux's copy):
-    /// title, what to do (the row's tooltip), the row's line.
+    /// The daemon's other problems: title, what to do (the row's
+    /// tooltip), the row's line.
     #[test]
     fn every_problem_has_its_words() {
         crate::i18n::pin_english();
@@ -2512,6 +2546,18 @@ mod tests {
                 "engine",
                 "The cleaning engine didn’t start.",
                 "Nothing was written. Try again in a moment.",
+                "Didn’t start",
+            ),
+            (
+                "processor",
+                "HushMic can’t run on this processor.",
+                "HushMic’s noise model needs the instruction sets AVX2 and FMA.",
+                "Didn’t start",
+            ),
+            (
+                "engine-files",
+                "A part of HushMic is missing or damaged.",
+                "Nothing was written. Install HushMic again, then try once more.",
                 "Didn’t start",
             ),
             (
@@ -2603,8 +2649,8 @@ mod tests {
         }
     }
 
-    /// Files on 60 Hz frames, open on a board state, and the commands it
-    /// sends from then on.
+    /// Files on 60 Hz frames, open on a state of the demo, and the
+    /// commands it sends from then on.
     fn files(name: &'static str) -> (testing::Window, Log) {
         files_at(name, egui::vec2(960.0, 640.0))
     }
@@ -2883,8 +2929,8 @@ mod tests {
         assert!(w.harness.query_by_label("Remove lecture-03.mp4").is_none());
     }
 
-    /// F4: one cleaned file left to save among files that need
-    /// attention: Save all saves it (it was off).
+    /// One cleaned file left to save among files that need attention:
+    /// Save all saves it (it was off).
     #[test]
     fn save_all_works_while_one_file_is_left_to_save() {
         let mut v = DemoFiles::preset("queue", 0.0, 3.3).view(0.0);
@@ -2914,7 +2960,7 @@ mod tests {
         assert!(!save_all.accesskit_node().is_disabled());
         let slots = (save_all.rect(), w.harness.get_by_label("Clear all").rect());
         // all saved: nothing left for Save all, which stays where it was,
-        // off (A1: Clear all never slides under the pointer)
+        // off (Clear all never slides under the pointer)
         let (w, _) = files("all-saved");
         let save_all = w.harness.get_by_label("Save all");
         assert!(save_all.accesskit_node().is_disabled());
@@ -2922,8 +2968,8 @@ mod tests {
             (save_all.rect(), w.harness.get_by_label("Clear all").rect()),
             slots
         );
-        // no file (round 3): no toolbar and no strength yet, only
-        // "Choose files…", that files may be dropped, and the formats
+        // no file: no toolbar and no strength yet, only "Choose
+        // files…", that files may be dropped, and the formats
         let (w, _) = files("live");
         assert!(!has(&w, "Add files…"));
         assert!(!has(&w, "Strength, for every file here"));
@@ -2934,7 +2980,7 @@ mod tests {
         ));
     }
 
-    /// The demo, its view changed by `edit` (states no board has).
+    /// The demo, its view changed by `edit` (states the demo doesn't have).
     struct Edited(DemoFiles, Log, fn(&mut View));
 
     impl Source for Edited {
@@ -2991,8 +3037,8 @@ mod tests {
 
     #[test]
     fn clear_all_clears_at_once_and_can_be_undone() {
-        // round 3: no question, even for a file whose cleaning isn't saved
-        // (its Save hit a full disk); a toast can undo it (A1)
+        // no question, even for a file whose cleaning isn't saved (its
+        // Save hit a full disk); a toast can undo it
         let log: Log = Default::default();
         let l = log.clone();
         let mut w = testing::at_60hz_with(
@@ -3016,7 +3062,7 @@ mod tests {
         w.harness.run_steps(3);
         assert_eq!(*log.borrow(), vec![Cmd::ClearAll]);
         assert!(w.harness.query_by_label("Keep them").is_none());
-        // "3 files cleared · Undo" (the demo clears its whole board)
+        // "3 files cleared · Undo" (the demo clears its whole list)
         assert!(w.harness.query_by_label("interview.m4a").is_none());
         assert!(w.harness.query_by_label("3 files cleared").is_some());
         w.harness.get_by_label("Undo").click();
@@ -3026,9 +3072,8 @@ mod tests {
         assert!(w.harness.query_by_label("interview.m4a").is_some());
     }
 
-    /// B10: the headline says what really happens: a file that waits
-    /// names the one cleaning, and another file's failed Save is said up
-    /// top.
+    /// The headline says what really happens: a file that waits names
+    /// the one cleaning, and another file's failed Save is said up top.
     #[test]
     fn the_headline_names_what_really_happens() {
         crate::i18n::pin_english();
@@ -3053,8 +3098,8 @@ mod tests {
         );
     }
 
-    /// A2 on the page: after a strength change a saved row says at what
-    /// strength it was saved and offers Save at the new one.
+    /// After a strength change a saved row says at what strength it was
+    /// saved and offers Save at the new one.
     #[test]
     fn a_saved_row_offers_save_at_a_new_strength() {
         crate::i18n::pin_english();
@@ -3107,11 +3152,11 @@ mod tests {
         }
     }
 
-    /// F16 (A111): the boards' recordings start on speech, so a finished
-    /// file at 0:00 shows its cleaned voice at once, not a silent intro;
-    /// and the picture is the same every time (the stills are compared).
+    /// The demo's recordings start on speech, so a finished file at 0:00
+    /// shows its cleaned voice at once, not a silent intro; and the
+    /// picture is the same every time (the stills are compared).
     #[test]
-    fn the_boards_recordings_start_on_speech() {
+    fn the_demos_recordings_start_on_speech() {
         use super::model::Source;
         use crate::miccheck::spectrum::{COLUMN_BYTES, ROWS};
         let mut d = DemoFiles::preset("cleaned-start", 0.0, 3.3);
@@ -3144,9 +3189,9 @@ mod tests {
         assert!((share - r.cleaned() / r.length).abs() < 0.01, "{share}");
     }
 
-    /// A109, A113: while the selected file cleans, the player's row says
-    /// how far it is ("Cleaning… 38% · ready in about 6 min", its row in
-    /// the list may be scrolled away), whole, at every size.
+    /// While the selected file cleans, the lower lane's caption says how
+    /// far it is ("Cleaning… 38% · ready in about 6 min"; its row in the
+    /// list may be scrolled away), whole or its first half, at every size.
     #[test]
     fn how_far_shows_while_the_file_cleans() {
         crate::i18n::pin_english();
@@ -3194,7 +3239,7 @@ mod tests {
         assert_eq!(cleaning_line(&done, done.row().unwrap()), None);
     }
 
-    /// A114 N-P3: under a minute left, said as such, whole and in halves.
+    /// Under a minute left, said as such, whole and in halves.
     #[test]
     fn under_a_minute_left_is_said_as_such() {
         crate::i18n::pin_english();
@@ -3232,8 +3277,8 @@ mod tests {
         assert_eq!((p.one.as_str(), p.two), ("Cleaning… 38%", None));
     }
 
-    /// A114 N-P2: "about 6 min" never breaks inside (its spaces don't
-    /// break), even where the line has room only for a word or two.
+    /// "about 6 min" never breaks inside (its spaces don't break), even
+    /// where the line has room only for a word or two.
     #[test]
     fn about_minutes_stays_on_one_line() {
         crate::i18n::pin_english();
@@ -3258,8 +3303,8 @@ mod tests {
         });
     }
 
-    /// A114 SF-P1: a file paused for a call keeps how far it got, under
-    /// the player and in its row.
+    /// A file paused for a call keeps how far it got, in the lower lane's
+    /// caption and in its row.
     #[test]
     fn a_paused_file_keeps_how_far_it_got() {
         crate::i18n::pin_english();
@@ -3306,8 +3351,8 @@ mod tests {
         at
     }
 
-    /// A114 SF-P1: a file that stopped partway and waits its turn says how
-    /// far it got and what cleans it on: playing it (it cleans first,
+    /// A file that stopped partway and waits its turn says how far it got
+    /// and what cleans it on: playing it (it cleans first,
     /// `the_played_file_goes_first_and_the_other_waits_stopped`). While a
     /// call holds the cleaning, playing wouldn't: how far alone.
     #[test]
@@ -3361,7 +3406,7 @@ mod tests {
         let mut r = r;
         r.segments.clear();
         assert_eq!(cleaning_line(&v, &r), None);
-        // the dev state: stopped partway; Play cleans it on
+        // the demo's state: stopped partway; Play cleans it on
         let mut d = DemoFiles::preset("stopped-partway", 0.0, 3.3);
         let v = d.view(3.3);
         let r = v.row().unwrap();
@@ -3416,8 +3461,8 @@ mod tests {
         }
     }
 
-    /// A104 SF-F9: what the strength does is the strength's own tooltip:
-    /// that Maximum silences the pauses is said there.
+    /// What the strength does is the strength's own tooltip: that
+    /// Maximum silences the pauses is said there.
     #[test]
     fn the_strengths_tooltip_says_what_it_does() {
         crate::i18n::pin_english();
@@ -3433,8 +3478,8 @@ mod tests {
             "Most of the noise is gone. Files start at Strong to keep the room tone.\n\
              For this file and the files you add next."
         );
-        // A108: the strength's tooltip and description are strength_tip's,
-        // and the line is nowhere else on the page
+        // the strength's tooltip and description are strength_tip's, and
+        // the line is nowhere else on the page
         let (w, _) = files_at("cleaned", egui::vec2(720.0, 520.0));
         assert!(w
             .harness
@@ -3447,8 +3492,8 @@ mod tests {
         assert!(described.is_some(), "the strength says what it does");
     }
 
-    /// A104 SF-Q1: while "Save all and quit" waits, the title says so and
-    /// Cancel keeps HushMic.
+    /// While "Save all and quit" waits, the title says so and Cancel
+    /// keeps HushMic.
     #[test]
     fn quitting_says_so_and_can_be_cancelled() {
         crate::i18n::pin_english();
@@ -3462,8 +3507,8 @@ mod tests {
         assert!(sent(&log, &Cmd::CancelQuit), "{:?}", log.borrow());
     }
 
-    /// A104 N-Y1: the call's title, narrow: whole over two lines, not cut
-    /// in the second sentence.
+    /// The call's title, narrow: whole over two lines, not cut in the
+    /// second sentence.
     #[test]
     fn the_calls_title_is_whole_when_narrow() {
         crate::i18n::pin_english();
@@ -3483,9 +3528,9 @@ mod tests {
         );
     }
 
-    /// N-F5: the dropped-tracks line is whole, its advice included, at
-    /// every size: on a line of its own under the row of controls, from
-    /// the row's left edge, clear of the files area's line.
+    /// The dropped-tracks line is whole, its advice included, at every
+    /// size: on a line of its own under the row of controls, from the
+    /// row's left edge, clear of the files area's line.
     #[test]
     fn the_dropped_tracks_line_keeps_its_advice_when_narrow() {
         for size in [egui::vec2(960.0, 640.0), egui::vec2(720.0, 520.0)] {
@@ -3532,6 +3577,44 @@ mod tests {
         }
     }
 
+    /// The same for what Windows says about a video: longer, and whole in its
+    /// two rows.
+    #[test]
+    fn what_a_video_loses_on_windows_is_whole_when_narrow() {
+        let picture: fn(&mut View) = |v| {
+            for f in v.files.iter_mut() {
+                (f.winget, f.sound_only) = (true, true);
+            }
+        };
+        let track_too: fn(&mut View) = |v| {
+            for f in v.files.iter_mut() {
+                (f.winget, f.sound_only, f.dropped) = (true, true, 1);
+            }
+        };
+        for (loses, says) in [
+            (picture, "Only the sound of this video is saved"),
+            (track_too, "Only the first of 2 sound tracks is saved"),
+        ] {
+            let w = testing::at_60hz_with(
+                crate::window::Link::recording(state(Scenario::OnInCall)),
+                Page::Files,
+                egui::vec2(720.0, 520.0),
+                move |ps| {
+                    let demo = DemoFiles::preset("video", 0.0, 3.3);
+                    ps.files.source = Some(Box::new(Edited(demo, Default::default(), loses)));
+                },
+            );
+            let texts = painted(&w, Rect::EVERYTHING);
+            let line = texts.iter().find(|(t, _)| t.starts_with(says));
+            let (said, at) = line.unwrap_or_else(|| panic!("{texts:?}"));
+            let room = w.harness.get_by_label(HOLD).rect().right()
+                - w.harness.get_by_label("Gentle").rect().left();
+            let ink = crate::ui::kit(&w.harness.ctx).pal.ink_muted;
+            let whole = text::layout(&w.harness.ctx, said, Type::CAP, ink, room);
+            assert_eq!(at.height(), whole.size().y, "{said}");
+        }
+    }
+
     /// The texts painted in `area`: each one's words and where it starts.
     fn painted(w: &testing::Window, area: Rect) -> Vec<(String, Rect)> {
         w.harness
@@ -3567,9 +3650,9 @@ mod tests {
         out
     }
 
-    /// A116 N-A1 (UX panel round 2, A18): the selected row is the kit's
-    /// selection, its fill in its hairline (widgets::selected), in both
-    /// themes; a row that isn't selected has neither.
+    /// The selected row is the kit's selection, its fill in its
+    /// hairline (widgets::selected), in both themes; a row that isn't
+    /// selected has neither.
     #[test]
     fn the_selected_row_is_drawn_as_the_selection() {
         crate::i18n::pin_english();
@@ -3610,9 +3693,9 @@ mod tests {
         }
     }
 
-    /// B13: a long name is cut in its middle and ends where the state
-    /// column starts, the same for every row; a saved row has its check;
-    /// how far reads "2%".
+    /// A long name is cut in its middle and ends where the state column
+    /// starts, the same for every row; a saved row has its check; how
+    /// far reads "2%".
     #[test]
     fn rows_keep_their_columns_and_long_names_their_ends() {
         crate::i18n::pin_english();
@@ -3924,8 +4007,8 @@ mod tests {
         }
     }
 
-    /// B9: a note about a drop shows as a toast for a few seconds, with
-    /// no button.
+    /// A note about a drop shows as a toast for a few seconds, with no
+    /// button.
     #[test]
     fn a_drops_note_shows_for_a_moment() {
         crate::i18n::pin_english();
@@ -3946,7 +4029,7 @@ mod tests {
             .query_by_label("notes.txt isn’t an audio or video file.")
             .is_some());
         assert!(w.harness.query_by_label("Undo").is_none());
-        // still there after 6 s (F4: about 8 s, as the toast)
+        // still there after 6 s (about 8 s, as the toast)
         w.harness.run_steps(60 * 6);
         assert!(w
             .harness
@@ -3995,7 +4078,7 @@ mod tests {
 
     /// A row's icon action is the ×'s twin: 28 square, with air inside
     /// its 36 px row (a framed 32 filled the row); the toolbar's buttons
-    /// are the small size (D2).
+    /// are the small size.
     #[test]
     fn row_actions_are_quiet_icons_like_the_x() {
         for size in [egui::vec2(960.0, 640.0), egui::vec2(720.0, 520.0)] {
@@ -4017,7 +4100,7 @@ mod tests {
         }
     }
 
-    /// B21: "Choose files…" pressed from the keyboard goes when the files
+    /// "Choose files…" pressed from the keyboard goes when the files
     /// come; the focus moves to "Add files…", not off the page.
     #[test]
     fn the_keyboard_keeps_its_place_after_the_first_files() {
@@ -4079,8 +4162,8 @@ mod tests {
         );
     }
 
-    /// Round 3 (M5, M6): the rows' boxes on the toolbar's 16 px inset, and
-    /// whole rows only, with a named bar when some are hidden.
+    /// The rows' boxes on the toolbar's 16 px inset, and whole rows only,
+    /// with a named bar when some are hidden.
     #[test]
     fn the_list_shows_whole_rows_on_the_toolbars_inset() {
         use egui::accesskit::Role;
@@ -4186,12 +4269,12 @@ mod tests {
                     assert!(!label.is_empty(), "{name} {size:?}: stop {i} {rect:?}");
                     if label == "voice-note.opus" {
                         // a row Tab reaches comes into the list's view
-                        // (whole 36 px rows: three at 720, five at 960)
+                        // (whole 36 px rows: two at 720, three at 960)
                         w.harness.run_steps(30);
                         let r = w.harness.get_by_label("voice-note.opus").rect();
-                        let max_h = if size.x < 840.0 { 3.0 } else { 5.0 } * ROW_H;
+                        let max_h = if size.x < 840.0 { 2.0 } else { 3.0 } * ROW_H;
                         // (within a pixel: egui scrolls the row to the fold)
-                        assert!(r.bottom() <= list_top + max_h + 11.5, "{size:?} {r:?}");
+                        assert!(r.bottom() <= list_top + max_h + 1.0, "{size:?} {r:?}");
                     }
                 }
             }
@@ -4243,9 +4326,9 @@ mod tests {
         assert_eq!(rings, 1);
     }
 
-    /// Round 3b: the list reads as a list. 36 px rows 12 px under the
-    /// toolbar, a hairline between them (none next to the selected row),
-    /// no progress line: the state ends with how far it is.
+    /// The list reads as a list. 36 px rows 12 px under the toolbar, a
+    /// hairline between them (none next to the selected row), no
+    /// progress line: the state ends with how far it is.
     #[test]
     fn the_list_reads_as_a_list() {
         crate::i18n::pin_english();
@@ -4323,6 +4406,12 @@ mod tests {
             "{:?}",
             log.borrow()
         );
+        // where no try helps, none is offered
+        for (name, tries) in [("engine-files", true), ("processor", false)] {
+            let (w, _) = files(name);
+            let again = w.harness.query_by_label("Try again: interview.m4a");
+            assert_eq!(again.is_some(), tries, "{name}");
+        }
         let (mut w, log) = files("damaged");
         // the readable part is what the row shows; the label names how
         // long the file says it is
@@ -4402,6 +4491,8 @@ mod tests {
             reduced: false,
             tracks: 1,
             dropped: 0,
+            sound_only: false,
+            winget: false,
             track: 0,
             titles: Vec::new(),
             strength: model::Strength::Strong,
@@ -4438,6 +4529,8 @@ mod tests {
             reduced,
             tracks: 1,
             dropped: 0,
+            sound_only: false,
+            winget: false,
             track: 0,
             titles: Vec::new(),
             strength: model::Strength::Strong,
@@ -4447,9 +4540,19 @@ mod tests {
         assert_eq!(tip(Pass::Cleaned, true), said);
         assert_eq!(tip(Pass::Cleaning, true), said);
         assert_eq!(tip(Pass::Cleaned, false), None);
+        // Windows has a command that installs it
+        let mut win = row(Pass::Cleaned, true);
+        win.winget = true;
+        assert_eq!(
+            row_look(&win, false, false, "").tip.as_deref(),
+            Some(
+                "Cleaned at reduced quality. For full quality, install ffmpeg (winget install \
+                 Gyan.FFmpeg) and add the file again."
+            )
+        );
         let busy = tip(Pass::Attention(Reason::NoSpace), true);
         assert!(busy.is_some() && busy != said, "{busy:?}");
-        // F15: a recording's name with bytes that aren't one is damaged;
+        // a recording's name with bytes that aren't one is damaged;
         // another name is no recording (and says so with its name last)
         let mut bad = row(Pass::Attention(Reason::NotMedia), false);
         assert_eq!(
@@ -4462,7 +4565,7 @@ mod tests {
             attention(&bad, &Reason::NotMedia).0,
             "Not a recording: notes.txt"
         );
-        // F17: no full stop after an extension, one after other words
+        // no full stop after an extension, one after other words
         assert_eq!(
             no_stop_after("Cleaning a.mp3.".into(), &["a.mp3"]),
             "Cleaning a.mp3"
@@ -4478,12 +4581,12 @@ mod tests {
             no_stop_after("It is done.".into(), &["a.mp3"]),
             "It is done."
         );
-        // F8: a waiting row offers "Clean next", unless it is next
+        // a waiting row offers "Clean next", unless it is next
         let waiting = row(Pass::Waiting, false);
         let next = row_look(&waiting, true, true, "").act.map(|a| a.cmd);
         assert_eq!(next, Some(Cmd::CleanNext(1)));
         assert!(row_look(&waiting, true, false, "").act.is_none());
-        // F5: a saved row says the file its Save wrote
+        // a saved row says the file its Save wrote
         let mut saved = row(Pass::Cleaned, false);
         saved.save = Save::Saved;
         saved.saved_name = "talk (cleaned, Gentle).wav".into();
@@ -4493,9 +4596,9 @@ mod tests {
         );
     }
 
-    /// SF-A10: a recording whose tracks Save can't all keep says so on
-    /// its row and under the player, seen without a hover; one that keeps
-    /// them all says how many on its row.
+    /// A recording whose tracks Save can't all keep says so on its row
+    /// and under the player, seen without a hover; one that keeps them
+    /// all says how many on its row.
     #[test]
     fn a_file_says_what_becomes_of_its_sound_tracks() {
         crate::i18n::pin_english();
@@ -4517,6 +4620,8 @@ mod tests {
             reduced: false,
             tracks,
             dropped,
+            sound_only: false,
+            winget: false,
             track: 0,
             titles: Vec::new(),
             strength: model::Strength::Strong,
@@ -4526,11 +4631,41 @@ mod tests {
             tip(1, 1).as_deref(),
             Some("Only the first of 2 sound tracks is kept. Install ffmpeg to keep them all.")
         );
+        let mut win = row(1, 1);
+        win.winget = true;
+        assert_eq!(
+            row_look(&win, false, false, "").tip.as_deref(),
+            Some(
+                "Only the first of 2 sound tracks is kept. To keep them all, install ffmpeg \
+                 (winget install Gyan.FFmpeg) and add the file again."
+            )
+        );
+        // a video that loses its picture says so where ffmpeg does not come
+        // along with HushMic, and does not hide that it loses a track too
+        let sound = "Only the sound of this video is saved, not its picture. To keep the \
+                     picture, install ffmpeg (winget install Gyan.FFmpeg) and add the file again.";
+        let first = "Only the first of 2 sound tracks is saved, and not the picture. To keep \
+                     everything, install ffmpeg (winget install Gyan.FFmpeg) and add the file \
+                     again.";
+        for (dropped, says) in [(0, sound), (1, first)] {
+            let mut video = row(1, dropped);
+            video.sound_only = true;
+            assert_eq!(
+                row_look(&video, false, false, "").tip,
+                tip(1, dropped),
+                "{dropped}"
+            );
+            video.winget = true;
+            assert_eq!(
+                row_look(&video, false, false, "").tip.as_deref(),
+                Some(says)
+            );
+        }
         assert_eq!(
             tip(2, 0).as_deref(),
             Some("Cleans track 1 of 2. The other sound tracks are kept as they are.")
         );
-        // the voice's track by its title (F1)
+        // the voice's track by its title
         let mut obs = row(2, 0);
         (obs.track, obs.titles) = (1, vec!["Desktop Audio".into(), "Mic/Aux".into()]);
         assert_eq!(
@@ -4566,8 +4701,8 @@ mod tests {
             .is_none());
     }
 
-    /// F1: a recording with more sound tracks says under the player which
-    /// one it cleans, and its menu cleans another.
+    /// A recording with more sound tracks says under the player which one
+    /// it cleans, and its menu cleans another.
     #[test]
     fn the_track_to_clean_can_be_changed() {
         crate::i18n::pin_english();
@@ -4624,6 +4759,8 @@ mod tests {
             reduced: false,
             tracks: 1,
             dropped: 0,
+            sound_only: false,
+            winget: false,
             track: 0,
             titles: Vec::new(),
             strength: model::Strength::Strong,

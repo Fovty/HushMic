@@ -1,10 +1,14 @@
-//! Review SF-W1: the window sends its actions one after another, so a
-//! setting answered only once it is on disk would hold a Mute behind a slow
-//! disk. The window's `config set` is answered once applied; the command
-//! line's (`--written`) once written, so it can report a failure. The real
-//! binary (`--headless`) against stand-in PipeWire tools; the write is held
-//! by making config.toml a FIFO (the writer's read of it blocks until it is
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The window sends its actions one after another, so a setting answered
+//! only once it is on disk would hold a Mute behind a slow disk. The
+//! window's `config set` is answered once applied; the command line's
+//! (`--written`) once written, so it can report a failure. The real binary
+//! (`--headless`) against stand-in PipeWire tools; the write is held by
+//! making config.toml a FIFO (the writer's read of it blocks until it is
 //! opened for writing). Its own test binary.
+#![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;

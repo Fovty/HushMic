@@ -1,21 +1,42 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+// Its `eprintln!`, which nobody has to read.
+#[cfg(windows)]
+#[macro_use(eprintln)]
+extern crate hushmic_live;
+
 use hushmic::appstate::{AppRef, DirectUse, ShortcutsBackend, ShortcutsState, TrayHost};
+#[cfg(unix)]
+use hushmic::appstate::{Phase, StartReason};
 use hushmic::config::Config;
 use hushmic::control;
-use hushmic::controller::{self, Controller, Paths, RunMode};
+#[cfg(unix)]
+use hushmic::controller::Controller;
+use hushmic::controller::{self, Paths, RunMode};
 use hushmic::notify::{self, FailureGate, Slot};
 use hushmic::pipewire;
+#[cfg(unix)]
 use hushmic::portwriter;
 use hushmic::snapshot::{self, Lifecycle, Start};
 use hushmic::tr;
 use hushmic::tray::{HushMicTray, TrayCmd, TrayExtras, TrayStatus};
 use hushmic::traylink::{self, TrayLink};
-use hushmic::{apps, autostart, lock, mictest, shortcuts, watch, watchdog, windowstate};
+#[cfg(windows)]
+use hushmic::win::live::Live as Controller;
+#[cfg(unix)]
+use hushmic::{apps, link};
+use hushmic::{autostart, lock, mictest, shortcuts, watch, watchdog, windowstate};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+#[path = "win/daemon.rs"]
+mod daemon;
 
 /// Unifies the event sources (tray commands, watchdog ticks, mic-test
 /// completion, termination signals) into one channel so the main loop is
@@ -33,6 +54,11 @@ enum Event {
     /// A setting the window changed was applied but could not be written
     /// (the config writer's line).
     Unwritten(String),
+    /// The settings file could not be read at the start: these are the
+    /// defaults. On Linux the terminal or the journal says so; here nobody
+    /// sees that.
+    #[cfg(windows)]
+    Unread,
     /// A CLI request from the control socket; the reply goes back through
     /// the embedded sender once the outcome is known.
     Control(control::ControlReq),
@@ -44,7 +70,11 @@ enum Event {
     Wake,
     /// A link job ended: the chain of that generation is linked into the
     /// source host (or why not).
-    Linked(hushmic::link::Done),
+    #[cfg(unix)]
+    Linked(link::Done),
+    /// What the sound's side of Windows says.
+    #[cfg(windows)]
+    Audio(hushmic::win::live::Audio),
     /// The desktop's style or reduced-motion wish, first read or changed.
     Desktop(hushmic::desktop::Look),
     /// The session the closed window was in has been watched: whether it
@@ -55,6 +85,7 @@ enum Event {
     /// A graph probe came back (see `start_graph_probe`): the pw-dump (None:
     /// it failed), the chain generation when it started, and whether the
     /// default takeover had landed by then.
+    #[cfg(unix)]
     Graph {
         dump: Option<String>,
         generation: u64,
@@ -65,9 +96,11 @@ enum Event {
     },
     /// A live write of the chain's Mode or Attenuation port did not land
     /// (the chain generation it was for); see `Controller::write_mode_live`.
+    #[cfg(unix)]
     PortWriteFailed(u64),
     /// A default-source takeover attempt finished on its worker; see
     /// `Controller::takeover_finished`.
+    #[cfg(unix)]
     TakeoverDone,
     /// A file worker's word (see `files::jobs`).
     Files(hushmic::files::jobs::JobEvent),
@@ -75,12 +108,15 @@ enum Event {
     FilesSaveAll,
     /// The engine began a run (`usemark`): someone records HushMic now,
     /// maybe an app the last snapshot did not show yet.
+    #[cfg(unix)]
     RunBegan,
     /// The capture healer owes a look by then (`pipewire::Repin::look_due`).
+    #[cfg(unix)]
     HealerLook(Instant),
     /// A device or stream came or went (`pipewire::watch_graph`), or a
     /// pending microphone switch is due: the graph is read now, outside
-    /// the tick's count (UX panel round 2, A5).
+    /// the tick's count.
+    #[cfg(unix)]
     Look,
     Shutdown,
 }
@@ -101,30 +137,49 @@ fn files_engine(
     }
 }
 
-/// Notification summary for enable/watchdog failures (the body carries the
-/// actionable enable() error).
+/// Notification summary for enable/watchdog failures ([`fail_body`] has what
+/// to do about them).
 fn fail_summary() -> String {
-    tr!("notify-chain-failed-summary")
+    #[cfg(unix)]
+    return tr!("notify-chain-failed-summary");
+    #[cfg(windows)]
+    return hushmic::win::faults::not_started().0;
+}
+
+/// Its body: the enable() error, which says what helps.
+#[cfg(unix)]
+fn fail_body(e: &str) -> String {
+    e.to_string()
+}
+
+/// Its body: a sentence for the user; the error is in the log.
+#[cfg(windows)]
+fn fail_body(_: &str) -> String {
+    hushmic::win::faults::not_started().1
 }
 
 /// How long a freshly spawned filter-chain host gets to register its node
 /// before an absent `hushmic_source` counts as "down". Registration normally
 /// takes well under a second; without the grace, the status/watchdog sampled
 /// right after a spawn would flash Error / respawn a healthy child.
+#[cfg(unix)]
 const STARTUP_GRACE_SECS: u64 = 3;
 
 /// The budget for `hushmic status` to re-read an idle chain's state on the
 /// main loop. pw-dump answers in tens of ms; past this the reading is
 /// unknown and the status line says plain `running`.
+#[cfg(unix)]
 const STATUS_PROBE_BUDGET: Duration = Duration::from_millis(500);
 
 /// A `refresh` within this long of the last graph read answers from it.
+#[cfg(unix)]
 const REFRESH_FRESH: Duration = Duration::from_secs(1);
 
 /// One extra Tick shortly after a chain spawn. The 5 s watchdog cadence is
 /// the wrong clock for healing a capture stream that another audio tool
 /// re-routed at creation (issue #5: EasyEffects) — without this the window
 /// waits on a mic that is not fed for most of a tick.
+#[cfg(unix)]
 fn schedule_early_tick(tx: &mpsc::Sender<Event>) {
     let tx = tx.clone();
     std::thread::spawn(move || {
@@ -135,17 +190,21 @@ fn schedule_early_tick(tx: &mpsc::Sender<Event>) {
 
 /// A graph probe out this long means the session manager is not answering
 /// (said once in the log).
+#[cfg(unix)]
 const GRAPH_SLOW: Duration = Duration::from_secs(10);
 /// A graph probe that has not answered by then lands as a failed read:
 /// it counts toward "PipeWire unreachable", and the tick's other checks
 /// (a dead chain host) still run.
+#[cfg(unix)]
 const GRAPH_BUDGET: Duration = Duration::from_secs(15);
 /// A new run of the engine asks for a graph probe at most this often.
+#[cfg(unix)]
 const RUN_PROBE_EVERY: Duration = Duration::from_secs(1);
 
 /// Read the graph off the loop: pw-dump waits for the session manager, and
 /// while WirePlumber is silent it would wait forever. One probe at a time,
 /// bounded by [`GRAPH_BUDGET`]; its result comes back as [`Event::Graph`].
+#[cfg(unix)]
 fn start_graph_probe(tx: &mpsc::Sender<Event>, in_flight: &mut Option<Instant>, landed: bool) {
     if in_flight.is_some() {
         return;
@@ -171,11 +230,23 @@ fn start_graph_probe(tx: &mpsc::Sender<Event>, in_flight: &mut Option<Instant>, 
 fn tray_host(handle: &TrayLink) -> TrayHost {
     if handle.is_sni() {
         TrayHost::Registered
-    } else if handle.wants_retry() {
+    } else if handle.is_wanted() {
         TrayHost::Waiting
     } else {
         TrayHost::Disabled
     }
+}
+
+#[cfg(windows)]
+use daemon::{is_up, phase_of};
+
+#[cfg(unix)]
+fn is_up(controller: &mut Controller, node_present: Option<bool>) -> bool {
+    controller.is_running()
+        && (node_present.unwrap_or(true) // probe failed => don't cry wolf
+            || controller
+                .secs_since_spawn()
+                .is_some_and(|s| s < STARTUP_GRACE_SECS))
 }
 
 fn compute_status(
@@ -185,12 +256,7 @@ fn compute_status(
 ) -> TrayStatus {
     if !cfg.enabled {
         TrayStatus::Off
-    } else if controller.is_running()
-        && (node_present.unwrap_or(true) // probe failed => don't cry wolf
-            || controller
-                .secs_since_spawn()
-                .is_some_and(|s| s < STARTUP_GRACE_SECS))
-    {
+    } else if is_up(controller, node_present) {
         // Healthy chain: the icon reflects the processing mode. Error keeps
         // precedence via the arm below.
         match controller.mode() {
@@ -222,6 +288,9 @@ fn acquire_single_instance(forward_show: bool, mode: &str) -> std::fs::File {
             f
         }
         Ok(None) => {
+            // The user started this one, but the window is the other one's.
+            #[cfg(windows)]
+            hushmic::win::front::pass_on();
             if forward_show && lock::request_show(&lock::default_show_socket_path()) {
                 // what the click asked for: a window
                 eprintln!("hushmic is already running; asked it to open its window.");
@@ -243,59 +312,13 @@ fn acquire_single_instance(forward_show: bool, mode: &str) -> std::fs::File {
     }
 }
 
-// --- termination signals -> orderly teardown -------------------------------
+// --- being told to end -> orderly teardown -----------------------------------
 //
-// Without this, SIGTERM/SIGINT/SIGHUP (session logout, Ctrl+C, kill) end the
-// process before `Controller::drop` runs: the previous default mic is never
-// restored and the config key stays pointed at the dying `hushmic_source`.
-// The handler is async-signal-safe (a single write(2) to a pre-created pipe);
-// a watcher thread turns the byte into an `Event::Shutdown`.
-
-static SHUTDOWN_FD: AtomicI32 = AtomicI32::new(-1);
-
-extern "C" fn on_term_signal(_sig: libc::c_int) {
-    // signal-safety(7): write(2) may set errno (e.g. EPIPE once the watcher
-    // thread has closed the read end); save/restore it so a signal landing
-    // between a syscall and the interrupted thread's errno read can't corrupt
-    // that thread's error reporting.
-    unsafe {
-        let saved_errno = *libc::__errno_location();
-        let fd = SHUTDOWN_FD.load(Ordering::Relaxed);
-        if fd >= 0 {
-            libc::write(fd, b"x".as_ptr().cast(), 1);
-        }
-        *libc::__errno_location() = saved_errno;
-    }
-}
-
-/// Install SIGTERM/SIGINT/SIGHUP handlers writing to a self-pipe; returns the
-/// read end (None if installation failed — teardown then relies on Drop only).
-fn install_signal_handlers() -> Option<std::fs::File> {
-    use std::os::unix::io::FromRawFd;
-    let mut fds = [0i32; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        eprintln!(
-            "hushmic: could not set up signal handling: {}",
-            std::io::Error::last_os_error()
-        );
-        return None;
-    }
-    SHUTDOWN_FD.store(fds[1], Ordering::Relaxed);
-    unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        // fn item -> pointer -> address (a direct fn-to-integer cast trips
-        // clippy's function_casts_as_integer on newer toolchains)
-        sa.sa_sigaction = on_term_signal as *const () as usize;
-        libc::sigemptyset(&mut sa.sa_mask);
-        sa.sa_flags = libc::SA_RESTART;
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
-        }
-    }
-    Some(unsafe { std::fs::File::from_raw_fd(fds[0]) })
-}
+// `sys::end_requests`: a watcher thread turns the byte it reads there into an
+// `Event::Shutdown`.
 
 /// Block until a termination signal arrives (used by --enable-once).
+#[cfg(unix)]
 fn wait_for_shutdown(pipe: Option<std::fs::File>) {
     match pipe {
         Some(mut p) => {
@@ -317,22 +340,13 @@ fn spawn_child_window(
     args: &[&str],
     env: &[(String, String)],
 ) -> std::io::Result<std::process::Child> {
-    use std::os::unix::process::CommandExt;
     // The binary that runs, also after an upgrade replaced its file.
     let mut c = hushmic::selfexe::command();
     c.args(args);
     for (k, v) in env {
         c.env(k, v);
     }
-    unsafe {
-        c.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    c.spawn()
+    hushmic::sys::spawn_bound(&mut c, hushmic::sys::End::Asked)
 }
 
 /// What a chain restart invalidates: a running `hushmic miccheck` (it would
@@ -371,8 +385,8 @@ fn apply_mic(
     }
 }
 
-/// The v1 companion window child (PDEATHSIG-bound to the daemon). One at
-/// a time; chain changes never close it (its pages follow the snapshot).
+/// The companion window child (PDEATHSIG-bound to the daemon). One at a
+/// time; chain changes never close it (its pages follow the snapshot).
 struct Companion {
     child: std::process::Child,
     spawned: Instant,
@@ -391,6 +405,18 @@ struct Companion {
     session: Arc<OnceLock<Option<String>>>,
     /// What Live's Status card shows (`ui shows`).
     live: notify::LiveShows,
+}
+
+#[cfg(windows)]
+impl Companion {
+    /// Bring it to the front, if it runs and shows `page`. A new one comes
+    /// up there by itself; one that shows nothing by then hangs.
+    fn come_to_front(&mut self, page: hushmic::appstate::Page) -> bool {
+        self.page == page
+            && matches!(self.child.try_wait(), Ok(None))
+            && (hushmic::win::front::raise(self.child.id())
+                || self.spawned.elapsed() < hushmic::win::front::SHOWN_WITHIN)
+    }
 }
 
 /// Windows the daemon replaced or reaped: a late word from one of them is
@@ -426,10 +452,12 @@ const SETTLE_GRACE: Duration = Duration::from_secs(2);
 
 /// After On, how long the streams Off moved wait before they are moved
 /// back: the session manager moves the ones that follow the default by
-/// itself once HushMic is the default again (UX panel A1).
+/// itself once HushMic is the default again.
+#[cfg(unix)]
 const RETURN_AFTER: Duration = Duration::from_secs(2);
 /// After On, how long HushMic's node may take to appear before the moved
 /// streams are left where they are.
+#[cfg(unix)]
 const RETURN_GIVE_UP: Duration = Duration::from_secs(60);
 
 /// The problems a window shows: its page's, while it has focus or is still
@@ -509,8 +537,8 @@ enum QuitQuestion {
     /// No question, or nothing to change.
     Keep,
     /// The user closed the window, or it died, without answering: the
-    /// question goes, so the next tray Quit asks again (a second Quit
-    /// quits only while the question shows).
+    /// question goes, so the next Quit asks again (while it shows, a second
+    /// one in the window quits).
     Withdraw,
     /// There was no window to ask in: Quit.
     Quit,
@@ -529,6 +557,19 @@ fn window_end(status: std::process::ExitStatus) -> WindowEnd {
         Some(0) => WindowEnd::Closed,
         Some(hushmic::window::EXIT_COULD_NOT_OPEN) => WindowEnd::CouldNotOpen,
         _ => WindowEnd::Died,
+    }
+}
+
+/// Whether the graphics driver may be what ended a window: it could not
+/// open, or it crashed while it was young. (Those of some virtual machines
+/// do.)
+#[cfg(windows)]
+fn driver_to_blame(status: std::process::ExitStatus, lived: Duration) -> bool {
+    match status.code() {
+        Some(hushmic::window::EXIT_COULD_NOT_OPEN) => true,
+        // Windows' codes for a crash begin with 0xC
+        Some(code) => code as u32 >> 28 == 0xC && lived < Duration::from_secs(10),
+        None => false,
     }
 }
 
@@ -592,6 +633,11 @@ fn open_companion(
     env: &[(String, String)],
     tx: &mpsc::Sender<Event>,
 ) -> bool {
+    // Windows can bring the one that is open to the front.
+    #[cfg(windows)]
+    if win.as_mut().is_some_and(|c| c.come_to_front(page)) {
+        return true;
+    }
     if close_companion(win) {
         hushmic::miccheck::remove_files();
     }
@@ -613,6 +659,9 @@ fn open_companion(
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match spawn_child_window(&args, env) {
         Ok(child) => {
+            // The click or the start that asked for it came to this process.
+            #[cfg(windows)]
+            hushmic::win::front::expect(child.id());
             eprintln!(
                 "[hushmic] window opened on {} (pid {})",
                 page.word(),
@@ -651,14 +700,16 @@ fn open_companion(
     true
 }
 
-/// What the tray's Quit does with `busy` files cleaning or saving, while
-/// the window asks already (`asking`) or not.
+/// What Quit, the tray's or the window's, does with `busy` files at stake
+/// (cleaning, saving or not saved yet), while the window asks already
+/// (`asking`) or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TrayQuit {
     /// The window asks first (the quit sheet: "2 files are still cleaning.").
     Ask,
-    /// Quit (stopping the files): nothing to stop, or a second Quit while
-    /// the question shows.
+    /// Quit (stopping the files): nothing to lose, or a second Quit in the
+    /// window while the question shows (one in the tray only brings the
+    /// window to the front, see [`tray_question_up`]).
     Quit,
 }
 
@@ -670,8 +721,8 @@ fn tray_quit(busy: usize, asking: bool) -> TrayQuit {
     }
 }
 
-/// The microphone a silent one's notice offers (UX panel round 2, A5):
-/// the one other real microphone there is, or none (several, or none).
+/// The microphone a silent one's notice offers: the one other real
+/// microphone there is, or none (several, or none).
 fn silent_mic_way_out<'a>(
     mics: &'a [pipewire::Source],
     silent: Option<&str>,
@@ -683,17 +734,31 @@ fn silent_mic_way_out<'a>(
     }
 }
 
-/// A microphone silent to an app (UX panel A4): only while HushMic runs
-/// and an app records it; a silent mic nobody listens to is no news.
-/// `silent` reads the meter, only then.
+/// A microphone silent to an app: only while HushMic runs and an app
+/// records it; a silent mic nobody listens to is no news. `silent` reads
+/// the meter, only then.
 fn mic_silent_now(running: bool, app_records: bool, silent: impl FnOnce() -> bool) -> bool {
     running && app_records && silent()
+}
+
+/// Whether silence that nobody was told of yet says something about the
+/// microphone. Behind the lock screen it does not: once the computer woke
+/// up there, Windows gives programs silence from every microphone until
+/// somebody unlocks it. So the ten seconds count from then on.
+#[cfg(windows)]
+fn silence_counts() -> bool {
+    hushmic::win::shell::here_for().is_some_and(|t| t >= Duration::from_secs(10))
+}
+
+#[cfg(unix)]
+fn silence_counts() -> bool {
+    true
 }
 
 /// Whether the window shows a quit or turn-off question already, the
 /// daemon's (files cleaning, `files_asking`) or the window's (`ask`): the
 /// tray's Quit or Off then brings it to the front and does nothing more
-/// (review N-M1: a second Quit asked the other question, a third quit).
+/// (else a second Quit would ask the other question, and a third quit).
 fn tray_question_up(files_asking: bool, ask: Option<hushmic::appstate::Ask>) -> bool {
     files_asking || ask.is_some()
 }
@@ -717,11 +782,15 @@ fn tray_asks(
 }
 
 /// After Off or Quit while an app used HushMic: one notification that it
-/// now hears the microphone directly (UX panel A3). Quit waits a moment
-/// for it to go out, as the process ends right after.
+/// now hears the microphone directly. Quit waits a moment for it to go
+/// out, as the process ends right after.
 fn notify_direct_after(hub: &watch::Hub, quit: bool) -> Option<String> {
     let state = hub.last()?;
+    #[cfg(unix)]
     let body = notify::direct_after(&state)?;
+    // Nothing takes HushMic's place there: they hear nothing.
+    #[cfg(windows)]
+    let body = hushmic::win::faults::after_off(&state, quit)?;
     let summary = if quit {
         tr!("notify-direct-quit-summary")
     } else {
@@ -736,7 +805,7 @@ fn notify_direct_after(hub: &watch::Hub, quit: bool) -> Option<String> {
             Duration::from_secs(1),
         );
     } else {
-        // one click turns it back on (UX panel round 2, A5)
+        // one click turns it back on
         notify::send_with_actions(
             notify::Slot::Power,
             "audio-input-microphone",
@@ -749,9 +818,10 @@ fn notify_direct_after(hub: &watch::Hub, quit: bool) -> Option<String> {
 }
 
 /// What a click on a "HushMic is off" or "No sound from …" notification
-/// does (UX panel round 2, A5): its own button acts ("Turn on", "Use
-/// <mic>"); a click on the bubble itself (`default`) only opens the
-/// window (A107 SF-N1). None for the other topics.
+/// does: its own button acts ("Turn on", "Use <mic>"); a click on the
+/// bubble itself (`default`) only opens the window, and so does one on a
+/// notification that has no actions, which only Windows tells (no key).
+/// None for the recordings', and for the actions of the other topics.
 fn notice_command(slot: notify::Slot, key: &str) -> Option<TrayCmd> {
     match (slot, key) {
         (notify::Slot::Power, "turn-on") => Some(TrayCmd::SetMode(Some(RunMode::Suppress))),
@@ -760,6 +830,8 @@ fn notice_command(slot: notify::Slot, key: &str) -> Option<TrayCmd> {
             Some(mic) => TrayCmd::SelectMic(Some(mic.to_string())),
             None => TrayCmd::Open,
         }),
+        (notify::Slot::Files, _) => None,
+        (_, "") => Some(TrayCmd::Open),
         _ => None,
     }
 }
@@ -785,15 +857,13 @@ fn companion_page(
 /// A window the user asked for could not open: say so, and how to test
 /// the microphone without one.
 fn notify_window_failed() {
+    let why = tr!("notify-window-failed-body");
+    let instead = tr!("notify-window-failed-miccheck");
     notify::send(
         Slot::Status,
         "dialog-error",
         "HushMic",
-        &format!(
-            "{}\n{}",
-            tr!("notify-window-failed-body"),
-            tr!("notify-window-failed-miccheck")
-        ),
+        &format!("{why}\n{instead}"),
     );
 }
 
@@ -847,9 +917,7 @@ fn close_companion(win: &mut Option<Companion>) -> bool {
     if let Some(Companion { child, .. }) = win.as_mut() {
         retire_window(child.id());
         if matches!(child.try_wait(), Ok(None)) {
-            unsafe {
-                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
-            }
+            hushmic::sys::ask_to_end(child);
             let _ = child.wait();
             closed = true;
         }
@@ -858,19 +926,12 @@ fn close_companion(win: &mut Option<Companion>) -> bool {
     closed
 }
 
-/// The notification-driven mic test (record a few seconds, play both
-/// takes): `hushmic miccheck`, the way to test where no window can open,
-/// self-announcing via notifications. Err carries why it could not start
-/// (also notified).
-fn start_fallback_mictest(
-    cfg: &Config,
-    testing: &mut bool,
-    mictest_cancel: &mut Option<Arc<AtomicBool>>,
-    tx: &mpsc::Sender<Event>,
-) -> Result<(), String> {
+/// What the mic test records as the raw microphone. Err: why it can't.
+#[cfg(unix)]
+fn mictest_source(cfg: &Config, testing: bool) -> Result<String, String> {
     let dump = pipewire::pw_dump_within(pipewire::CALL_BUDGET);
     let node_present = dump.as_deref().map(|d| pipewire::chain_graph(d).up());
-    let start = mictest::precondition(cfg.enabled, node_present, *testing)
+    mictest::precondition(cfg.enabled, node_present, testing)
         .map_err(|b| b.message())
         .and_then(|()| {
             let traced = dump
@@ -878,8 +939,20 @@ fn start_fallback_mictest(
                 .and_then(|d| mictest::find_feeding_node(d, "hushmic_input"));
             mictest::raw_target(traced, cfg.mic.as_deref())
                 .ok_or_else(|| tr!("notify-no-feeder-body"))
-        });
-    match start {
+        })
+}
+
+/// The notification-driven mic test (record a few seconds, play both
+/// takes): `hushmic miccheck`, the way to test where no window can open,
+/// self-announcing via notifications. Err carries why it could not start
+/// (also notified).
+fn start_fallback_mictest(
+    source: Result<String, String>,
+    testing: &mut bool,
+    mictest_cancel: &mut Option<Arc<AtomicBool>>,
+    tx: &mpsc::Sender<Event>,
+) -> Result<(), String> {
+    match source {
         Err(msg) => {
             notify::send(
                 Slot::MicTest,
@@ -912,7 +985,15 @@ fn start_fallback_mictest(
 /// they read/write the file (a daemon starting in the same instant wins
 /// with its first save — accepted, documented). `service` is purely local.
 fn cli_dispatch(args: &[String]) -> (i32, String) {
+    #[cfg(unix)]
     use hushmic::config_cli;
+    let words: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    #[cfg(windows)]
+    let args = &match hushmic::win::cli::answer(&words) {
+        hushmic::win::cli::Answer::Here(code, text) => return (code, text),
+        hushmic::win::cli::Answer::Ask(words) => words,
+    };
+    #[cfg(windows)]
     let words: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     match words.as_slice() {
         ["config", "path"] => return (0, Config::path().display().to_string()),
@@ -943,6 +1024,7 @@ fn cli_dispatch(args: &[String]) -> (i32, String) {
             let words = ["files".to_string(), "folder".into(), json];
             return control::client_run(&words);
         }
+        #[cfg(unix)]
         ["devices"] | ["devices", "--json"] => {
             let json = words.len() == 2;
             // The running daemon's view when there is one (its config is
@@ -993,6 +1075,7 @@ fn cli_dispatch(args: &[String]) -> (i32, String) {
                 hushmic::speakers::render_outputs(&outputs, configured.as_deref(), json),
             );
         }
+        #[cfg(unix)]
         ["devices", ..] => return (1, hushmic::cli_help::usage("devices").unwrap_or_default()),
         #[cfg(feature = "speakers")]
         ["speakers"] => {
@@ -1029,6 +1112,7 @@ fn cli_dispatch(args: &[String]) -> (i32, String) {
             }
             return (code, out);
         }
+        #[cfg(unix)]
         ["service", "install"] => {
             let mut msg = match hushmic::service::install() {
                 Ok(m) => m,
@@ -1061,15 +1145,17 @@ fn cli_dispatch(args: &[String]) -> (i32, String) {
             }
             return (0, msg);
         }
+        #[cfg(unix)]
         ["service", "uninstall"] => {
             return match hushmic::service::uninstall() {
                 Ok(m) => (0, m),
                 Err(e) => (1, e),
             }
         }
+        #[cfg(unix)]
         ["service", ..] => return (1, hushmic::cli_help::usage("service").unwrap_or_default()),
         // the apps that now hear the raw microphone go to stderr, the mode
-        // word to stdout (UX panel A1)
+        // word to stdout
         ["mode", "off"] => {
             let (code, out) = control::client_run(args);
             let (word, notes) = control::split_notes(&out);
@@ -1078,7 +1164,7 @@ fn cli_dispatch(args: &[String]) -> (i32, String) {
             }
             return (code, word);
         }
-        // a script reads one answer either way (UX panel round 2, A11)
+        // a script reads one answer either way
         ["status", "--json"] => {
             let (code, out) = control::client_run(args);
             if code != 2 {
@@ -1093,6 +1179,19 @@ fn cli_dispatch(args: &[String]) -> (i32, String) {
         _ => {}
     }
     let (code, out) = cli_config_fallback(args, &words);
+    #[cfg(windows)]
+    if code == 0 {
+        // what programs hear after it, as with `mode off`
+        if let ["config", "set", "output", _] = words[..] {
+            let (echo, notes) = control::split_notes(&out);
+            for n in notes {
+                eprintln!("{n}");
+            }
+            return (code, echo);
+        }
+        return (code, hushmic::win::cli::after(&words, out));
+    }
+    #[cfg(unix)]
     if let (0, ["config", "set", "mic", name]) = (code, words.as_slice()) {
         let usable = pipewire::sources_snapshot().map(|v| pipewire::filter_real(&v));
         if let Some(w) = config_cli::mic_warning(name, usable.as_deref()) {
@@ -1107,6 +1206,7 @@ fn cli_dispatch(args: &[String]) -> (i32, String) {
 fn cli_config_fallback(args: &[String], words: &[&str]) -> (i32, String) {
     use hushmic::config_cli;
     let (code, out) = control::client_run(args);
+    #[cfg(unix)]
     if code == 0 && matches!(words, ["config", "set", "autostart", ..]) {
         // Both the entry and the unit enabled would race for the lock at
         // every login. Checked here, not in the daemon: `systemctl` is a
@@ -1223,7 +1323,12 @@ fn apply_config(
     if let Err(e) = &chain_result {
         eprintln!("hushmic: enable failed: {e}");
         if gate.on_enable_error(e, true) {
-            notify::send_problem(notify::Problem::Failure, "dialog-error", &fail_summary(), e);
+            notify::send_problem(
+                notify::Problem::Failure,
+                "dialog-error",
+                &fail_summary(),
+                &fail_body(e),
+            );
         }
         errors.push(format!("the microphone could not restart: {e}"));
     }
@@ -1291,8 +1396,7 @@ fn settings_device(
     cache: &mut TargetCache,
 ) -> Option<String> {
     if let Some(p) = controller.active_profile() {
-        // following the default: the device it captures from now (UX
-        // panel A2)
+        // following the default: the device it captures from now
         return controller
             .in_use()
             .map(str::to_string)
@@ -1303,7 +1407,10 @@ fn settings_device(
             return device.clone();
         }
     }
+    #[cfg(unix)]
     let device = pipewire::resolve_chain_target(cfg.mic.as_deref(), None).profile_device;
+    #[cfg(windows)]
+    let device = controller.would_take(cfg);
     *cache = Some((cfg.mic.clone(), device.clone()));
     device
 }
@@ -1353,6 +1460,9 @@ fn refresh_tray(
 /// top of what the tray already keeps.
 struct Watched {
     lifecycle: Lifecycle,
+    /// What is wrong with the sound, and what is done about it.
+    #[cfg(windows)]
+    keeper: hushmic::win::keeper::Keeper,
     /// Why the next spawn happens (set by the handler that is about to
     /// start one; the loop head spends it).
     start_why: Start,
@@ -1362,28 +1472,38 @@ struct Watched {
     system_default: Option<String>,
     /// The device feeding the chain right now (its capture link), for
     /// when neither the config nor the default says which one it is.
+    #[cfg(unix)]
     feeder: Option<String>,
     /// Since when the graph reads have seen no device on the capture link.
+    #[cfg(unix)]
     unlinked_since: Option<Instant>,
     using: Vec<AppRef>,
     /// The apps' streams recording HushMic at the last graph read.
+    #[cfg(unix)]
     users: Vec<pipewire::StreamNode>,
-    /// The streams Off moved off HushMic, moved back when it is on again
-    /// (UX panel A1), and since when it is on with them to move.
+    /// The streams Off moved off HushMic, moved back when it is on again,
+    /// and since when it is on with them to move.
+    #[cfg(unix)]
     off_moved: Vec<pipewire::StreamNode>,
+    #[cfg(unix)]
     return_from: Option<Instant>,
     /// A graph read is asked for when the return is due.
+    #[cfg(unix)]
     return_asked: bool,
     direct: Vec<DirectUse>,
+    #[cfg(unix)]
     direct_watch: apps::DirectWatch,
     /// Display names from the desktop entries, for apps that report none.
+    #[cfg(unix)]
     names: apps::Names,
     /// Where the user moved the default away from HushMic to.
     released_to: Option<String>,
     shortcuts: ShortcutsState,
     /// Consecutive failed pw-dump probes (one is churn, two is an outage).
+    #[cfg(unix)]
     pw_failures: u32,
     /// When the last snapshot of the graph was read.
+    #[cfg(unix)]
     graph_at: Option<Instant>,
     ui: hushmic::appstate::UiState,
     /// What the state file holds (as last written by this run).
@@ -1391,6 +1511,7 @@ struct Watched {
     /// What the desktop says about its look (light/dark, less motion).
     desktop: hushmic::desktop::Look,
     /// When the engine's current run began, from its meter.
+    #[cfg(unix)]
     runs: hushmic::usemark::Watch,
     /// When the current use began (for the window's history).
     use_mark: hushmic::usemark::UseMark,
@@ -1399,12 +1520,14 @@ struct Watched {
     ask: Option<hushmic::appstate::Ask>,
     /// Streams linked into HushMic's capture, or taking sound from its
     /// streams, by a stale node id (see `pipewire::ChainGraph::intruders`).
+    #[cfg(unix)]
     guard: pipewire::IntruderGuard,
 }
 
 impl Watched {
     /// What a pw-dump snapshot says that the window shows: PipeWire
     /// answers, the device "System default" means, who records HushMic.
+    #[cfg(unix)]
     fn observe_graph(&mut self, dump: &str, controller: &mut Controller) {
         self.graph_at = Some(Instant::now());
         self.pw_failures = 0;
@@ -1416,8 +1539,8 @@ impl Watched {
             None => self.unlinked_since.or(Some(Instant::now())),
         };
         // What "System default" means now: the default the chain follows,
-        // or with that one gone, the device the chain fell back to (UX
-        // panel A2, A8: the window, the tray and the settings name it).
+        // or with that one gone, the device the chain fell back to (the
+        // window, the tray and the settings name it).
         let followed = pipewire::followed_default(dump, controller.prior_default());
         controller.observe_in_use(followed.clone().or_else(|| self.feeder.clone()));
         self.system_default = followed.or_else(|| controller.in_use().map(str::to_string));
@@ -1435,7 +1558,8 @@ impl Watched {
     }
 
     /// Off: the streams recording HushMic now (and any a recent Off moved
-    /// that are not back yet) go back once it is on again (UX panel A1).
+    /// that are not back yet) go back once it is on again.
+    #[cfg(unix)]
     fn turned_off(&mut self) {
         for s in std::mem::take(&mut self.users) {
             if !self.off_moved.contains(&s) {
@@ -1446,6 +1570,7 @@ impl Watched {
     }
 
     /// On again: the streams Off moved are due back.
+    #[cfg(unix)]
     fn turned_on(&mut self) {
         if !self.off_moved.is_empty() {
             self.return_from = Some(Instant::now());
@@ -1457,6 +1582,7 @@ impl Watched {
     /// there and [`RETURN_AFTER`] has passed (the session manager moves the
     /// streams that follow the default by itself; those are left to it).
     /// Off the loop: each move waits for the session manager.
+    #[cfg(unix)]
     fn return_streams(&mut self, dump: &str, tx: &mpsc::Sender<Event>) {
         let Some(from) = self.return_from else {
             return;
@@ -1510,6 +1636,7 @@ impl Watched {
     /// A pw-dump probe failed. One failure is graph churn, two mean
     /// PipeWire is unreachable: the second probe comes early instead of a
     /// tick later, so the window says so within seconds.
+    #[cfg(unix)]
     fn pw_failed(&mut self, tx: &mpsc::Sender<Event>) {
         self.pw_failures = self.pw_failures.saturating_add(1);
         if self.pw_failures == 1 {
@@ -1539,8 +1666,12 @@ fn linked_mic(w: &Watched, controller: &mut Controller) -> Option<String> {
     if !controller.is_running() {
         return None;
     }
-    w.feeder
-        .clone()
+    #[cfg(unix)]
+    let linked = w.feeder.clone();
+    // The sound process takes what it is told to take.
+    #[cfg(windows)]
+    let linked = controller.in_use().map(str::to_string);
+    linked
         .or_else(|| controller.active_mic().map(str::to_string))
         .or_else(|| w.system_default.clone())
         .or_else(|| controller.active_profile().and_then(|p| p.device.clone()))
@@ -1583,7 +1714,8 @@ fn fallen_back(
 
 /// The microphone that stands in when the chosen one went: the one the
 /// session manager already moved the capture to, never the chosen one.
-/// The fallback's start takes its settings (UX panel round 2, A9).
+/// The fallback's start takes its settings.
+#[cfg(unix)]
 fn stand_in(chosen: Option<&str>, feeder: Option<&str>) -> Option<String> {
     feeder
         .filter(|f| Some(*f) != chosen && hushmic::config::can_own_profile(f))
@@ -1613,6 +1745,23 @@ fn mic_label(
         .unwrap_or_else(|| dev.to_string())
 }
 
+/// Where the chain is in its life, as the window shows it.
+#[cfg(unix)]
+fn phase_of(
+    w: &Watched,
+    cfg: &Config,
+    controller: &mut Controller,
+    node_present: Option<bool>,
+) -> (Phase, Option<StartReason>) {
+    w.lifecycle.phase(
+        cfg.enabled,
+        controller.is_running(),
+        hushmic::diagnostics::engine_generation(),
+        node_present,
+        Instant::now(),
+    )
+}
+
 /// The snapshot the window sees, from the loop's state.
 #[allow(clippy::too_many_arguments)]
 fn app_state(
@@ -1631,7 +1780,7 @@ fn app_state(
     gate: &FailureGate,
 ) -> hushmic::appstate::AppState {
     let running = controller.is_running();
-    let generation = hushmic::diagnostics::engine_generation();
+    let phase = phase_of(w, cfg, controller, node_present);
     // The running chain's engine meter: the window's live levels, and a
     // new path means a new chain.
     let meter = controller.meter_path().map(|p| p.display().to_string());
@@ -1644,14 +1793,8 @@ fn app_state(
         flatpak: hushmic::sandbox::is_flatpak(),
         mode: controller.mode(),
         unmute_to,
-        phase: w.lifecycle.phase(
-            cfg.enabled,
-            running,
-            generation,
-            node_present,
-            Instant::now(),
-        ),
-        generation,
+        phase,
+        generation: hushmic::diagnostics::engine_generation(),
         tier: running.then(hushmic::diagnostics::engine_tier).flatten(),
         configured_light: controller.active_model_is_light(),
         error: w.lifecycle.error(),
@@ -1671,17 +1814,45 @@ fn app_state(
         mic_silent,
         using: &w.using,
         direct: &w.direct,
+        #[cfg(unix)]
         can_set_default: pipewire::can_set_default(),
+        #[cfg(windows)]
+        can_set_default: false,
         default_released: w.released_to.as_deref(),
         shortcuts: &w.shortcuts,
         tray: tray_host(handle),
+        #[cfg(unix)]
         pipewire_reachable: w.pw_failures < 2,
+        #[cfg(windows)]
+        pipewire_reachable: controller.sound().is_none_or(|s| s.service),
         live_capture: None,
         ui: &w.ui,
         desktop: w.desktop,
+        #[cfg(unix)]
+        fault: None,
+        #[cfg(windows)]
+        fault: w.keeper.fault(),
+        #[cfg(unix)]
+        deaf: None,
+        #[cfg(windows)]
+        deaf: hushmic::win::faults::deaf(controller.sound(), controller.heard()),
+        #[cfg(unix)]
+        outputs: Default::default(),
+        #[cfg(windows)]
+        outputs: daemon::outputs(w, cfg, controller),
+        #[cfg(windows)]
+        autostart_blocked: hushmic::win::autostart::blocked(),
+        #[cfg(unix)]
+        autostart_blocked: false,
     })
 }
 
+#[cfg(windows)]
+fn usage_text() -> String {
+    hushmic::win::cli::USAGE.into()
+}
+
+#[cfg(unix)]
 fn usage_text() -> String {
     let text = "usage: hushmic                 start the tray and open the window
                                (an already-running instance opens it instead)
@@ -1770,7 +1941,7 @@ fn command_help(cmd: &str) -> Option<String> {
         "--window" => return Some(window_help()),
         _ => {}
     }
-    // each command's own (F12); the extract below is the flags'
+    // each command's own; the extract below is the flags'
     if let Some(h) = hushmic::cli_help::help(cmd) {
         return Some(h);
     }
@@ -1825,10 +1996,16 @@ const QUIT_WAIT: Duration = Duration::from_secs(27);
 /// && hushmic --headless` does not race it.
 fn quit_and_wait(args: &[String]) -> (i32, String) {
     let (code, out) = control::client_run(args);
+    let path = lock::default_lock_path();
+    #[cfg(windows)]
+    let code = if code == 1 && control::is_unanswered(&out) && args.iter().any(|a| a == "--force") {
+        end_one_that_hangs(&path, code)
+    } else {
+        code
+    };
     if code != 0 {
         return (code, out);
     }
-    let path = lock::default_lock_path();
     let since = std::time::Instant::now();
     while since.elapsed() < QUIT_WAIT {
         // taken for a moment, and let go at once
@@ -1847,6 +2024,18 @@ fn quit_and_wait(args: &[String]) -> (i32, String) {
     )
 }
 
+/// `quit --force` ends a HushMic that does not answer as the Task Manager
+/// would; its sound process and its window end with it. Returns the exit
+/// code: 0, or `failed` where there is none to end.
+#[cfg(windows)]
+fn end_one_that_hangs(lock: &std::path::Path, failed: i32) -> i32 {
+    let Some(pid) = lock::running(lock) else {
+        return failed;
+    };
+    hushmic::sys::ask_pid_to_end(pid);
+    0
+}
+
 /// `hushmic miccheck`: says it records, and returns when the check is
 /// over (both takes played), saying how it ended.
 fn miccheck_and_wait(args: &[String]) -> (i32, String) {
@@ -1857,8 +2046,7 @@ fn miccheck_and_wait(args: &[String]) -> (i32, String) {
     }
     let _ = writeln!(std::io::stdout(), "{}", out.trim_end());
     let state = ["miccheck".to_string(), "state".into()];
-    // the record, two plays and their margins (mictest's own bounds)
-    let limit = Duration::from_secs(hushmic::mictest::RECORD_SECS * 3 + 20);
+    let limit = hushmic::mictest::LONGEST;
     let since = std::time::Instant::now();
     while since.elapsed() < limit {
         std::thread::sleep(Duration::from_millis(250));
@@ -1867,7 +2055,11 @@ fn miccheck_and_wait(args: &[String]) -> (i32, String) {
             (0, s) => return miccheck_end(s.trim()),
             (2, _) => return (1, "hushmic stopped during the mic check".into()),
             // an instance from before `miccheck state`: it cannot say
+            #[cfg(unix)]
             (_, _) => return (0, String::new()),
+            // (there is none on Windows)
+            #[cfg(windows)]
+            hangs => return hangs,
         }
     }
     (1, "the mic check did not finish".into())
@@ -1993,6 +2185,12 @@ fn window_help() -> String {
     )
 }
 
+/// The command only one system has.
+#[cfg(unix)]
+const OWN_COMMAND: &str = "service";
+#[cfg(windows)]
+const OWN_COMMAND: &str = "output";
+
 /// The e2e seam: the Files page's workers fake their cleaning. Only a
 /// build with the test-seams feature reads HUSHMIC_FAKE_FILE_WORKER.
 #[cfg(feature = "test-seams")]
@@ -2006,9 +2204,16 @@ fn fake_file_worker() -> bool {
 }
 
 fn main() {
+    #[cfg(windows)]
+    hushmic::win::only_windows_own_libraries();
     // A window or worker the daemon started is called "exe" otherwise.
+    #[cfg(unix)]
     hushmic::selfexe::restore_name();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let Some(code) = hushmic::win::hidden_verb(&args) {
+        std::process::exit(code);
+    }
     // Started by "Open with": its output goes to a log it keeps small.
     if args == ["--tray"] && std::env::var_os(hushmic::files::cli::START_LOG_ENV).is_some() {
         hushmic::files::cli::keep_start_log_small();
@@ -2058,7 +2263,7 @@ fn main() {
                 | "quit"
                 | "config"
                 | "devices"
-                | "service"
+                | OWN_COMMAND
                 | "watch"
                 | "refresh"
                 | "retry"
@@ -2093,8 +2298,8 @@ fn main() {
         }
         std::process::exit(code);
     }
-    // The v1 companion window: a child of the daemon (or a mock board for
-    // building), with its own options.
+    // The companion window: a child of the daemon (or with --mock a sample
+    // state), with its own options.
     if args.first().map(String::as_str) == Some("--window") {
         let opts = match hushmic::window::parse_args(&args[1..]) {
             Ok(o) => o,
@@ -2106,6 +2311,8 @@ fn main() {
         // A child of the daemon (or standalone with --mock): no lock, no
         // signal plumbing; closing the window is the teardown.
         hushmic::window::set_panic_exits();
+        #[cfg(windows)]
+        hushmic::win::crash::watch("window", false, hushmic::win::logs());
         let result = hushmic::window::run(opts, hushmic::pages::layer);
         let code = hushmic::window::exit_code(&result, hushmic::window::first_frame_shown());
         if let Err(e) = &result {
@@ -2118,11 +2325,15 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    let first_mode = hushmic::win::cli::first_mode(&mut args);
     let tray_mode = args.iter().any(|a| a == "--tray");
     let headless = args.iter().any(|a| a == "--headless");
-    let enable_once = args.iter().any(|a| a == "--enable-once");
+    // For scripts beside PipeWire: Linux only.
+    let enable_once = cfg!(unix) && args.iter().any(|a| a == "--enable-once");
     let version = args.iter().any(|a| a == "--version");
     let doctor = args.iter().any(|a| a == "--doctor");
+    #[cfg(unix)]
     const KNOWN_FLAGS: [&str; 5] = [
         "--tray",
         "--headless",
@@ -2130,6 +2341,8 @@ fn main() {
         "--version",
         "--doctor",
     ];
+    #[cfg(windows)]
+    const KNOWN_FLAGS: [&str; 4] = ["--tray", "--headless", "--version", "--doctor"];
     let modes = [tray_mode, headless, enable_once, version, doctor]
         .iter()
         .filter(|m| **m)
@@ -2157,11 +2370,15 @@ fn main() {
         // journald restart closing its stdout must not kill it.
         use std::io::Write;
         let paths = Paths::resolve();
+        // Windows has the engine in the program itself.
+        #[cfg(unix)]
+        let plugin = format!("plugin: {}\n", paths.plugin_so.display());
+        #[cfg(windows)]
+        let plugin = "";
         let out = format!(
-            "hushmic {}\nconfig: {}\nplugin: {}\nmodels: {}\n",
+            "hushmic {}\nconfig: {}\n{plugin}models: {}\n",
             env!("CARGO_PKG_VERSION"),
             Config::path().display(),
-            paths.plugin_so.display(),
             paths.model_dir.display()
         );
         if let Err(e) = std::io::stdout().write_all(out.as_bytes()) {
@@ -2198,7 +2415,14 @@ fn main() {
         "tray"
     };
     let _lock = acquire_single_instance(show_mode, mode);
-    let shutdown_pipe = install_signal_handlers();
+    // Nobody reads what a program without a console prints.
+    #[cfg(windows)]
+    let mut own_log = {
+        let logs = hushmic::win::logs();
+        hushmic::win::crash::watch("app", false, logs.clone());
+        hushmic::win::log::begin(&logs)
+    };
+    let shutdown_pipe = hushmic::sys::end_requests();
 
     // Bind the show socket the moment we own the lock (--enable-once opts
     // out: it has no window to show). Binding cannot wait until the event
@@ -2239,8 +2463,11 @@ fn main() {
     // SIGKILL, power loss), repair it before doing anything else.
     // What an earlier version generated next to the config moves to the
     // state folder first: the recovery below reads the breadcrumb.
-    controller::migrate_state();
-    controller::recover_dangling_default();
+    #[cfg(unix)]
+    {
+        controller::migrate_state();
+        controller::recover_dangling_default();
+    }
     // Engine meter files and tap requests a previous run left behind (the
     // chain was killed with it): no chain of ours runs yet.
     if let Some(d) = hushmic::meter::dir() {
@@ -2250,6 +2477,7 @@ fn main() {
     // voice must not outlive the window.
     hushmic::miccheck::remove_files();
 
+    #[cfg(unix)]
     if enable_once {
         // Scripted/integration use: enable, then hold until terminated. The
         // Drop teardown restores the previous default and reaps the child.
@@ -2298,12 +2526,21 @@ fn main() {
         &controller::conf_path(),
         &autostart::desktop_path(),
     );
+    #[cfg(unix)]
     let mut cfg = Config::load();
+    #[cfg(windows)]
+    let (mut cfg, settings_lost) = Config::load_noting();
+    #[cfg(windows)]
+    if settings_lost {
+        cfg.autostart = hushmic::win::autostart::is_autostart_enabled();
+    }
     // Every write of it from here on: off the loop, which also answers
     // push to talk, and only when something stored changed.
     let saver = hushmic::config::Saver::spawn();
     notify::set_enabled(cfg.notifications);
     let mut controller = Controller::new(Paths::resolve());
+    #[cfg(windows)]
+    controller.set_mode_state(first_mode);
     // The speakers cleaner: a chain of its own, started and stopped with
     // its switch and with HushMic (see hushmic::speakers).
     #[cfg(feature = "speakers")]
@@ -2325,18 +2562,25 @@ fn main() {
     mictest::remove_recordings();
 
     let (tx, rx) = mpsc::channel::<Event>();
+    #[cfg(windows)]
+    if settings_lost {
+        let _ = tx.send(Event::Unread);
+    }
+    #[cfg(unix)]
     controller.on_port_failure({
         let tx = tx.clone();
         Box::new(move |generation| {
             let _ = tx.send(Event::PortWriteFailed(generation));
         })
     });
+    #[cfg(unix)]
     controller.on_takeover_done({
         let tx = tx.clone();
         Box::new(move || {
             let _ = tx.send(Event::TakeoverDone);
         })
     });
+    #[cfg(unix)]
     controller.on_link_done({
         let tx = tx.clone();
         Box::new(move |done| {
@@ -2346,14 +2590,18 @@ fn main() {
     // The chain whose port write did not land and still needs a look:
     // written again at a tick, or left to its control file once its plugin
     // maps it (portwriter::missed).
+    #[cfg(unix)]
     let mut ports_owed: Option<u64> = None;
     // The graph probe out since then (see start_graph_probe), and whether
     // its slowness was logged.
+    #[cfg(unix)]
     let mut graph_probe: Option<Instant> = None;
     // Another probe is wanted as soon as the one out comes back (it may
     // predate what asked for it).
+    #[cfg(unix)]
     let mut graph_again = false;
     // A device plugged in or out is read at once, not at the next tick.
+    #[cfg(unix)]
     pipewire::watch_graph({
         let tx = tx.clone();
         move || {
@@ -2361,24 +2609,35 @@ fn main() {
         }
     });
     // When a look is asked for a pending microphone switch.
+    #[cfg(unix)]
     let mut switch_look: Option<Instant> = None;
     // When a new run last asked for a probe.
+    #[cfg(unix)]
     let mut run_probe_at: Option<Instant> = None;
     // A tick asked for a look since the last snapshot was judged. The
     // switch policies (mic recovery, default release, settings follow)
     // count ticks: fed every snapshot, they would count every probe a
     // new run or a command asks for too, and their debounce and cooldown
     // would pass in a few seconds instead of 10 and 30.
+    #[cfg(unix)]
     let mut tick_owed = false;
+    #[cfg(unix)]
     let mut graph_slow_logged = false;
     // The last graph read failed or timed out.
+    #[cfg(unix)]
     let mut graph_unanswered = false;
+    // Windows' side of all that: its devices, the sound process, alarms.
+    #[cfg(windows)]
+    let mut side = daemon::Side::start(&tx, &mut controller);
 
     // Tray -> commands
     let (ctx, crx) = mpsc::channel::<TrayCmd>();
+    #[cfg(unix)]
     let mut known_mics = pipewire::pw_dump_within(pipewire::CALL_BUDGET)
         .map(|d| pipewire::filter_real(&pipewire::parse_pwdump_nodes(&d)))
         .unwrap_or_default();
+    #[cfg(windows)]
+    let mut known_mics = side.first_look(&mut controller, &mut cfg, &saver);
     let want_tray = !headless && cfg.tray;
     if !want_tray {
         eprintln!(
@@ -2400,13 +2659,14 @@ fn main() {
     // none at all: both keep the microphone running and get the icon on a
     // later Tick (see there). The startup snapshot is Off/empty; the launch
     // block below and every Tick push the real state.
+    let mode = controller.mode();
     let make_tray = |cfg: &Config, mics: &[pipewire::Source]| HushMicTray {
         cfg: cfg.clone(),
         profile: cfg.profile_for(None),
         mics: mics.to_vec(),
         cmd_tx: ctx.clone(),
         status: TrayStatus::Off,
-        mode: RunMode::default(),
+        mode,
         engine: None,
         engine_light_configured: false,
         icon_style: hushmic::tray::icon_style_for(cfg),
@@ -2503,6 +2763,8 @@ fn main() {
     let shortcuts_cmd = {
         let (sc_tx, sc_rx) = mpsc::channel::<shortcuts::PortalEvent>();
         let worker = shortcuts::spawn(sc_tx, cfg.shortcuts_setup);
+        #[cfg(windows)]
+        let _ = worker.send(shortcuts::Cmd::Keys(cfg.shortcut_keys.clone()));
         let tx = tx.clone();
         std::thread::spawn(move || {
             for pe in sc_rx {
@@ -2522,37 +2784,55 @@ fn main() {
     let mut first_close = notify::FirstClose::default();
     // What the window was last shown, for "running again" after a reconnect.
     let mut shown = Shown::default();
-    if !headless {
+    // (Windows ends a program that does not hear of it without a word.)
+    if !headless || cfg!(windows) {
         hushmic::session_end::spawn();
     }
 
     let saved_ui = windowstate::load();
     let mut watched = Watched {
+        #[cfg(unix)]
         guard: pipewire::IntruderGuard::default(),
+        #[cfg(windows)]
+        keeper: hushmic::win::keeper::Keeper::new(),
         lifecycle: Lifecycle::since(hushmic::diagnostics::engine_generation()),
         start_why: Start::Launch,
         slots: HashMap::new(),
+        #[cfg(unix)]
         system_default: None,
+        #[cfg(windows)]
+        system_default: controller.system_default().map(str::to_string),
+        #[cfg(unix)]
         feeder: None,
+        #[cfg(unix)]
         unlinked_since: None,
         using: Vec::new(),
+        #[cfg(unix)]
         users: Vec::new(),
+        #[cfg(unix)]
         off_moved: Vec::new(),
+        #[cfg(unix)]
         return_from: None,
+        #[cfg(unix)]
         return_asked: false,
         direct: Vec::new(),
+        #[cfg(unix)]
         direct_watch: apps::DirectWatch::default(),
+        #[cfg(unix)]
         names: apps::Names::from_env(),
         released_to: None,
         shortcuts: ShortcutsState {
             keys: ShortcutsState::unreported(),
             ..ShortcutsState::default()
         },
+        #[cfg(unix)]
         pw_failures: 0,
+        #[cfg(unix)]
         graph_at: None,
         ui: windowstate::at_start(saved_ui.clone(), config_existed),
         ui_saved: saved_ui.clone(),
         desktop: hushmic::desktop::Look::default(),
+        #[cfg(unix)]
         runs: {
             let tx = tx.clone();
             hushmic::usemark::Watch::spawn(Box::new(move || {
@@ -2590,7 +2870,7 @@ fn main() {
     // goes first.
     let files_root = hushmic::files::cache::root_or_temp();
     hushmic::files::jobs::sweep(&files_root);
-    let files_base = hushmic::files::jobs::EngineChoice {
+    let mut files_base = hushmic::files::jobs::EngineChoice {
         model: String::new(),
         inference: hushmic_denoiser::Inference::Auto,
         ffmpeg: hushmic::files::decode::which("ffmpeg"),
@@ -2613,13 +2893,13 @@ fn main() {
         jobs.set_folder(hushmic::sandbox::is_flatpak(), cfg.files_folder.clone());
         jobs
     };
-    // "Show" on "3 recordings cleaned.": the window, on Files; "Show in
+    // "Show" on "3 recordings are ready.": the window, on Files; "Show in
     // folder" (every one saved, in one folder): that folder.
     if !headless {
         let tx = tx.clone();
         notify::on_action(move |slot, key| {
             // "Turn on" on "HushMic is off", "Use Built-in Audio" on "No
-            // sound from …" (UX panel round 2, A5)
+            // sound from …"
             if let Some(cmd) = notice_command(slot, &key) {
                 let _ = tx.send(Event::Cmd(cmd));
                 return;
@@ -2641,11 +2921,11 @@ fn main() {
         });
     }
 
-    // The v1 window (see open_companion).
+    // The window (see open_companion).
     let mut companion: Option<Companion> = None;
-    // Launch B: a plain launch opens the window at once and the window
-    // follows the start over the watch channel (Starting, then Ready),
-    // instead of waiting for the microphone first.
+    // A plain launch opens the window at once and the window follows the
+    // start over the watch channel (Starting, then Ready), instead of
+    // waiting for the microphone first.
     if show_mode {
         if cfg.enabled {
             watched.lifecycle.begin(Start::Launch, Instant::now());
@@ -2682,7 +2962,10 @@ fn main() {
     let _ = autostart::reconcile(cfg.autostart);
     if cfg.enabled {
         match controller.enable(&cfg) {
+            #[cfg(unix)]
             Ok(()) => schedule_early_tick(&tx),
+            #[cfg(windows)]
+            Ok(()) => {}
             Err(e) => {
                 eprintln!("hushmic: enable failed: {e}");
                 watched
@@ -2696,7 +2979,7 @@ fn main() {
                         notify::Problem::Failure,
                         "dialog-error",
                         &fail_summary(),
-                        &e.to_string(),
+                        &fail_body(&e.to_string()),
                     );
                 }
             }
@@ -2705,12 +2988,18 @@ fn main() {
     // Reflect the launch-time state immediately: the tray was registered as Off
     // above, and the first watchdog tick is 5 s out.
     {
+        #[cfg(unix)]
         let dump = pipewire::pw_dump_within(pipewire::CALL_BUDGET);
+        #[cfg(unix)]
         match dump.as_deref() {
             Some(d) => watched.observe_graph(d, &mut controller),
             None => watched.pw_failed(&tx),
         }
+        #[cfg(unix)]
         let present = dump.as_deref().map(|d| pipewire::chain_graph(d).up());
+        // Nothing is known to be wrong yet.
+        #[cfg(windows)]
+        let present = None;
         let status = compute_status(&cfg, &mut controller, present);
         let profile = cfg.profile_for(settings_device(&cfg, &controller, &mut None).as_deref());
         let _ = handle.update(move |t: &mut HushMicTray| {
@@ -2733,8 +3022,11 @@ fn main() {
     };
 
     // watchdog respawn backoff + throttled "node down" logging (state-change only)
+    #[cfg(unix)]
     let mut backoff = hushmic::watchdog::Backoff::new();
+    #[cfg(unix)]
     let mut logged_down = false;
+    #[cfg(unix)]
     let mut recovery = watchdog::Recovery::new();
     // A mic test is running (worker thread active). Owned by the main loop:
     // set by `hushmic miccheck`, cleared on Event::MicTestDone. The flag lets
@@ -2752,15 +3044,19 @@ fn main() {
     let mut unmute_stored: Option<RunMode> = None;
     // Last probe verdict on "the chain feeds hushmic_source" (both hosts'
     // nodes and the link), refreshed by Tick and the Cmd epilogue —
-    // `status` reports it instead of re-probing on the hot path.
+    // `status` reports it instead of re-probing on the hot path. (On
+    // Windows: whether the last phase was better than Down.)
     let mut last_node_present: Option<bool> = None;
     // The chain generation whose link failure was logged (once per chain:
     // the tick asks again every 5 s while it persists).
+    #[cfg(unix)]
     let mut link_failure_logged = 0u64;
     // PipeWire's scheduling state for the chain's capture from the same
     // snapshots (`hushmic status`: idle / running).
+    #[cfg(unix)]
     let mut last_node_state: Option<String> = None;
     // The chain generation that state was read under.
+    #[cfg(unix)]
     let mut node_state_gen = 0u64;
     let mut tray_engine = EngineCache::default();
     // The tray's status line and device names as last landed (None: not
@@ -2769,21 +3065,27 @@ fn main() {
     // Metadata stream routing (the re-pin write) exists only on modern
     // PipeWire; probed once — on legacy hosts the theft mechanism does not
     // exist either, and inert writes would just spam the log.
+    #[cfg(unix)]
     let repin_supported = pipewire::supports_target_object();
     // The capture healer's memory: corrections since the stream last held,
     // and whether the tug-of-war notice went out — see pipewire::Repin.
+    #[cfg(unix)]
     let mut repin = pipewire::Repin::default();
     // The look the healer owes, asked for (see Event::HealerLook).
+    #[cfg(unix)]
     let mut healer_look: Option<Instant> = None;
-    // The microphone sends exact digital silence to an app (UX panel A4),
-    // looked at on the tick.
+    // The microphone sends exact digital silence to an app, looked at on
+    // the tick.
     let mut silence = hushmic::meter::SilenceWatch::default();
     let mut mic_silent = false;
     // Settings follow the default source (see the Tick arm).
+    #[cfg(unix)]
     let mut profile_follow = watchdog::ProfileFollow::new();
     // The device the chain followed as the system default at the last
     // tick (None: not following), to tell a switch.
+    #[cfg(unix)]
     let mut followed_seen: Option<String> = None;
+    #[cfg(unix)]
     let mut default_release = watchdog::DefaultRelease::default();
     // The device a start would take its settings from, as last seen with
     // no chain running, and the `mic` it was resolved for — spares the
@@ -2821,6 +3123,18 @@ fn main() {
                 });
             }
         }
+        // What follows from the last event for the sound: a start after a
+        // crash, another microphone, something to tell the user.
+        #[cfg(windows)]
+        side.turn(
+            &mut controller,
+            &cfg,
+            &mut watched,
+            &mut gate,
+            companion.is_some(),
+            testing,
+            &mictest_cancel,
+        );
         // Before waiting for the next event: notice a chain (re)spawn the
         // last one caused, and show the window what is true now.
         let generation = hushmic::diagnostics::engine_generation();
@@ -2831,11 +3145,24 @@ fn main() {
             &mut watched.start_why,
             Instant::now(),
         );
+        // Most changes reach the running sound process and start nothing:
+        // the reason for a start that did not come is not the next one's.
+        #[cfg(windows)]
+        {
+            watched.start_why = Start::Settings;
+        }
         controller.note_mics(&known_mics);
+        #[cfg(unix)]
         watched.runs.chain(controller.is_running());
         for (i, m) in known_mics.iter().enumerate() {
             watched.slots.insert(m.name.clone(), i);
         }
+        // The capture healer's word; nothing re-routes a microphone on
+        // Windows.
+        #[cfg(unix)]
+        let (rerouted, stuck) = (repin.rerouted(), repin.gave_up());
+        #[cfg(windows)]
+        let (rerouted, stuck) = (false, false);
         let mut state = app_state(
             &watched,
             &cfg,
@@ -2846,11 +3173,16 @@ fn main() {
             headless,
             prev_alive,
             &mut target_cache,
-            repin.rerouted(),
-            repin.gave_up(),
+            rerouted,
+            stuck,
             mic_silent,
             &gate,
         );
+        #[cfg(windows)]
+        {
+            last_node_present = daemon::is_up_in(&state);
+            side.show(&handle, &cfg, &mut controller, last_node_present);
+        }
         // Back after a restart: the window showed "Reconnecting…", so it
         // says "Running again." (no desktop notification for a routine
         // reconnect), unless this outage's recovery was already counted.
@@ -2947,7 +3279,7 @@ fn main() {
                 if !req.claim() {
                     eprintln!(
                         "[hushmic] dropped \"{}\": its client stopped waiting",
-                        req.line
+                        hushmic::files::for_the_log(&req.line)
                     );
                     continue;
                 }
@@ -2965,9 +3297,8 @@ fn main() {
                     Ok(control::Request::UnmuteTo(m)) => {
                         // The window's switch while muted: it picks what
                         // unmuting (and the toggles, push-to-talk) return
-                        // to, and the mic stays muted.
-                        // Not muted: kept for the next mute (UX panel
-                        // round 2, A11).
+                        // to, and the mic stays muted. Not muted: kept for
+                        // the next mute.
                         let cur = cfg.enabled.then(|| controller.mode());
                         let msg = if cur == Some(RunMode::Mute) {
                             prev_alive = m;
@@ -3010,6 +3341,7 @@ fn main() {
                         // loop (a failed probe reads as unknown), and not at
                         // all while the tick's graph read is still out (the
                         // session manager is not answering).
+                        #[cfg(unix)]
                         let node_state = if !controller.is_running() {
                             None
                         } else {
@@ -3020,14 +3352,16 @@ fn main() {
                                     .and_then(|d| pipewire::node_state(&d, pipewire::CHAIN_INPUT)),
                             }
                         };
+                        #[cfg(windows)]
+                        let node_state = daemon::node_state(&mut controller);
                         let linked = linked_mic(&watched, &mut controller);
                         let s = control::Status {
                             version: env!("CARGO_PKG_VERSION").to_string(),
                             mode: cfg.enabled.then(|| controller.mode()),
                             mic_configured: cfg.mic.clone(),
                             mic_active: linked.clone(),
-                            // by name, as the window says them (UX panel
-                            // round 2, A11); --json keeps the node names
+                            // by name, as the window says them; --json
+                            // keeps the node names
                             mic_names: [cfg.mic.as_deref(), linked.as_deref()].map(|d| {
                                 d.map(|d| mic_label(&cfg, &controller, &known_mics, None, Some(d)))
                             }),
@@ -3047,21 +3381,34 @@ fn main() {
                             defaults_model: cfg.model.clone(),
                             defaults_attn_limit: cfg.attn_limit,
                             chain_running: controller.is_running(),
+                            #[cfg(unix)]
                             linked: watched.graph_at.map(|_| {
                                 watched
                                     .unlinked_since
                                     .is_none_or(|t| t.elapsed() < control::NOT_LINKED_AFTER)
                             }),
+                            #[cfg(windows)]
+                            linked: None,
                             node_present: last_node_present,
                             node_state,
+                            #[cfg(unix)]
                             control_file: controller.control_file(),
+                            #[cfg(windows)]
+                            control_file: None,
                             tray: tray_host(&handle),
                             engine,
                             configured_light,
                             inference,
                             apps_using: watched.using.clone(),
                             apps_direct: watched.direct.clone(),
+                            #[cfg(unix)]
                             apps_kept_off: watched.guard.kept_off(),
+                            #[cfg(windows)]
+                            apps_kept_off: Vec::new(),
+                            #[cfg(unix)]
+                            windows: None,
+                            #[cfg(windows)]
+                            windows: daemon::status(&watched, &cfg, &mut controller),
                             #[cfg(feature = "speakers")]
                             speakers: speakers.status(&cfg),
                         };
@@ -3137,10 +3484,12 @@ fn main() {
                         // fallback, like the tray's: it restarts the chain.
                         let fallback_ended = (k == cc::Key::Mic || new.mic != cfg.mic)
                             && controller.end_mic_fallback();
+                        #[cfg(unix)]
                         let chain_changed = hushmic::controller::settings_restart(
                             cc::diff(&cfg, &new).chain,
                             fallback_ended,
                         );
+                        #[cfg(unix)]
                         if k == cc::Key::SetDefault {
                             // Deliberate: may take the default again even
                             // after the user switched it away.
@@ -3168,10 +3517,11 @@ fn main() {
                             }
                             r => r,
                         };
+                        #[cfg(unix)]
                         if k == cc::Key::SetDefault && res.is_ok() && cfg.enabled && !chain_changed
                         {
-                            // Asked again with the setting already on (Live's
-                            // "Make it the default again"): nothing in the
+                            // Asked again with the setting already on
+                            // ("Make it the default again"): nothing in the
                             // chain changes, so take it now, not at the next
                             // tick. After a restart the node seen last is the
                             // old chain's: the tick takes it once the new one
@@ -3207,6 +3557,12 @@ fn main() {
                         if k == cc::Key::Autostart && hushmic::sandbox::is_flatpak() {
                             line = cc::fold(&line, " (requested; the desktop decides)");
                         }
+                        #[cfg(windows)]
+                        if k == cc::Key::Output && res.is_ok() {
+                            let note =
+                                daemon::way_changed(hub.last(), &mut watched, &cfg, &controller);
+                            line = control::with_note(&line, note.as_deref());
+                        }
                         let reply = req.reply.clone();
                         let answer = move |res: Result<(), String>| {
                             let _ = reply.send(match res {
@@ -3225,6 +3581,7 @@ fn main() {
                             answer(res);
                             save_noting(&saver, &cfg, &tx);
                         }
+                        #[cfg(unix)]
                         if chain_changed && cfg.enabled {
                             // A restart may have respawned the chain: heal
                             // a stolen capture stream before the next tick.
@@ -3241,6 +3598,7 @@ fn main() {
                             &mut tray_engine,
                             &mut target_cache,
                         );
+                        #[cfg(unix)]
                         start_graph_probe(&tx, &mut graph_probe, controller.default_landed());
                         continue;
                     }
@@ -3289,6 +3647,12 @@ fn main() {
                         let _ = req.reply.send(msg);
                         continue;
                     }
+                    #[cfg(windows)]
+                    Ok(control::Request::Refresh) => {
+                        side.refresh(req.reply);
+                        continue;
+                    }
+                    #[cfg(unix)]
                     Ok(control::Request::Refresh) => {
                         // A graph read under a second ago is fresh enough:
                         // a window asking every frame must not keep the loop
@@ -3375,6 +3739,13 @@ fn main() {
                                 control::encode_err("no such file")
                             }
                         };
+                        // ffmpeg may have come, or moved, since the last look.
+                        if matches!(r, F::Add(_) | F::Retry(_))
+                            && !files_base.ffmpeg.as_ref().is_some_and(|p| p.is_file())
+                        {
+                            files_base.ffmpeg = hushmic::files::decode::which("ffmpeg");
+                            jobs.set_engine(files_engine(&cfg, &files_base));
+                        }
                         let msg = match r {
                             F::Add(path) => {
                                 let path = control::files_add_path(&req.line).unwrap_or(path);
@@ -3489,19 +3860,31 @@ fn main() {
                     Ok(control::Request::Retry) => {
                         // "Try again": the watchdog's next look comes now,
                         // and its backoff starts over.
-                        backoff = hushmic::watchdog::Backoff::new();
-                        let _ = tx.send(Event::Tick);
+                        #[cfg(unix)]
+                        {
+                            backoff = hushmic::watchdog::Backoff::new();
+                            let _ = tx.send(Event::Tick);
+                        }
+                        #[cfg(windows)]
+                        side.again();
                         // the reply says what is done
                         let down = !controller.is_running()
                             || last_node_present == Some(false)
                             || cfg.mic.is_some() && controller.active_mic() != cfg.mic.as_deref();
+                        // One that runs may still hear or reach nobody.
+                        #[cfg(windows)]
+                        let down = down || watched.keeper.fault().is_some();
                         let reply = retry_reply(cfg.enabled, down);
                         let _ = req.reply.send(control::encode_ok(reply));
                         continue;
                     }
                     Ok(control::Request::MicCheck) => {
+                        #[cfg(unix)]
+                        let source = mictest_source(&cfg, testing);
+                        #[cfg(windows)]
+                        let source = daemon::mictest_source(&cfg, &mut controller, testing);
                         let msg = match start_fallback_mictest(
-                            &cfg,
+                            source,
                             &mut testing,
                             &mut mictest_cancel,
                             &tx,
@@ -3531,6 +3914,45 @@ fn main() {
                             control::encode_ok("opening the shortcut settings")
                         } else {
                             control::encode_err("shortcuts are not available on this desktop")
+                        };
+                        let _ = req.reply.send(msg);
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    Ok(control::Request::SetShortcut { action, keys }) => {
+                        let msg = match daemon::set_shortcut(&mut cfg, action, keys.as_deref()) {
+                            Ok(said) => {
+                                let _ = shortcuts_cmd
+                                    .send(shortcuts::Cmd::Keys(cfg.shortcut_keys.clone()));
+                                save_noting(&saver, &cfg, &tx);
+                                control::encode_ok(&said)
+                            }
+                            Err(e) => control::encode_err(&e),
+                        };
+                        let _ = req.reply.send(msg);
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    Ok(control::Request::Outputs { json }) => {
+                        let o = daemon::outputs(&watched, &cfg, &controller);
+                        let fault = watched.keeper.fault();
+                        let text = hushmic::win::ways::render(&o, fault, json);
+                        let _ = req.reply.send(control::encode_ok(&text));
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    Ok(
+                        r @ (control::Request::SetupOutput(way)
+                        | control::Request::RemoveOutput(way)),
+                    ) => {
+                        use hushmic::win::setup::Job;
+                        let job = match r {
+                            control::Request::SetupOutput(_) => Job::Install,
+                            _ => Job::Remove,
+                        };
+                        let msg = match side.set_up(job, way, &mut controller, &cfg, &mut watched) {
+                            Ok(said) => control::encode_ok(&said),
+                            Err(e) => control::encode_err(&e),
                         };
                         let _ = req.reply.send(msg);
                         continue;
@@ -3608,6 +4030,7 @@ fn main() {
                             &mut tray_engine,
                             &mut target_cache,
                         );
+                        #[cfg(unix)]
                         start_graph_probe(&tx, &mut graph_probe, controller.default_landed());
                         continue;
                     }
@@ -3662,6 +4085,10 @@ fn main() {
                                 }
                                 _ => {}
                             },
+                            #[cfg(windows)]
+                            U::Listen(on) => {
+                                watched.keeper.listen(&mut controller, on, Instant::now());
+                            }
                             U::Shows(p) => {
                                 if let Some(c) =
                                     companion.as_mut().filter(|c| c.child.id() == req.peer)
@@ -3705,6 +4132,8 @@ fn main() {
                         watched.shortcuts.backend = match b {
                             shortcuts::Backend::Portal => ShortcutsBackend::Portal,
                             shortcuts::Backend::KGlobalAccel => ShortcutsBackend::KdeService,
+                            #[cfg(windows)]
+                            shortcuts::Backend::App => ShortcutsBackend::App,
                             shortcuts::Backend::Unsupported => ShortcutsBackend::Unsupported,
                         };
                         continue;
@@ -3749,10 +4178,10 @@ fn main() {
                     PE::BindDone => {
                         // The compositor's dialog returned: from now on
                         // every start re-binds silently so events flow,
-                        // and the menu entry becomes "Change shortcuts…".
+                        // and Settings' button says "Change shortcuts".
                         cfg.shortcuts_setup = true;
                         // Unsaved, the next start neither re-binds silently
-                        // nor shows "Change shortcuts…": the writer leaves
+                        // nor shows "Change shortcuts": the writer leaves
                         // the one user hitting this a trace.
                         saver.save(&cfg);
                         let snapshot = cfg.clone();
@@ -3782,6 +4211,13 @@ fn main() {
                         Some(sel) => Event::Cmd(TrayCmd::SetMode(sel)),
                         None => continue,
                     },
+                    PE::Unseen(a) => {
+                        let cur = cfg.enabled.then(|| controller.mode());
+                        match shortcuts::release_unseen(a, cur, prev_alive, &mut shortcut_holds) {
+                            Some(sel) => Event::Cmd(TrayCmd::SetMode(sel)),
+                            None => continue,
+                        }
+                    }
                 }
             }
             // A mode change from the tray (the CLI's are marked above)
@@ -3830,8 +4266,8 @@ fn main() {
                 }
             }
             // Quit or Off in the tray while an app uses HushMic: the window
-            // asks first, as its own Quit does (UX panel A3). A window that
-            // can't open: go ahead.
+            // asks first, as its own Quit does. A window that can't open: go
+            // ahead.
             Event::Cmd(cmd @ (TrayCmd::AskQuit | TrayCmd::AskOff))
                 if tray_asks(&cmd, !watched.using.is_empty(), watched.ask, cfg.enabled) =>
             {
@@ -3898,21 +4334,23 @@ fn main() {
                 }
                 let mut applied: Result<(), String> = Ok(());
                 // Off while apps used HushMic: what they hear now, for the
-                // command line too (UX panel A1)
+                // command line too
                 let mut off_note: Option<String> = None;
                 match cmd {
                     TrayCmd::SetMode(sel) => {
                         let old_sel = cfg.enabled.then(|| controller.mode());
                         if sel.is_some() && !cfg.enabled {
-                            // Turned on deliberately: "Set as default
-                            // microphone" applies again, and a recovery
-                            // fallback from before ends (the saved mic may
-                            // have been replugged meanwhile; if not, recovery
-                            // falls back again).
+                            // Turned on deliberately: "Use HushMic as the
+                            // default microphone" applies again, and a
+                            // recovery fallback from before ends (the saved
+                            // mic may have been replugged meanwhile; if not,
+                            // recovery falls back again).
                             watched.start_why = Start::TurnOn;
                             watched.released_to = None;
+                            #[cfg(unix)]
                             watched.turned_on();
                             notify::close(notify::Slot::Power);
+                            #[cfg(unix)]
                             controller.reclaim_default();
                             controller.end_mic_fallback();
                         }
@@ -3920,7 +4358,16 @@ fn main() {
                             None => {
                                 if cfg.enabled {
                                     off_note = notify_direct_after(&hub, false);
+                                    #[cfg(unix)]
                                     watched.turned_off();
+                                    // Whatever they choose, they hear nothing.
+                                    // And Windows would keep the note of a
+                                    // failure for days: nothing takes it back
+                                    // once the gate below forgets it.
+                                    #[cfg(windows)]
+                                    for slot in [notify::Slot::Route, notify::Slot::Chain] {
+                                        notify::close(slot);
+                                    }
                                 }
                                 cfg.enabled = false;
                                 applied = apply(&mut controller, &cfg);
@@ -3996,7 +4443,7 @@ fn main() {
                             notify::Problem::Failure,
                             "dialog-error",
                             &fail_summary(),
-                            e,
+                            &fail_body(e),
                         );
                     }
                 } else if !cfg.enabled {
@@ -4017,6 +4464,7 @@ fn main() {
                     };
                     let _ = reply.send(msg);
                 }
+                #[cfg(unix)]
                 if applied.is_ok() && cfg.enabled {
                     // A command may have respawned the chain: heal a stolen
                     // capture stream before the next full tick.
@@ -4034,6 +4482,7 @@ fn main() {
                     &mut tray_engine,
                     &mut target_cache,
                 );
+                #[cfg(unix)]
                 start_graph_probe(&tx, &mut graph_probe, controller.default_landed());
             }
             Event::ShowWindow(env) => {
@@ -4081,7 +4530,10 @@ fn main() {
                 let silent_now = mic_silent_now(
                     cfg.enabled && controller.is_running(),
                     !watched.using.is_empty(),
-                    || silence.silent(controller.meter_path(), Instant::now()),
+                    || {
+                        silence.silent(controller.meter_path(), Instant::now())
+                            && (mic_silent || silence_counts())
+                    },
                 );
                 if silent_now && !mic_silent {
                     let state = hub.last();
@@ -4093,7 +4545,7 @@ fn main() {
                         .unwrap_or_else(|| tr!("notify-your-mic"));
                     eprintln!("[hushmic] no sound from the microphone for 10 s");
                     // the cheap way out: the one other microphone, else
-                    // the window (UX panel round 2, A5)
+                    // the window
                     let action = match silent_mic_way_out(&known_mics, active.as_deref()) {
                         Some(other) => (
                             format!("use-mic:{}", other.name),
@@ -4113,6 +4565,12 @@ fn main() {
                     notify::close(notify::Slot::Silence);
                 }
                 mic_silent = silent_now;
+                #[cfg(windows)]
+                {
+                    side.tick();
+                    own_log.tick();
+                }
+                #[cfg(unix)]
                 if let Some(generation) = ports_owed.take() {
                     if controller.chain_generation() == Some(generation)
                         && cfg.enabled
@@ -4201,11 +4659,18 @@ fn main() {
                 // replacements and quits never get here) is told about once;
                 // one that ran and then died (its display went away at a
                 // logout, a crash) is only logged.
+                //
+                // On Windows the graphics driver may be the reason: then the
+                // window opens once more, and from here on, without it.
                 let mut companion_ended = None;
+                #[cfg(windows)]
+                let mut without_driver = None;
                 if let Some(Companion {
                     child,
                     spawned,
                     session,
+                    #[cfg(windows)]
+                    page,
                     ..
                 }) = companion.as_mut()
                 {
@@ -4217,6 +4682,24 @@ fn main() {
                         retire_window(child.id());
                         let session = session.get().cloned().flatten();
                         companion_ended = Some((window_end(status), session));
+                        #[cfg(windows)]
+                        if driver_to_blame(status, spawned.elapsed()) {
+                            without_driver = Some(*page);
+                        }
+                    }
+                }
+                #[cfg(windows)]
+                if let Some(page) = without_driver {
+                    use hushmic::window::{RENDERER, SOFTWARE};
+                    if std::env::var(RENDERER).as_deref() != Ok(SOFTWARE) {
+                        eprintln!("[hushmic] once more, without the graphics driver");
+                        // every window from now on
+                        std::env::set_var(RENDERER, SOFTWARE);
+                        companion = None;
+                        let look = window_look(&mut desktop, &tx, &mut watched, &cfg, &[]);
+                        if open_companion(&mut companion, page, watched.ui.size, look, &[], &tx) {
+                            companion_ended = None;
+                        }
                     }
                 }
                 if let Some((end, session)) = companion_ended {
@@ -4243,19 +4726,34 @@ fn main() {
                 // are far too rare to be the only refresh trigger), AND the
                 // capture-stream feeder check: read off the loop, handled
                 // below when it lands.
-                if let Some(t) = graph_probe {
-                    if t.elapsed() >= GRAPH_SLOW && !graph_slow_logged {
-                        graph_slow_logged = true;
-                        eprintln!(
-                            "[hushmic] PipeWire has not answered a graph read for {} s \
-                             (session manager busy?); mode and strength still apply",
-                            t.elapsed().as_secs()
-                        );
+                #[cfg(unix)]
+                {
+                    if let Some(t) = graph_probe {
+                        if t.elapsed() >= GRAPH_SLOW && !graph_slow_logged {
+                            graph_slow_logged = true;
+                            eprintln!(
+                                "[hushmic] PipeWire has not answered a graph read for {} s \
+                                 (session manager busy?); mode and strength still apply",
+                                t.elapsed().as_secs()
+                            );
+                        }
                     }
+                    tick_owed = true;
+                    start_graph_probe(&tx, &mut graph_probe, controller.default_landed());
                 }
-                tick_owed = true;
-                start_graph_probe(&tx, &mut graph_probe, controller.default_landed());
             }
+            #[cfg(windows)]
+            Event::Audio(word) => {
+                target_cache = None;
+                let mics = side.hear(word, &mut controller, &mut cfg, &saver, &mut watched);
+                if let Some(mics) = mics.filter(|m| *m != known_mics) {
+                    known_mics = mics.clone();
+                    let _ = handle.update(move |t: &mut HushMicTray| {
+                        t.mics = mics;
+                    });
+                }
+            }
+            #[cfg(unix)]
             Event::Look => {
                 if graph_probe.is_some() {
                     graph_again = true;
@@ -4263,6 +4761,7 @@ fn main() {
                     start_graph_probe(&tx, &mut graph_probe, controller.default_landed());
                 }
             }
+            #[cfg(unix)]
             Event::Graph {
                 dump,
                 generation,
@@ -4724,7 +5223,7 @@ fn main() {
                             .is_some_and(|name| v.iter().any(|s| s.name == name))
                     });
                     // every read counts, at its time: an unplug is told
-                    // within seconds (UX panel round 2, A5)
+                    // within seconds
                     let decision = recovery.observe(
                         cfg.mic.is_some(),
                         controller.active_mic() == cfg.mic.as_deref(),
@@ -4747,8 +5246,8 @@ fn main() {
                         }
                     }
                     if let Some(switch) = decision {
-                        // both microphones by name (UX panel B7): the
-                        // chosen one, and the default that stands in
+                        // both microphones by name: the chosen one, and
+                        // the default that stands in
                         let label = |dev: Option<&str>| {
                             mic_label(&cfg, &controller, &known_mics, nodes.as_deref(), dev)
                         };
@@ -4838,12 +5337,13 @@ fn main() {
                 // started on. watchdog::ProfileFollow decides (debounce,
                 // cooldown, compared against what the running chain
                 // resolved); this only gathers the facts and executes.
-                // With "Set as default microphone" active the chain
-                // follows the pre-takeover device. A user who switches the
-                // default away from HushMic keeps that switch: the
-                // takeover is released first (watchdog::DefaultRelease),
-                // so neither the settings restart nor a quit takes the
-                // default back — until the next deliberate start.
+                // With "Use HushMic as the default microphone" on, the
+                // chain follows the pre-takeover device. A user who
+                // switches the default away from HushMic keeps that
+                // switch: the takeover is released first
+                // (watchdog::DefaultRelease), so neither the settings
+                // restart nor a quit takes the default back — until the
+                // next deliberate start.
                 // No deferral while an app records: the wrong settings
                 // for a whole call are worse than one short gap.
                 let settling = controller
@@ -4893,7 +5393,7 @@ fn main() {
                     && controller.active_mic().is_none()
                     && running.is_some();
                 // the default it follows, or the device it fell back to
-                // when that one is gone (UX panel A2)
+                // when that one is gone
                 let observed = dump.as_ref().and(controller.in_use()).map(str::to_string);
                 let want = observed.as_deref().map(|o| cfg.profile_for(Some(o)));
                 let same_settings = match (&want, &running) {
@@ -4905,8 +5405,8 @@ fn main() {
                     _ => false,
                 };
                 // the microphone in use moved under System default while an
-                // app uses HushMic: say which (UX panel B7), also when the
-                // default one left (round 2, A8), at the read that sees it
+                // app uses HushMic: say which, also when the default one
+                // left, at the read that sees it
                 let now_following = observed.clone().filter(|_| following);
                 if let (Some(old), Some(new)) = (&followed_seen, &now_following) {
                     if old != new && !watched.using.is_empty() {
@@ -5041,6 +5541,7 @@ fn main() {
             // Nothing to do but publish (the loop head does).
             Event::Wake => {}
             Event::Desktop(look) => watched.desktop = look,
+            #[cfg(unix)]
             Event::PortWriteFailed(generation) => {
                 // Only the running chain's, and only where its plugin does
                 // not take the control file: then the port was the only
@@ -5083,6 +5584,7 @@ fn main() {
                     }
                 }
             }
+            #[cfg(unix)]
             Event::TakeoverDone => controller.takeover_finished(),
             Event::Files(ev) => jobs.heard(ev),
             // the note's Save all; in a sandbox with no folder yet the
@@ -5094,6 +5596,7 @@ fn main() {
             }
             // A run began while no app was seen: look now, not at the next
             // tick, so the window shows the use (and its mark) at once.
+            #[cfg(unix)]
             Event::RunBegan => {
                 // At most one a second: an engine that keeps stopping and
                 // starting (a corked stream) leaves the rest to the tick.
@@ -5110,6 +5613,7 @@ fn main() {
                     }
                 }
             }
+            #[cfg(unix)]
             Event::HealerLook(due) => {
                 if healer_look == Some(due) {
                     healer_look = None;
@@ -5120,6 +5624,7 @@ fn main() {
                     start_graph_probe(&tx, &mut graph_probe, controller.default_landed());
                 }
             }
+            #[cfg(unix)]
             Event::Linked(done) => {
                 if done.generation == hushmic::diagnostics::engine_generation() {
                     match done.outcome {
@@ -5155,11 +5660,18 @@ fn main() {
             }
             Event::CloseNoticeDue(session_stays) => {
                 if first_close.due(session_stays, companion.is_some(), notify::enabled()) {
+                    #[cfg(windows)]
+                    let again = match hushmic::win::registration::this_one_is_installed() {
+                        true => tr!("notify-closed-body-win"),
+                        false => tr!("notify-closed-body-tray-win"),
+                    };
+                    #[cfg(not(windows))]
+                    let again = tr!("notify-closed-body");
                     notify::send_transient(
                         Slot::Notice,
                         "audio-input-microphone",
                         &tr!("notify-closed-summary"),
-                        &tr!("notify-closed-body"),
+                        &again,
                     );
                     cfg.close_notice_sent = true;
                     saver.save(&cfg);
@@ -5174,6 +5686,13 @@ fn main() {
                     &e,
                 );
             }
+            #[cfg(windows)]
+            Event::Unread => notify::send(
+                Slot::Status,
+                "dialog-error",
+                &tr!("notify-settings-unread-title-win"),
+                &tr!("notify-settings-unread-body-win"),
+            ),
             Event::Shutdown => {
                 // SIGTERM/SIGINT/SIGHUP: restore the default mic + reap the
                 // child, then leave the loop. A first close just before
@@ -5192,8 +5711,8 @@ fn main() {
     // microphone's went before the loop ended.
     #[cfg(feature = "speakers")]
     speakers.stop();
-    // Watchers hear that this was a quit, not a crash (UX panel round 2,
-    // A10), before the window and the socket go.
+    // Watchers hear that this was a quit, not a crash, before the window
+    // and the socket go.
     hub.stop(Duration::from_millis(500));
     // The window would die with us anyway.
     close_companion(&mut companion);
@@ -5204,8 +5723,8 @@ fn main() {
     // Orderly shutdown removes the control socket; a crash leaves it for
     // the next start's unlink+rebind (and clients' connects fail = exit 2).
     let _ = std::fs::remove_file(&control_socket_path);
-    // and the show socket: only the lock holder binds it (UX panel round 2,
-    // A11; the next start rebinds over one a crash left)
+    // and the show socket: only the lock holder binds it (the next start
+    // rebinds over one a crash left)
     let _ = std::fs::remove_file(lock::default_show_socket_path());
     // Quit/Shutdown may interrupt a running mic test: its worker dies with
     // the process (recorders via PDEATHSIG) before its own cleanup runs —
@@ -5218,6 +5737,10 @@ fn main() {
     // Quit or SIGTERM: a change made just before is written before the
     // process (and its single-instance lock) goes.
     drop(saver);
+    // Nobody hears a click on its notifications any more. Last, as Windows
+    // may take its time.
+    #[cfg(windows)]
+    hushmic::win::notify::leave();
 }
 
 #[cfg(test)]
@@ -5226,8 +5749,7 @@ mod tests {
         w.iter().map(|s| s.to_string()).collect()
     }
 
-    /// A107 SF-N1: only "Turn on" turns HushMic on; the bubble opens the
-    /// window.
+    /// Only "Turn on" turns HushMic on; the bubble opens the window.
     #[test]
     fn a_notifications_bubble_opens_the_window_its_button_acts() {
         use super::{notice_command, notify::Slot, RunMode, TrayCmd};
@@ -5250,6 +5772,14 @@ mod tests {
             Some(TrayCmd::SelectMic(Some(m))) if m == "alsa_input.usb"
         ));
         assert!(notice_command(Slot::Files, "default").is_none());
+        // without a button, on Windows: what is wrong is in the window
+        use Slot::*;
+        for slot in [Status, MicTest, Notice, Chain, Mic, Default, Route] {
+            let opens = matches!(notice_command(slot, ""), Some(TrayCmd::Open));
+            assert!(opens, "{slot:?}");
+            assert!(notice_command(slot, "default").is_none(), "{slot:?}");
+        }
+        assert!(notice_command(Files, "").is_none(), "they have their page");
     }
 
     #[test]
@@ -5262,7 +5792,7 @@ mod tests {
         let Help::Text(t) = help_request(&words(&["config", "get", "mic", "-h"])) else {
             panic!("config help");
         };
-        // its own forms, keys with their values, its own exit codes (F12)
+        // its own forms, keys with their values, its own exit codes
         assert!(t.starts_with("Usage: hushmic config [--json]"), "{t}");
         // the values line up after the longest key
         let attn = if cfg!(feature = "speakers") {
@@ -5322,9 +5852,8 @@ mod tests {
         assert!(retry_reply(false, true).starts_with("HushMic is off"));
     }
 
-    /// Review N-M2: no silent-mic notice without an app recording.
-    /// UX panel round 2, A5: "No sound from …" offers the one other
-    /// microphone there is, and none among several.
+    /// "No sound from …" offers the one other microphone there is, and none
+    /// among several.
     #[test]
     fn a_silent_mic_offers_the_one_other_mic() {
         use super::{pipewire, silent_mic_way_out};
@@ -5344,8 +5873,9 @@ mod tests {
         assert!(silent_mic_way_out(&two, None).is_none());
     }
 
-    /// UX panel round 2, A9: the fallback starts with the settings of the
-    /// microphone the session manager already moved the capture to.
+    /// The fallback starts with the settings of the microphone the session
+    /// manager already moved the capture to.
+    #[cfg(unix)]
     #[test]
     fn the_fallback_stands_in_with_the_mic_already_linked() {
         use super::stand_in;
@@ -5360,6 +5890,7 @@ mod tests {
         assert!(stand_in(Some("headset"), None).is_none());
     }
 
+    /// No silent-mic notice without an app recording.
     #[test]
     fn a_silent_mic_needs_an_app_and_a_running_chain() {
         use super::mic_silent_now;
@@ -5371,8 +5902,8 @@ mod tests {
         assert!(!mic_silent_now(true, false, || panic!("read")));
     }
 
-    /// Review N-M1: while either question shows, the tray's Quit or Off
-    /// brings it to the front instead of asking again or quitting.
+    /// While either question shows, the tray's Quit or Off brings it to the
+    /// front instead of asking again or quitting.
     #[test]
     fn a_tray_quit_while_a_question_shows_brings_it_forward() {
         use super::tray_question_up;
@@ -5392,9 +5923,8 @@ mod tests {
         assert_eq!(tray_quit(0, true), TrayQuit::Quit, "finished while asking");
     }
 
-    /// UX panel A3: the tray's Quit and Off ask first while an app uses
-    /// HushMic (Off: while it is on); a second one while it asks goes
-    /// ahead.
+    /// The tray's Quit and Off ask first while an app uses HushMic (Off:
+    /// while it is on); a second one while it asks does not ask again.
     #[test]
     fn the_trays_quit_and_off_ask_while_an_app_uses_hushmic() {
         use super::{tray_asks, TrayCmd};
@@ -5463,7 +5993,7 @@ mod tests {
         );
         // a failure on the way (a respawn that failed): its recovery was
         // counted when it came up, so Ready after Reconnecting is not
-        // counted again (seen on a private daemon)
+        // counted again
         assert_eq!(
             run(&[(Ready, 1), (Down, 1), (Reconnecting, 2), (Ready, 2)]),
             [false, false, false, false]
@@ -5546,8 +6076,15 @@ mod tests {
 
     #[test]
     fn only_a_window_that_never_came_up_could_not_open() {
+        #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt;
-        let code = |c: i32| std::process::ExitStatus::from_raw(c << 8);
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+        #[cfg(unix)]
+        let (code, killed) = (|c: i32| ExitStatusExt::from_raw(c << 8), libc::SIGKILL);
+        // (An access violation.)
+        #[cfg(windows)]
+        let (code, killed) = (|c: i32| ExitStatusExt::from_raw(c as u32), 0xC000_0005);
         assert_eq!(window_end(code(0)), WindowEnd::Closed);
         assert_eq!(
             window_end(code(hushmic::window::EXIT_COULD_NOT_OPEN)),
@@ -5560,9 +6097,26 @@ mod tests {
         );
         assert_eq!(window_end(code(101)), WindowEnd::Died);
         assert_eq!(
-            window_end(std::process::ExitStatus::from_raw(libc::SIGKILL)),
+            window_end(std::process::ExitStatus::from_raw(killed)),
             WindowEnd::Died
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_window_that_crashes_young_may_be_the_graphics_drivers_fault() {
+        use std::os::windows::process::ExitStatusExt;
+        let blame = |code: u32, seconds| {
+            let status = std::process::ExitStatus::from_raw(code);
+            super::driver_to_blame(status, std::time::Duration::from_secs(seconds))
+        };
+        let never_opened = hushmic::window::EXIT_COULD_NOT_OPEN as u32;
+        assert!(blame(never_opened, 0) && blame(never_opened, 60));
+        // an access violation, and what Windows says of a damaged heap
+        assert!(blame(0xC000_0005, 1) && blame(0xC000_0374, 9));
+        assert!(!blame(0xC000_0005, 11));
+        // closed, a panic of ours, ended from outside
+        assert!(!blame(0, 1) && !blame(101, 1) && !blame(1, 1));
     }
 
     /// A tray that is not there yet (TrayLink::Pending) drops the update.

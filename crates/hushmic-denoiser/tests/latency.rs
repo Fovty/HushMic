@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Measured latency pins: the declared latency is a structural constant —
 //! 480 samples of STFT framing plus the models' 4-hop group delay (1920).
 //! These tests MEASURE the DSP rather than trusting arithmetic; if a model or

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The file worker's protocol, in-process and through `hushmic clean
 //! --worker`: it opens, lights, finishes and stops on command or at the end
 //! of its input; a file it cannot clean ends in one `error` line. Self-skips
@@ -21,7 +24,8 @@ fn root() -> PathBuf {
 fn assets() -> Option<(PathBuf, PathBuf)> {
     let models = root().join("assets/models");
     let rt = root().join("assets/lib/libonnxruntime.so");
-    if models.join("dpdfnet2_48khz_hr.onnx").exists() && rt.exists() {
+    // HushMic brings no ONNX Runtime on Windows.
+    if models.join("dpdfnet2_48khz_hr.onnx").exists() && (cfg!(windows) || rt.exists()) {
         return Some((models, rt));
     }
     assert!(
@@ -220,6 +224,37 @@ fn a_silent_video_ends_in_one_error() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// No models where they should be. On Windows that is all there is to say; on
+/// Linux ONNX Runtime had a try too, and the kind stays the general one.
+#[test]
+fn without_its_models_the_worker_ends_in_one_error() {
+    let Some((_, rt)) = assets() else { return };
+    let dir = scratch("no-models");
+    let (tx, rx) = channel();
+    let code = serve(
+        &args("flac_44k_same.flac", &dir),
+        &dir.join("models"),
+        &rt,
+        std::io::empty(),
+        &mut Lines(Vec::new(), tx),
+    );
+    assert_eq!(code, 1);
+    let want = if cfg!(windows) {
+        (Problem::EngineFiles, "install HushMic again")
+    } else {
+        (Problem::Engine, "dpdfnet2_48khz_hr.onnx")
+    };
+    match next(&rx) {
+        Msg::Error { kind, detail } => {
+            assert_eq!(kind, want.0);
+            assert!(detail.contains(want.1), "{detail}");
+        }
+        m => panic!("{m:?}"),
+    }
+    assert!(rx.try_recv().is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn the_binary_runs_a_worker_and_stops_when_its_input_ends() {
     let Some((models, rt)) = assets() else { return };
@@ -248,10 +283,10 @@ fn the_binary_runs_a_worker_and_stops_when_its_input_ends() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// B9: `--probe` looks at a file as it is added: one that opens says
-/// nothing is wrong; a phone's M4A cut before its index is incomplete, a
-/// text or noise named .mp3 isn't audio or video, a silent video has no
-/// sound; without ffmpeg a WMA is a format HushMic doesn't open.
+/// `--probe` looks at a file as it is added: one that opens says nothing is
+/// wrong; a phone's M4A cut before its index is incomplete, a text or noise
+/// named .mp3 isn't audio or video, a silent video has no sound; without
+/// ffmpeg a WMA is a format HushMic doesn't open.
 #[test]
 fn a_first_look_names_what_is_wrong() {
     let dir = scratch("probe");

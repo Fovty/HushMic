@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `pipewire::pw_dump_within` against fake `pw-dump` scripts on PATH: the
 //! status path calls it on the main loop, so a wedged daemon must cost the
 //! budget and read as unknown, never hang.
 //!
 //! Single #[test]: PATH is process-global, parallel test fns would race it.
+#![cfg(unix)]
 
 use hushmic::pipewire::pw_dump_within;
 use std::os::unix::fs::PermissionsExt;

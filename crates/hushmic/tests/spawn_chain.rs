@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `spawn_chain`, the one start both chains share, against a stand-in
 //! `pipewire` that records its arguments and environment: the mode and
 //! strength the control file opens with (a microphone started muted whose
@@ -5,6 +8,7 @@
 //! files and generation, the plugin environment, and the light fallback.
 //!
 //! One test: it sets PATH and the XDG directories for this process.
+#![cfg(unix)]
 
 use hushmic::config::Inference;
 use hushmic::controller::{spawn_chain, Paths, RunMode, SpawnSpec};

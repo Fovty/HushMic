@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The picture of sound: two spectrograms on one time axis, the
 //! microphone above and what apps hear below, newest at the right edge.
 //!

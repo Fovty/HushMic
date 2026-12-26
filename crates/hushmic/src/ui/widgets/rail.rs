@@ -1,8 +1,11 @@
-//! The rail (`.hm-app-rail`): the Mark centred on top, the pages, and
-//! More (Turn off, Quit) at the bottom. Wide (184 px) at the default size;
-//! compact (60 px, icons only) at the minimum size. There is no status pill
-//! (round 3: the pages say what HushMic does); the Mark shows the state
-//! glyph, with a tooltip and an accessible name.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The rail: the Mark centred on top, the pages, and More (Turn off, Quit)
+//! at the bottom. Wide (184 px) at the default size; compact (60 px, icons
+//! only) at the minimum size. There is no status pill (the pages say what
+//! HushMic does); the Mark shows the state glyph, with a tooltip and an
+//! accessible name.
 
 use eframe::egui::{self, pos2, vec2, Id, Rect, Sense, Ui, WidgetInfo, WidgetType};
 
@@ -88,8 +91,8 @@ fn take_focus_id() -> egui::Id {
 }
 
 /// Up and Down move the keyboard between the page rows and stop at the
-/// first and last (UX panel B21: egui's arrows left the list for More and
-/// opened its menu). Enter or Space opens the focused page.
+/// first and last (egui's arrows left the list for More and opened its
+/// menu). Enter or Space opens the focused page.
 fn tab_arrows(ui: &Ui, ids: &[Id]) {
     let Some(at) = ui
         .memory(|m| m.focused())
@@ -205,12 +208,11 @@ impl Rail<'_> {
                 n.clear_toggled();
                 n.set_selected(cur);
             });
-            // the boards light rows at once (no transition)
+            // rows light at once (no transition)
             let hov = if hovered(&r) && !cur { 1.0 } else { 0.0 };
             if cur {
-                // the current page: the filled pill, in both themes (UX
-                // panel round 2, A18; a teal edge in light looked like the
-                // focus ring)
+                // the current page: the filled pill, in both themes (a teal
+                // edge in light looked like the focus ring)
                 selected(&p, row, radius::SM, &pal);
             } else {
                 highlight(&p, row, radius::SM, &pal, hov);
@@ -284,8 +286,8 @@ impl Rail<'_> {
             side_tip(&r, self.more);
         }
         let at = pos2(rect.left() + 12.0, rect.bottom() - 52.0);
-        // the page scrolling behind the menu takes it away (UX panel
-        // round 2, A24): it never floats over content that moved
+        // the page scrolling behind the menu takes it away: it never floats
+        // over content that moved
         if ui.input(|i| i.raw_scroll_delta != egui::Vec2::ZERO) {
             ui.data_mut(|d| d.insert_temp(open_id, false));
         }
@@ -311,8 +313,8 @@ impl Rail<'_> {
 }
 
 /// A rail tooltip: beside the rail, to the right of its row, never over
-/// the row below (UX panel round 2, A24; egui's default sits under the
-/// pointer, over the next icon). Shown with egui's own tooltip timing.
+/// the row below (egui's default sits under the pointer, over the next
+/// icon). Shown with egui's own tooltip timing.
 fn side_tip(r: &egui::Response, text: &str) {
     if !egui::containers::Tooltip::should_show_tooltip(r, false) {
         return;

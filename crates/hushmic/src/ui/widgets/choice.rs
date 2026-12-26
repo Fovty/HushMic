@@ -1,6 +1,9 @@
-//! Radio groups: the segmented control (`.hm-seg`, two to four short
-//! options with a sliding thumb) and the strength picker (`.hm-app-steps`,
-//! four options in one row, or 2 × 2 when a label does not fit its share).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Radio groups: the segmented control (two to four short options with a
+//! sliding thumb) and the strength picker (four options in one row, or 2 × 2
+//! when a label does not fit its share).
 //!
 //! Both are real radio groups: only the selected option is in the Tab
 //! order, the arrow keys move the selection (and the focus with it).
@@ -139,7 +142,7 @@ impl<'a, T: PartialEq + Clone> Segmented<'a, T> {
             take_focus: false,
         }
     }
-    /// Fixed width (the boards' `max-width` / `width`); default: all of it.
+    /// Fixed width; default: all of it.
     pub fn width(mut self, w: f32) -> Self {
         self.width = Some(w);
         self
@@ -270,7 +273,7 @@ impl<'a> Strength<'a> {
     const LEAD_GAP: f32 = 9.0;
 
     /// The dense group's height: as tall as a small button (Files'
-    /// toolbar, `.s3-fx .hm-app-steps`: padding 1, 28 px options).
+    /// toolbar: padding 1, 28 px options).
     pub const DENSE_H: f32 = 32.0;
 
     /// `value` past the last label selects none (a custom strength set from
@@ -325,7 +328,7 @@ impl<'a> Strength<'a> {
         self.dense = true;
         self
     }
-    /// Force the layout (boards' tweak); default: decided by the labels.
+    /// Force the layout; default: decided by the labels.
     pub fn two_by_two(mut self, on: bool) -> Self {
         self.two_by_two = Some(on);
         self

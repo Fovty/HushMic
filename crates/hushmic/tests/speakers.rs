@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The speakers cleaner, offline: its conf, what it reads from the graph,
 //! and its decisions (start, follow the output, the self-default case,
 //! recovery, stop).
@@ -1734,11 +1737,11 @@ fn own_players_move_when_the_default_changes_under_them() {
 fn a_snapshot_asked_before_a_restart_decides_nothing_for_its_apps() {
     use hushmic::speakers::reattach_plan;
     let dac = ["alsa_output.usb-dac"];
-    // A127: an app moved in by a mixer (numbers only, deleted at the stop),
-    // then a restart HushMic makes itself (the inference engine changed).
-    // The look's pw-dump was asked for before the stop: the old sink, the
-    // app still on it. Taken as current it finds nothing to bring back,
-    // and the app stays on the default output for good.
+    // An app moved in by a mixer (numbers only, deleted at the stop), then a
+    // restart HushMic makes itself (the inference engine changed). The
+    // look's pw-dump was asked for before the stop: the old sink, the app
+    // still on it. Taken as current it finds nothing to bring back, and the
+    // app stays on the default output for good.
     let before = Graph::read(&with_serials(true));
     assert_eq!(
         reattach_plan(&[931], &before, &dac, true, true),

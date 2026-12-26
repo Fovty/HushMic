@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The voice hold on the real models: what it must leave alone.
 //!
 //! That it keeps a far voice out is a property of the models on voices

@@ -1,47 +1,55 @@
-//! The pages as screenshot scenes (`ui-shot`, `scripts/ui-parity/`): every
-//! board state, built from the mock daemon states. Live's picture shows a
-//! synthetic take ([`crate::miccheck::demo`]), the same in every shot;
-//! first run's columns are prefilled from the boards' keyboard clip so a
-//! shot matches the board's same state.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The pages as screenshot scenes (`ui-shot`), built from the mock daemon
+//! states. Live's picture and first run's show a synthetic take
+//! ([`crate::miccheck::demo`]), the same in every shot.
 //!
 //! `page/live state=on-no-app apps=none replay=result cols=200` ·
 //! `page/shortcuts state=keys-not-reported` · `page/settings state=no-tray
 //! view=about` · `page/first-run state=first-run-2 mode=bypass` ·
 //! `page/speakers speakers=playing` (`state=off`: HushMic off).
+//!
+//! `platform=windows` draws a state as Windows has it; what only Windows
+//! has are states of their own: `page/live state=win-usb-missing`.
+//! `output=vb-cable` chooses the other way out in any of them.
 
 use eframe::egui;
 
 use super::replay::Preset;
 use super::{Feed, Pages};
 use crate::appstate::mock::{self, Scenario};
-use crate::appstate::{AppState, Mode, Page};
+use crate::appstate::{Action, AppState, Mode, Page, Platform};
+use crate::miccheck::probe::ProbeState;
+use crate::shortcuts::Action as Shortcut;
 use crate::ui::paint::light::LightLayer;
 use crate::ui::shot::{Scene, SceneArgs, SceneDef};
 use crate::window::Link;
+use hushmic_live::proto::{Job, Output, Setup, SetupFault};
 
 pub fn scenes() -> Vec<SceneDef> {
     vec![
         SceneDef {
             name: "page/live",
-            about: "Live: state=<mock scenario> strength=gentle|medium|strong|maximum apps=none|anon|Zoom,OBS_Studio replay=replaying|holding|latched|result|sequential|quiet|loud|silent|changed|unavailable cols=N quit=1 more=1 pick=open mic=default|long",
+            about: "Live: state=<mock scenario> strength=gentle|medium|strong|maximum apps=none|anon|Zoom,OBS_Studio replay=replaying|holding|latched|result|sequential|quiet|loud|silent|changed|unavailable cols=N quit=1 more=1 pick=open mic=default|long output=usb-mic|vb-cable bundled=1 setup=running|declined|wrong|failed",
             make: |a| Box::new(PageScene::new(a, Page::Live)),
         },
         #[cfg(feature = "speakers")]
         SceneDef {
             name: "page/speakers",
-            about: "Speakers: speakers=off|starting|idle|playing|held|unplugged|down|light|is-default|left state=<mock scenario> (no board)",
+            about: "Speakers: speakers=off|starting|idle|playing|held|unplugged|down|light|is-default|left state=<mock scenario>",
             make: |a| Box::new(PageScene::new(a, Page::Speakers)),
         },
-        SceneDef { name: "page/files", about: "Files: state=<App-Files2 state> [around=quit] (App-Files2)", make: |a| Box::new(PageScene::new(a, Page::Files)) },
-        SceneDef { name: "page/shortcuts", about: "Shortcuts: state=<mock scenario> (App-Shortcuts)", make: |a| Box::new(PageScene::new(a, Page::Shortcuts)) },
+        SceneDef { name: "page/files", about: "Files: state=<a state of files/demo.rs> [around=quit]", make: |a| Box::new(PageScene::new(a, Page::Files)) },
+        SceneDef { name: "page/shortcuts", about: "Shortcuts: state=<mock scenario> record=toggle-mute|… tried=Ctrl+Alt+B", make: |a| Box::new(PageScene::new(a, Page::Shortcuts)) },
         SceneDef {
             name: "page/settings",
-            about: "Settings: state=<mock scenario> view=top|about|files files=next|folder|flatpak|flatpak-unset (App-Settings; App-Files around: Settings › Files)",
+            about: "Settings: state=<mock scenario> view=top|about|files files=next|folder|flatpak|flatpak-unset",
             make: |a| Box::new(PageScene::new(a, Page::Settings)),
         },
         SceneDef {
             name: "page/first-run",
-            about: "First run: state=first-run-1|2|3|… mode=filtering|bypass|muted|off cols=N (App-FirstRun)",
+            about: "First run: state=first-run-1|2|3|… mode=filtering|bypass|muted|off cols=N heard=denied|busy output=… bundled=1 setup=… as Live",
             make: |a| Box::new(PageScene::new(a, Page::FirstRun)),
         },
     ]
@@ -60,10 +68,32 @@ fn scenario(a: &SceneArgs, page: Page) -> (AppState, Option<Preset>) {
         _ => "on-in-call",
     });
     let mut s = mock::state(Scenario::parse(word).unwrap_or(Scenario::OnInCall));
-    // Live's last 10 seconds and the level, as App-Live2's state picks them
+    if a.get("platform") == Some("windows") && s.daemon.platform != Platform::Windows {
+        s = mock::on_windows(s);
+    }
+    // output=usb-mic|vb-cable: the way out that is chosen
+    if let Some(way) = a.get("output").and_then(Output::parse) {
+        mock::apply(&mut s, &Action::SetOutput(way));
+    }
+    // bundled=1: VB-CABLE's setup came with HushMic
+    if a.flag("bundled") {
+        s.outputs.cable_bundled = true;
+    }
+    // setup=running|declined|wrong|failed: the setup of the way out runs, or
+    // how the last one ended
+    let (job, output) = (Job::Install, s.outputs.chosen);
+    let ended = |why| Setup::Failed { job, output, why };
+    match a.get("setup") {
+        Some("running") => s.outputs.setup = Setup::Running { job, output },
+        Some("declined") => s.outputs.setup = ended(SetupFault::Declined),
+        Some("wrong") => s.outputs.setup = ended(SetupFault::Wrong),
+        Some("failed") => s.outputs.setup = ended(SetupFault::Failed),
+        _ => {}
+    }
+    // replay=…: a state of Live's last 10 seconds, or of the level
     let preset = a.get("replay").and_then(Preset::parse);
-    // who records HushMic (App-Live2's `apps`): names ("_" for a space),
-    // "anon" (one app with no name) or "none"
+    // who records HushMic: names ("_" for a space), "anon" (one app with
+    // no name) or "none"
     match a.get("apps") {
         Some("none") => s.apps.using.clear(),
         Some("anon") => {
@@ -148,11 +178,11 @@ fn scenario(a: &SceneArgs, page: Page) -> (AppState, Option<Preset>) {
             }
         }
     }
-    // not on the boards (appux §9): the chain keeps restarting
+    // the chain keeps restarting
     if a.get("flapping").is_some() {
         s.engine.flapping = true;
     }
-    // App-Files "around: Settings › Files": where Save puts cleaned files
+    // Settings › Files: where Save puts cleaned files
     match a.get("files") {
         Some("folder") => s.files.folder = Some("/home/you/Recordings/Cleaned".into()),
         Some("flatpak") => {
@@ -162,7 +192,7 @@ fn scenario(a: &SceneArgs, page: Page) -> (AppState, Option<Preset>) {
         Some("flatpak-unset") => s.files.needs_folder = true,
         _ => {}
     }
-    // App-Files "around: Quit while cleaning": two files the question stops
+    // Quit while files clean: two files the question stops
     if a.get("around") == Some("quit") {
         use crate::appstate::{FileJob, JobState};
         s.files.ask_quit = true;
@@ -206,11 +236,10 @@ impl Scene for PageScene {
             if a.get("launch").is_none() {
                 p.no_launch();
             }
-            let (_, preset) = scenario(a, page);
+            let (state, preset) = scenario(a, page);
             p.live.replay.preset = preset;
             if page == Page::Files {
-                // board-shot captures 3 s after the page loaded, about
-                // 3.3 s into the state
+                // secs=N: this far into the state (3.3 s)
                 let state = a.get("state").unwrap_or("empty").to_owned();
                 p.files.preset = Some((state, f64::from(a.num("secs", 3.3))));
             }
@@ -226,6 +255,20 @@ impl Scene for PageScene {
             }
             if a.get("view") == Some("files") {
                 p.settings_on_files();
+            }
+            // heard=denied|busy: step 1 found that out by itself
+            match a.get("heard") {
+                Some("denied") => p.first_run.pose_heard(ProbeState::Denied),
+                Some("busy") => p.first_run.pose_heard(ProbeState::Busy),
+                _ => {}
+            }
+            // record=toggle-mute: that row waits for its keys, tried=Ctrl+Alt+B
+            // after those were pressed
+            let row = Shortcut::ALL
+                .iter()
+                .find(|x| a.get("record") == Some(x.id()));
+            if let Some(row) = row {
+                p.settings.pose_keys(&state, *row, a.get("tried"));
             }
             p.prefill(cols);
             p.set_diagnostics(String::new);

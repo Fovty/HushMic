@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The optional tray handle. `--headless` / `tray = false` runs with
 //! `Disabled`; a missing StatusNotifierWatcher leaves `Pending` and the
 //! main loop retries on ticks. Every `update` site in main.rs keeps its
@@ -27,6 +30,10 @@ impl TrayLink {
     pub fn wants_retry(&self) -> bool {
         matches!(self, TrayLink::Pending)
     }
+    /// An icon is wanted this run, whether it is there or not.
+    pub fn is_wanted(&self) -> bool {
+        !matches!(self, TrayLink::Disabled)
+    }
 }
 
 /// One registration attempt. Inside a Flatpak the session-bus proxy only
@@ -55,6 +62,8 @@ mod tests {
         assert!(!ran);
         assert!(TrayLink::Pending.wants_retry());
         assert!(!TrayLink::Disabled.wants_retry());
+        assert!(TrayLink::Pending.is_wanted());
+        assert!(!TrayLink::Disabled.is_wanted());
         assert!(!TrayLink::Disabled.is_sni());
     }
 }

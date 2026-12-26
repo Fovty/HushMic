@@ -1,14 +1,20 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Playing a file: the mix of the cache and the original at the strength,
 //! waiting at the end of the cleaned part until the pass is far enough
 //! ahead, the hold playing the original past it, seeks landing on the
-//! frame, and the feeder putting exactly that through `pw-cat` (a script
-//! here that keeps what it is fed).
+//! frame, and on Linux the feeder putting exactly that through `pw-cat` (a
+//! script here that keeps what it is fed).
 
 use hushmic::appstate::{FileJob, JobState};
 use hushmic::files::cache::Cache;
 use hushmic::files::decode::Decoder;
-use hushmic::files::player::{FilePlayer, FileSource};
+#[cfg(unix)]
+use hushmic::files::player::FilePlayer;
+use hushmic::files::player::FileSource;
 use hushmic::files::resample::Converter;
+#[cfg(unix)]
 use hushmic::miccheck::player::PlayerState;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -191,6 +197,7 @@ fn a_seek_lands_on_the_frame_in_a_resampled_file() {
 }
 
 /// `pw-cat` that keeps what it is fed (first on PATH, set once).
+#[cfg(unix)]
 fn fake_pw_cat() -> PathBuf {
     static ONCE: std::sync::Once = std::sync::Once::new();
     let dir = std::env::temp_dir().join(format!("hushmic-play-{}-bin", std::process::id()));
@@ -220,6 +227,7 @@ fn fake_pw_cat() -> PathBuf {
     dir
 }
 
+#[cfg(unix)]
 #[test]
 fn the_feeder_puts_the_mix_through_pw_cat_and_ends() {
     let bin = fake_pw_cat();

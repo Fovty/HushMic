@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Dev probe (feature `native`): load time and full Denoiser hop cost
 //! (STFT + model + iSTFT) per engine — ONNX and native — for both models.
 //! Rounds rotate the engine order so drift (thermal, neighbours) spreads

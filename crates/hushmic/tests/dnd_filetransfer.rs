@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A drop into the Flatpak: the FileTransfer portal's key traded for the
 //! paths the sandbox can open, against a fake portal on a PRIVATE session
 //! bus (a key it knows, one it does not, and an empty one; and the same
@@ -5,6 +8,7 @@
 //! the drop gives up at its cap, and the clipboard's device (whose thread
 //! paste waits on too) goes on meanwhile. Self-skips without
 //! `dbus-daemon`. Single #[test]: the bus address is process-global.
+#![cfg(unix)]
 
 mod common;
 

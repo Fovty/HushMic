@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The engine tap for Mic check: the raw and the clean audio of the same
-//! engine hops, in one ring that exists only while the Mic check page is
-//! visible.
+//! engine hops, in one ring that exists only while the app listens.
 //!
 //! Who does what:
 //! 1. The window creates the ring file next to the meter ([`request_path`]),
@@ -159,9 +161,35 @@ impl TapRing {
     /// Window side: publish a tap request for the chain whose meter file is
     /// `meter` (see the module docs).
     pub fn request(meter: &Path) -> io::Result<TapRing> {
+        let region = TapRing::publish(&request_path(meter))?;
+        Ok(TapRing { region })
+    }
+
+    /// The header of a request, the magic last: before it the ring is none.
+    fn write_header(r: &Region) {
+        r.u32(OFF_VERSION).store(VERSION, Ordering::Relaxed);
+        r.u32(OFF_CHANNELS).store(CHANNELS, Ordering::Relaxed);
+        r.u64(OFF_CAPACITY).store(CAPACITY, Ordering::Relaxed);
+        r.u32(OFF_RATE).store(RATE, Ordering::Relaxed);
+        r.u64(OFF_HEARTBEAT)
+            .store(monotonic_ms(), Ordering::Relaxed);
+        r.u64(OFF_MAGIC).store(MAGIC, Ordering::Release);
+    }
+
+    /// A section has one name from the start: a plugin that looks before the
+    /// magic is written looks again at its next poll. One of this name is a
+    /// request nobody has mapped yet.
+    #[cfg(windows)]
+    fn publish(final_path: &Path) -> io::Result<Region> {
+        let region = Region::create_new(final_path, SIZE)?;
+        TapRing::write_header(&region);
+        Ok(region)
+    }
+
+    #[cfg(unix)]
+    fn publish(final_path: &Path) -> io::Result<Region> {
         use std::sync::atomic::AtomicU32;
         static N: AtomicU32 = AtomicU32::new(0);
-        let final_path = request_path(meter);
         let mut tmp = OsString::from(final_path.as_os_str());
         tmp.push(format!(
             "-new-{}-{}",
@@ -171,19 +199,12 @@ impl TapRing {
         let tmp = PathBuf::from(tmp);
         let _ = std::fs::remove_file(&tmp);
         let region = Region::create_new(&tmp, SIZE)?;
-        let r = &region;
-        r.u32(OFF_VERSION).store(VERSION, Ordering::Relaxed);
-        r.u32(OFF_CHANNELS).store(CHANNELS, Ordering::Relaxed);
-        r.u64(OFF_CAPACITY).store(CAPACITY, Ordering::Relaxed);
-        r.u32(OFF_RATE).store(RATE, Ordering::Relaxed);
-        r.u64(OFF_HEARTBEAT)
-            .store(monotonic_ms(), Ordering::Relaxed);
-        r.u64(OFF_MAGIC).store(MAGIC, Ordering::Release);
-        if let Err(e) = std::fs::rename(&tmp, &final_path) {
+        TapRing::write_header(&region);
+        if let Err(e) = std::fs::rename(&tmp, final_path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        Ok(TapRing { region })
+        Ok(region)
     }
 
     /// Plugin side: map a request at `path` read-write. Refuses anything
@@ -214,11 +235,17 @@ impl TapRing {
         self.validate()?;
         let r = &self.region;
         if r.u32(OFF_MAPPED).load(Ordering::Acquire) != MAPPED_WAITING {
+            // A section keeps its name until the window has let go of it
+            // too: this one was served, so nobody is asking.
+            #[cfg(windows)]
+            return Err(io::ErrorKind::NotFound.into());
+            #[cfg(unix)]
             return Err(invalid("already taken"));
         }
         if self.wants_release(monotonic_ms()) {
             return Err(invalid("stale or closed"));
         }
+        #[cfg(unix)]
         if self.region.links()? != 1 {
             return Err(invalid("more than one name"));
         }
@@ -226,8 +253,12 @@ impl TapRing {
     }
 
     /// Plugin side, after removing the request's name: no other name
-    /// keeps the ring on any filesystem.
+    /// keeps the ring on any filesystem. (A section on Windows never is a
+    /// file.)
     pub fn nameless(&self) -> bool {
+        #[cfg(windows)]
+        return true;
+        #[cfg(unix)]
         self.region.links().is_ok_and(|n| n == 0)
     }
 
@@ -477,6 +508,7 @@ mod tests {
         assert_eq!(window.state(), TapState::Waiting);
         assert!(window.is_at(&request_path(&meter)));
         // Nothing else is left in the directory (the temp name was renamed).
+        #[cfg(unix)]
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
         let plugin = TapRing::attach(&request_path(&meter)).unwrap();
         assert!(
@@ -484,6 +516,7 @@ mod tests {
             "not yet taken"
         );
         plugin.mark_mapped(5, LAG);
+        #[cfg(unix)]
         assert!(!plugin.nameless());
         assert!(plugin.unlink_if_at(&request_path(&meter)));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "no name left");
@@ -511,6 +544,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A section keeps its name until the window has let go too: a plugin
+    /// that looks again in between finds nothing new, and the name is free
+    /// for the window's next request as soon as it has seen the ring mapped.
+    #[cfg(windows)]
+    #[test]
+    fn a_served_request_is_not_served_twice() {
+        let d = testdir::new("tap-twice");
+        let meter = d.join("meter");
+        let path = request_path(&meter);
+        let (window, plugin) = pair_up(&meter);
+        let e = TapRing::attach(&path).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(TapRing::request(&meter).is_err(), "still named");
+        assert!(window.unlink_if_at(&path));
+        let again = TapRing::request(&meter).unwrap();
+        assert_eq!(again.state(), TapState::Waiting);
+        let mut cur = TapCursor::default();
+        feed(&plugin, &mut cur, 0, 10);
+        assert_eq!(window.head().write_frames, 4800, "the first ring lives on");
+        assert_eq!(again.head().write_frames, 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn malformed_or_stale_requests_are_refused() {
         let d = testdir::new("tap-bad");
@@ -534,27 +590,35 @@ mod tests {
         poke(OFF_CLOSED, 1, false);
         poke(OFF_HEARTBEAT, 0, true);
         poke(OFF_MAPPED, MAPPED_YES as u64, false);
-        // A second name would outlive the plugin's unlink.
-        let w = TapRing::request(&meter).unwrap();
-        std::fs::hard_link(&path, d.join("copy")).unwrap();
-        assert!(TapRing::attach(&path).is_err(), "two names");
-        std::fs::remove_file(d.join("copy")).unwrap();
-        drop(w);
+        #[cfg(unix)]
+        only_one_private_name(&d, &meter, &path);
         // A good request still attaches.
         let _w = TapRing::request(&meter).unwrap();
         assert!(TapRing::attach(&path).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    fn only_one_private_name(d: &Path, meter: &Path, path: &Path) {
+        // A second name would outlive the plugin's unlink.
+        let w = TapRing::request(meter).unwrap();
+        std::fs::hard_link(path, d.join("copy")).unwrap();
+        assert!(TapRing::attach(path).is_err(), "two names");
+        std::fs::remove_file(d.join("copy")).unwrap();
+        drop(w);
+        let _w = TapRing::request(meter).unwrap();
         // Wrong size, world-readable, symlink.
-        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
         f.set_len(SIZE as u64 - 4).unwrap();
-        assert!(TapRing::attach(&path).is_err());
+        assert!(TapRing::attach(path).is_err());
         f.set_len(SIZE as u64).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-        assert!(TapRing::attach(&path).is_err());
-        std::fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(d.join("elsewhere"), &path).unwrap();
-        assert!(TapRing::attach(&path).is_err());
-        let _ = std::fs::remove_dir_all(&d);
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(TapRing::attach(path).is_err());
+        std::fs::remove_file(path).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere"), path).unwrap();
+        assert!(TapRing::attach(path).is_err());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

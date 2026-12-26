@@ -13,25 +13,64 @@ crate-type = ["cdylib", "rlib"]   # cdylib for the LADSPA .so; rlib for the test
 # engine runs is still decided per model at load time, with ONNX as the
 # fallback. `--no-default-features` builds an ONNX-only plugin.
 default = ["native"]
-native = ["hushmic-denoiser/native"]
+native = ["hushmic-engine/native"]
 
-[dependencies]
+# The PipeWire side of the engine: on Windows the crate is empty (see lib.rs).
+[target.'cfg(unix)'.dependencies]
 ladspa = "0.3.4"
 hushmic-denoiser = { path = "../hushmic-denoiser", version = "1.1.0" }
+hushmic-engine = { path = "../hushmic-engine", default-features = false }
 hushmic-shm = { path = "../hushmic-shm" }
-rtrb = "0.4.0"
 libc = "0.2"
 
 [dev-dependencies]
 claxon = "0.4" # FLAC decode for the committed public parity fixture
+
+# Every test and the example ask for a feature of libc, which this crate has on
+# Unix only: that is how cargo leaves them out on Windows.
 
 # Self-exec harness: the model paths and the ONNX Runtime commit are
 # process-global, so each host case runs in its own subprocess.
 [[test]]
 name = "host_light_model"
 harness = false
+required-features = ["libc/std"]
 
 # Self-exec too: the control file is mapped once per process.
 [[test]]
 name = "control_file"
 harness = false
+required-features = ["libc/std"]
+
+[[test]]
+name = "adaptive_models"
+required-features = ["libc/std"]
+
+[[test]]
+name = "descriptor"
+required-features = ["libc/std"]
+
+[[test]]
+name = "engine_view"
+required-features = ["libc/std"]
+
+[[test]]
+name = "latency_pin"
+required-features = ["libc/std"]
+
+[[test]]
+name = "mute_gate"
+required-features = ["libc/std"]
+
+[[test]]
+name = "worker_alloc"
+required-features = ["libc/std"]
+
+[[test]]
+name = "worker_async"
+required-features = ["libc/std"]
+
+# It chooses between the engines, so it needs both.
+[[example]]
+name = "ladder_gap"
+required-features = ["libc/std", "native"]

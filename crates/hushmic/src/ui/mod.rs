@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The HushMic window's design system in egui: tokens, fonts, painted icons,
 //! widgets, the Live / take painters and the light layer.
 //!
@@ -11,7 +14,10 @@ pub mod fonts;
 pub mod gallery;
 pub mod icons;
 pub mod licenses;
+#[cfg(any(not(windows), test))]
 mod licenses_crates;
+#[cfg(any(windows, test))]
+mod licenses_crates_windows;
 pub mod motion;
 pub mod paint;
 pub mod replica;
@@ -174,21 +180,35 @@ pub fn keyboard_focus(ctx: &egui::Context, id: egui::Id) {
     set_focus_visible(ctx, true);
 }
 
-/// Call at the end of every frame: the arrows never move keyboard focus
-/// from one control to another across the window (UX panel B21). egui
-/// moves it to the nearest control in the arrow's direction, out of any
-/// group: Down from the last tab opened More, Down from Continue landed
-/// on Skip. Groups and lists move their own focus with the arrows; Tab
-/// moves between controls.
+/// Call at the end of every frame, with everything drawn.
+///
+/// The arrows never move keyboard focus from one control to another across
+/// the window. egui moves it to the nearest control in the arrow's
+/// direction, out of any group: Down from the last tab opened More, Down
+/// from Continue landed on Skip. Groups and lists move their own focus with
+/// the arrows; Tab moves between controls.
+///
+/// And no control has the focus that this frame didn't draw (it had it
+/// before a minimise, say, and is gone since). egui lets a new focus stand
+/// for a frame without its control. The tree for screen readers names it
+/// all the same, and AccessKit ends the program over a focus its tree
+/// doesn't hold.
 pub fn end_frame(ctx: &egui::Context) {
-    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    let drawn = |id: &egui::Id| ctx.viewport(|v| v.this_pass.used_ids.contains_key(id));
+    let gone = ctx.memory(|m| m.focused()).filter(|id| !drawn(id));
+    ctx.memory_mut(|m| {
+        m.move_focus(egui::FocusDirection::None);
+        if let Some(id) = gone {
+            m.surrender_focus(id);
+        }
+    });
 }
 
 /// A held Enter or Space after its first press: the keyboard's auto-repeat.
 /// egui counts these as presses (a focused control clicks on each one), so
-/// [`begin_frame`] drops them before anything reads the keys (UX panel A31:
-/// a held Space flipped Mute 31 times in 2 s, a held Enter on Save opened 25
-/// file managers). The arrows, Tab and the rest keep repeating.
+/// [`begin_frame`] drops them before anything reads the keys (a held Space
+/// flipped Mute 31 times in 2 s, a held Enter on Save opened 25 file
+/// managers). The arrows, Tab and the rest keep repeating.
 pub fn activation_repeat(e: &egui::Event) -> bool {
     matches!(
         e,
@@ -284,7 +304,7 @@ pub fn style(pal: &Palette) -> egui::Style {
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.line_strong);
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     // Text weight as the browser sets it (Skia's grayscale text): measured
-    // against the boards, light text on black matches at coverage^0.85,
+    // against Chrome, light text on black matches at coverage^0.85,
     // dark text on white at plain coverage (egui's own dark default draws
     // text visibly bolder).
     v.text_alpha_from_coverage = if pal.is_dark() {
@@ -297,15 +317,15 @@ pub fn style(pal: &Palette) -> egui::Style {
         visuals: v,
         ..Default::default()
     };
-    // The boards space everything explicitly; nothing is added between items.
+    // The pages space everything explicitly; nothing is added between items.
     s.spacing.item_spacing = egui::vec2(0.0, 0.0);
     s.spacing.button_padding = egui::vec2(0.0, 0.0);
     s.spacing.window_margin = egui::Margin::ZERO;
     s.spacing.menu_margin = egui::Margin::same(6);
     s.spacing.interact_size = egui::vec2(32.0, 32.0);
-    // Round 3: whatever scrolls shows its bar at rest (a thin handle in the
-    // gutter), widening under the pointer; it floats in the page's side
-    // padding, never over the column.
+    // Whatever scrolls shows its bar at rest (a thin handle in the gutter),
+    // widening under the pointer; it floats in the page's side padding,
+    // never over the column.
     s.spacing.scroll = egui::style::ScrollStyle {
         floating_width: 4.0,
         dormant_background_opacity: 0.0,

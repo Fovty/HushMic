@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 """Bake a font's GPOS pair kerning into a legacy `kern` table for egui.
 
 egui (ab_glyph) reads only the old `kern` table; Geist keeps its kerning in

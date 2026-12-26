@@ -1,0 +1,3 @@
+# The same bytes on every system: checksums, golden files and shell scripts
+# depend on them.
+* -text

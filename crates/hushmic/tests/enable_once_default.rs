@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! `hushmic --enable-once` takes the system default even when the chain's
 //! node shows up later than enable()'s bounded wait (a busy machine): that
 //! mode has no watchdog tick to finish the takeover, so it must finish it
@@ -5,6 +8,7 @@
 //! lists `hushmic_source` only once the test says so, and pw-metadata
 //! keeps the default source in a file. Its own test binary: it runs the
 //! real executable against a scratch HOME, XDG dirs and PATH.
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

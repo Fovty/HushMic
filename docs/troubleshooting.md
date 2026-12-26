@@ -2,6 +2,8 @@
 
 Start with `hushmic --doctor`, or **Copy diagnostics** in Settings › About (Live shows the same button while the HushMic microphone is down). The report lists versions, install paths and assets, the PipeWire version and default source, the capture devices by name, the current settings, latency and quantum facts, and the last lines of the filter-chain log. It contains no audio. Read it over before pasting it into an [issue](https://github.com/Fovty/hushmic/issues) and add what you expected and what happened.
 
+For Windows see [the last part of this page](#windows); the parts before it are about Linux. On Windows the report says how the HushMic microphone's driver and VB-CABLE stand, in place of the PipeWire facts.
+
 ## No tray icon
 
 GNOME has no tray of its own; install the *AppIndicator and KStatusNotifierItem Support* extension. HushMic runs without a tray and keeps trying to register the icon; launching it again opens the window, `hushmic status` shows what it is doing and `hushmic --headless` is the intended mode for tray-less setups. Cinnamon's tray sometimes appears a few seconds after login; HushMic waits for it.
@@ -71,3 +73,33 @@ An app's sound must never go into your microphone. Some setups name an output by
 ## Ubuntu 22.04
 
 PipeWire 0.3.48 is supported by the native packages, with three limits: Live's replay can say it needs a newer PipeWire (`hushmic miccheck` runs an audio-only test instead), the Flatpak does not work there, and an app that records HushMic because you picked it by number (a tool started with `--target` and a number) stays on the microphone without noise suppression after you turn HushMic off and on: pick HushMic again for it. Moving it back by number would make WirePlumber 0.4.8 save HushMic as the microphone of every app of its kind. The apt conflict at install time is covered in [install.md](install.md#ubuntu-2204).
+
+## <a name="windows"></a>Windows (beta)
+
+**My app does not list HushMic.** Open HushMic. If its microphone isn't installed or HushMic is turned off, Live says so and has the button for it. Some apps read the list of microphones only when they start: restart the app. In the list it is called **Microphone (HushMic)**, or with VB-CABLE **CABLE Output (VB-Audio Virtual Cable)**.
+
+**The others still hear the noise.** The app still uses your own microphone. Choose **Microphone (HushMic)** in the app's audio settings. **Replay 10 s** on Live lets you hear what HushMic sends. `hushmic status` names such an app after `direct:`.
+
+**The HushMic microphone can't be installed, or it doesn't work.** Restart Windows and try again. If that doesn't help, use [VB-CABLE](usage.md#vb-cable) instead, and please open an [issue](https://github.com/Fovty/hushmic/issues/new/choose) with the report from **Copy diagnostics** in Settings › About (or `hushmic --doctor`). It has the end of the driver's log (`C:\Windows\Logs\HushMic\driver.log`).
+
+**The HushMic microphone is switched off in Windows.** Open **Microphone (HushMic)** in Windows under Settings › System › Sound › All sound devices and choose **Allow**. Windows lists it only while HushMic runs and is on.
+
+**Windows doesn't let HushMic use the microphone.** Turn on **Microphone access**, **Let apps access your microphone** and **Let desktop apps access your microphone** in Windows under Settings › Privacy & security › Microphone.
+
+**Another app has taken the microphone, or VB-CABLE, for itself.** Windows lets a program use a sound device alone. Close that program (Live names it where Windows says who it is), or choose another device in it. HushMic goes on by itself.
+
+**My voice sounds thin, or words are missing.** Windows and some drivers clean the microphone themselves before HushMic does. Turn on **Take the microphone without Windows' effects** in Settings.
+
+**HushMic's window stays black, shows garbage or closes at once.** That is the graphics driver. Update it, or set the environment variable `HUSHMIC_UI_RENDERER` to `software` and restart HushMic: it then draws its window without the driver, as it does on computers that have none for OpenGL (many virtual machines and remote desktops).
+
+**With VB-CABLE, the others hear me twice when I share my screen, or although I'm muted.** VB-CABLE is not HushMic's alone at that moment, so a screen shared with sound carries your voice too. **Settings › Microphone for your apps** says why: another program plays into VB-CABLE, or Windows does not let HushMic have it for itself (Settings › System › Sound › More sound settings › CABLE Input › Properties › Advanced: turn on **Allow applications to take exclusive control of this device**). It is also so while **Leave VB-CABLE open to other sounds** is on. With the HushMic microphone it can't happen.
+
+**I hear nothing from the computer since I installed VB-CABLE.** Windows may have made it the default output: all sound then goes into the cable instead of your speakers, and into your call. Choose your speakers again in Windows under Settings › System › Sound. HushMic does that itself when it runs while VB-CABLE is installed.
+
+**VB-CABLE is installed, but HushMic does not find it.** Restart Windows. If that does not help, look at the report from **Copy diagnostics** in Settings › About: it says how VB-CABLE stands.
+
+**Setup says that HushMic is still running.** HushMic does not answer, or a command of it runs in a terminal. With **OK** Setup ends both: let `hushmic clean` finish first. If another program uses HushMic's files, it is mostly a virus scanner or a backup that reads them: wait a moment, then choose **Retry**.
+
+**HushMic is gone, without a word.** After a crash there is a note `crash-….txt` in `%LOCALAPPDATA%\HushMic\logs`. Attach it to your [issue](https://github.com/Fovty/hushmic/issues/new/choose), together with the report from **Copy diagnostics** in Settings › About.
+
+What the setup and Windows say before the first install is in [install.md](install.md#what-windows-says-before-it-starts).

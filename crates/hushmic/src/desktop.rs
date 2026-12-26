@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The desktop's look: whether it prefers a light or dark style, and
 //! whether it asks for less motion. Read by the daemon from the settings
 //! portal (`org.freedesktop.portal.Settings`) and followed through its

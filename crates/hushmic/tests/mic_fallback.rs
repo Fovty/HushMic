@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A mic-recovery fallback through the real `Controller::enable`, with
 //! stand-in PipeWire tools: every start follows the default while the
 //! fallback holds, whatever the device list says (unreadable, or stale and
 //! still listing the vanished mic), until something deliberate ends it.
 //! Its own test binary: it points PATH, HOME and the XDG dirs at a scratch
 //! directory.
+#![cfg(unix)]
 
 use hushmic::config::Config;
 use hushmic::controller::{Controller, Paths};

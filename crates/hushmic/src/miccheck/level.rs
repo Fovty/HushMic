@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The level advice under the timeline: is the microphone too quiet, too
 //! loud, silent, or fine? Judged per 50 ms column on the raw side, over
 //! speech only.
@@ -14,11 +17,11 @@
 //! side keeps noise as well and only the dynamics decide: steady noise is
 //! never mistaken for a voice.
 //!
-//! Thresholds follow the parked A/B rework's calibration (its "active
-//! speech level" floor of -42 dBFS is about -36 dBFS for the loud tenth of
-//! speech used here) and the design's band (speech should reach into
-//! -27..-12 dBFS RMS). A verdict holds until the evidence moves past a
-//! hysteresis margin, and lapses to waiting after 30 s without speech.
+//! Thresholds: an active speech level of -42 dBFS as the floor, which is
+//! about -36 dBFS for the loud tenth of speech used here, and the design's
+//! band (speech should reach into -27..-12 dBFS RMS). A verdict holds until
+//! the evidence moves past a hysteresis margin, and lapses to waiting after
+//! 30 s without speech.
 
 use super::take::ColumnStats;
 use super::types::{Engine, Level, LevelVerdict};

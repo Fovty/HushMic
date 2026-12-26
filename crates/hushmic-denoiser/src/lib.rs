@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Real-time DPDFNet noise suppression for voice, as used by
 //! [HushMic](https://github.com/Fovty/HushMic): 48 kHz mono frames in,
 //! cleaned frames out. CPU-only, no network access, `Send` types for the
@@ -43,7 +46,7 @@ pub use denoiser::Denoiser;
 pub use error::Error;
 pub use mode::{GainRamp, Mode, MUTE_RAMP_SAMPLES};
 #[cfg(feature = "native")]
-pub use native::{Engine, Inference};
+pub use native::{native_supported, Engine, Inference};
 #[cfg(feature = "load-dynamic")]
 pub use runtime::{init_runtime, RuntimeInit};
 pub use stream::StreamDenoiser;

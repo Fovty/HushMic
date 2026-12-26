@@ -1,8 +1,11 @@
-//! The engine meter (M2): per 10 ms hop, the level of the raw microphone
-//! going into the engine and of what leaves it, published by the plugin's
-//! DSP worker into shared memory that the app maps read-only. The ring
-//! holds about 41 s, so a window that opens mid-call can draw the recent
-//! past at once ([`MeterReader::rewind`]).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The engine meter: per 10 ms hop, the level of the raw microphone going
+//! into the engine and of what leaves it, published by the plugin's DSP
+//! worker into shared memory that the app maps read-only. The ring holds
+//! about 41 s, so a window that opens mid-call can draw the recent past at
+//! once ([`MeterReader::rewind`]).
 //!
 //! Layout v2 (little endian, every field naturally aligned): a header
 //! page, then the ring of `slots` x 32 bytes from offset 4096.
@@ -50,8 +53,8 @@ use std::sync::atomic::{fence, Ordering};
 
 pub const MAGIC: u64 = u64::from_le_bytes(*b"HMMETER\0");
 pub const VERSION: u32 = 2;
-/// Hops kept: 41 s of history for a window that opens mid-call (a
-/// 1920 px Live picture needs about 16 s, an ultrawide one more).
+/// Hops kept: 41 s. The window judges the microphone's level from them,
+/// also when it opens in the middle of a call.
 pub const SLOTS: usize = 4096;
 pub const SLOT_BYTES: usize = 32;
 pub const HEADER_BYTES: usize = 64;
@@ -655,8 +658,7 @@ mod tests {
     fn malformed_files_are_never_trusted() {
         let d = testdir::new("meter-bad");
         let p = d.join("meter");
-        let w = MeterWriter::create(&p, 1, 5).unwrap();
-        drop(w);
+        let _w = MeterWriter::create(&p, 1, 5).unwrap();
         let poke = |off: usize, val: u32| {
             let r = Region::open(&p, SIZE, true).unwrap();
             let old = r.u32(off).swap(val, Ordering::Relaxed);
@@ -673,13 +675,16 @@ mod tests {
         poke(OFF_RATE, 44_100);
         poke(OFF_LAG, 99);
         // Wrong size.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&p)
-            .unwrap()
-            .set_len(2 * SIZE as u64)
-            .unwrap();
-        assert!(MeterReader::open(&p).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_len(2 * SIZE as u64)
+                .unwrap();
+            assert!(MeterReader::open(&p).is_err());
+        }
         assert!(MeterReader::open(&d.join("missing")).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -758,8 +763,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// A v1 file, as a plugin from before the ring grew writes it.
-    fn write_v1(p: &Path, hops: u64) {
+    /// A v1 file, as a plugin from before the ring grew writes it (kept
+    /// while the result lives: a section on Windows has no other owner).
+    fn write_v1(p: &Path, hops: u64) -> Region {
         let r = Region::create_new(p, PAGE).unwrap();
         r.u32(OFF_VERSION).store(1, Ordering::Relaxed);
         r.u32(OFF_SLOTS).store(120, Ordering::Relaxed);
@@ -776,13 +782,14 @@ mod tests {
         }
         r.u64(OFF_HOPS).store(hops, Ordering::Relaxed);
         r.u64(OFF_MAGIC).store(MAGIC, Ordering::Release);
+        r
     }
 
     #[test]
     fn a_first_layout_file_is_still_read() {
         let d = testdir::new("meter-v1");
         let p = d.join("meter");
-        write_v1(&p, 300);
+        let _v1 = write_v1(&p, 300);
         let mut r = MeterReader::open(&p).unwrap();
         assert_eq!((r.version(), r.slots(), r.instance()), (1, 120, 77));
         assert_eq!(r.rewind(1_000), 120 - REWIND_MARGIN);
@@ -794,11 +801,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// (A section on Windows cannot be replaced; its names are one per
+    /// engine process.)
+    #[cfg(unix)]
     #[test]
     fn a_writer_replaces_a_file_of_another_size_instead_of_resizing_it() {
         let d = testdir::new("meter-replace");
         let p = d.join("meter");
-        write_v1(&p, 10);
+        drop(write_v1(&p, 10));
         let old = MeterReader::open(&p).unwrap();
         let mut w = MeterWriter::create(&p, 5, 0).unwrap();
         // The old mapping is a file of its own now, whole and readable.
@@ -901,8 +911,8 @@ mod tests {
             "the reader kept up at all ({accepted} of {total})"
         );
         // Whether a stall overran the ring depends on the scheduler (a
-        // throttled CI pod freezes the writer too); the wrap itself is pinned
-        // by a_stalled_reader_loses_the_overwritten_hops_only.
+        // throttled CI runner freezes the writer too); the wrap itself is
+        // pinned by a_stalled_reader_loses_the_overwritten_hops_only.
         let _ = lost;
         let _ = std::fs::remove_dir_all(&d);
     }

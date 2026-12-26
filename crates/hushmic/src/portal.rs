@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Minimal XDG Desktop Portal client: the Background portal's autostart
 //! request — the only host-visible autostart channel from inside a Flatpak
 //! (a `.desktop` written to the sandbox's own `~/.config/autostart` is
@@ -35,7 +38,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Queue an autostart request to the portal worker; never blocks. The
 /// worker logs failures and surfaces a definitive denial as a notification
-/// (the tray checkbox already reflects the user's intent from config — a
+/// (the switch in Settings already shows the user's intent from config — a
 /// denial is the one case where intent and reality diverge).
 ///
 /// A request queued moments before the process exits can die with the

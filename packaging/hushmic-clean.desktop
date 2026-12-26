@@ -1,7 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Clean with HushMic
+Name[de]=Mit HushMic bereinigen
 Comment=Remove background noise from recordings
+Comment[de]=Hintergrundgeräusche aus Aufnahmen entfernen
 # Only in "Open with": the files go onto the Files page of the running
 # HushMic (started if it is not).
 Exec=hushmic open-files %F

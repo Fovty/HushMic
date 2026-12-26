@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The desktop's word that the session is ending, from the Inhibit portal's
 //! session monitor (`CreateMonitor`, then `StateChanged`): query-end and
 //! ending mean a logout or shutdown is under way. The portal answers from

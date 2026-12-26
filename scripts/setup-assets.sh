@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 # Provision the gitignored binary assets that the build needs:
 #   1. ONNX models   -> assets/models/{dpdfnet8_48khz_hr,dpdfnet2_48khz_hr}.onnx
 #   2. Native weights -> assets/models/<model>.weights.f32 (native engine)

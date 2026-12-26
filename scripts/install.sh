@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 # hushmic installer — portable POSIX sh.
 #
 # Two modes, auto-detected:
@@ -834,8 +837,9 @@ for _s in $TRAY_SIZES; do
     _icon="$PAYLOAD/share/icons/hicolor/$_s/status/$_n.png"
     if [ -f "$_icon" ]; then
       install_file "$_icon" "$DEST_HICOLOR/$_s/status" 644
-      # 0.9.0-rc.2 shipped this set as hushmic-tray*-symbolic; Plasma picks a
-      # -symbolic twin over the colored name, so a leftover breaks tray_icon=color.
+      # A prerelease of 0.9.0 shipped this set as hushmic-tray*-symbolic; Plasma
+      # picks a -symbolic twin over the colored name, so a leftover breaks
+      # tray_icon=color.
       as_root rm -f "$DEST_HICOLOR/$_s/status/$_n-symbolic.svg"
     fi
   done
@@ -846,8 +850,9 @@ for _s in $TRAY_SYMBOLIC_DIRS; do
     _icon="$PAYLOAD/share/icons/hicolor/$_s/status/hushmic-mono${_n#hushmic-tray}-symbolic.svg"
     if [ -f "$_icon" ]; then
       install_file "$_icon" "$DEST_HICOLOR/$_s/status" 644
-      # 0.9.0-rc.2 shipped this set as hushmic-tray*-symbolic; Plasma picks a
-      # -symbolic twin over the colored name, so a leftover breaks tray_icon=color.
+      # A prerelease of 0.9.0 shipped this set as hushmic-tray*-symbolic; Plasma
+      # picks a -symbolic twin over the colored name, so a leftover breaks
+      # tray_icon=color.
       as_root rm -f "$DEST_HICOLOR/$_s/status/$_n-symbolic.svg"
     fi
   done

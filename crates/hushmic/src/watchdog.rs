@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -80,12 +83,14 @@ pub enum Switch {
 
 /// How long a chosen microphone must stay gone (or back) before the chain
 /// switches: two looks at least this far apart. USB re-enumeration flaps
-/// for a moment; an unplug is told within a few seconds (UX panel round
-/// 2, A5).
+/// for a moment; an unplug is told within a few seconds.
 pub const MIC_SETTLE: Duration = Duration::from_millis(1500);
 /// The least time between two automatic mic switches: a flapping device
 /// degenerates to slow toggling, never a restart storm.
 pub const MIC_COOLDOWN: Duration = Duration::from_secs(30);
+/// The same where a switch restarts nothing (Windows): a headset plugged in
+/// again is back in use soon.
+pub const MIC_COOLDOWN_IN_PLACE: Duration = Duration::from_secs(5);
 
 /// Mic-recovery decision state machine — pure, fed on every graph read
 /// with its time. `config.mic` is never touched; this only decides when
@@ -99,6 +104,7 @@ pub struct Recovery {
     pending: Option<(Switch, std::time::Instant)>,
     /// The last switch, for the cooldown.
     last_switch: Option<std::time::Instant>,
+    cooldown: Duration,
 }
 
 impl Recovery {
@@ -106,6 +112,15 @@ impl Recovery {
         Recovery {
             pending: None,
             last_switch: None,
+            cooldown: MIC_COOLDOWN,
+        }
+    }
+
+    /// Where a switch restarts nothing.
+    pub fn in_place() -> Self {
+        Recovery {
+            cooldown: MIC_COOLDOWN_IN_PLACE,
+            ..Recovery::new()
         }
     }
 
@@ -152,7 +167,7 @@ impl Recovery {
         };
         let cooled = self
             .last_switch
-            .is_none_or(|t| now.saturating_duration_since(t) >= MIC_COOLDOWN);
+            .is_none_or(|t| now.saturating_duration_since(t) >= self.cooldown);
         if now.saturating_duration_since(since) >= MIC_SETTLE && cooled {
             self.pending = None;
             self.last_switch = Some(now);
@@ -167,7 +182,7 @@ impl Recovery {
         let (_, since) = self.pending?;
         let settled = since + MIC_SETTLE;
         Some(match self.last_switch {
-            Some(t) => settled.max(t + MIC_COOLDOWN),
+            Some(t) => settled.max(t + self.cooldown),
             None => settled,
         })
     }
@@ -340,9 +355,9 @@ impl ProfileFollow {
 }
 
 /// The user switched the system default away from our node while this run
-/// holds it ("Set as default microphone"): the configured default names a
-/// real device on [`DEBOUNCE_TICKS`] consecutive ticks. Pure; the caller
-/// then releases the takeover so the switch sticks.
+/// holds it ("Use HushMic as the default microphone"): the configured
+/// default names a real device on [`DEBOUNCE_TICKS`] consecutive ticks.
+/// Pure; the caller then releases the takeover so the switch sticks.
 #[derive(Debug, Default)]
 pub struct DefaultRelease {
     seen: u32,

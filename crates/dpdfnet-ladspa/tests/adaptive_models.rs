@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Asset-gated pins for the adaptive engine with the real models: a pinned
 //! model tier must be the bare `Denoiser`, bit for bit (the wrapper adds
 //! nothing to the audio), and the raw tier must be the exact delayed input.

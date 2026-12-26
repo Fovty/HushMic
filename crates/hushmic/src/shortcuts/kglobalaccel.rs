@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Global shortcuts through KDE's own shortcut service (`kglobalaccel`),
 //! the way native KDE apps register theirs. Used on Plasma older than 6.4,
 //! where the portal's BindShortcuts opens System Settings on every call
@@ -417,7 +420,7 @@ mod tests {
 
     #[test]
     fn key_codes_read_as_system_settings_writes_them() {
-        // The battery's binds: Ctrl+Meta+F9 / F10 as Qt codes.
+        // Ctrl+Meta+F9 / F10 as Qt codes.
         assert_eq!(qt_key_text(352321592).as_deref(), Some("Meta+Ctrl+F9"));
         assert_eq!(qt_key_text(352321593).as_deref(), Some("Meta+Ctrl+F10"));
         // Ctrl+Alt+M, Shift+Space, a bare media key, punctuation.

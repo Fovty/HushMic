@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! f32 audio-stream parsing for `pw-record … -` pipes.
 //!
 //! What pw-cat actually emits on stdout depends on the PipeWire version:

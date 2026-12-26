@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The widget gallery (dev only): every kit widget in every state and the
 //! painters at fixed moments. Each sheet is a scene for the screenshot
-//! harness ([`super::shot`]); the board replicas are in [`super::replica`].
+//! harness ([`super::shot`]); whole pages are in [`super::replica`].
 
 use eframe::egui::{self, pos2, vec2, Context, Margin, Rect, Ui};
 
@@ -27,7 +30,7 @@ pub fn scenes() -> Vec<SceneDef> {
         SceneDef { name: "gallery/rail", about: "the rail, wide and compact, in each state", make: |a| Box::new(RailSheet::new(a)) },
         SceneDef { name: "gallery/marks", about: "the Mark in every state and size, and the morph", make: |_| Box::new(Marks) },
         SceneDef { name: "paint/live", about: "the Live picture, two lanes: state=on|ready|bypass|muted|off|starting|silent cols=N strength=DB replay=0..1 listen=0..1 w=", make: |a| Box::new(SpectroPic::new(a)) },
-        SceneDef { name: "paint/path", about: "first run's picture, the lit path: state=on|light|ready|unfiltered|bypass|muted|off|starting cols=N moment=MS beam=0|1 w= h=", make: |a| Box::new(LivePic::new(a)) },
+        SceneDef { name: "paint/path", about: "the one-line picture, the lit path: state=on|light|ready|unfiltered|bypass|muted|off|starting cols=N moment=MS beam=0|1 w= h=", make: |a| Box::new(LivePic::new(a)) },
         SceneDef { name: "paint/take", about: "the Mic check timeline: mode=live|replay pos=0..1 listen=0..1 state=on|bypass|muted|off cols=N", make: |a| Box::new(TakePic::new(a)) },
     ]
 }
@@ -510,8 +513,8 @@ pub(super) fn live_state(s: Option<&str>) -> LiveState {
     }
 }
 
-/// A picture prefilled with the first `cols` frames of the keyboard clip
-/// (the boards' `--ticks`), so it shows the same columns as the board.
+/// A picture prefilled with the first `cols` frames of the keyboard clip,
+/// so it always shows the same columns.
 pub fn demo_live(state: LiveState, cols: usize) -> LiveView {
     let mut v = LiveView::new(state, true);
     let kit = super::Kit::default();

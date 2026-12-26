@@ -1,14 +1,17 @@
-//! The hold control (PLAN §1 hold rule), shared by Live's replay and Files:
-//! one button, "Hold to hear the original", and page Space.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The hold control, shared by Live's replay and Files: one button, "Hold
+//! to hear the original", and page Space.
 //!
 //! [`Compare`] is the rule itself (pure). [`Hold`] wires it to egui: the
 //! focused button's Enter and Space are its press (read before anything
 //! is drawn, so the button never sees them as a click), the pointer's down
 //! and up on it, the click an assistive technology sends with no press,
-//! and page Space (a tap is the page's play, held [`HOLD_TAP`] it plays the
-//! original). Key repeats are no presses, a release always counts wherever
-//! the focus went meanwhile, and a press the window loses counts for
-//! nothing.
+//! and page Space (held [`HOLD_TAP`] it plays the original; a tap is the
+//! page's: Play or Pause on Files). Key repeats are no presses, a release
+//! always counts wherever the focus went meanwhile, and a press the window
+//! loses counts for nothing.
 
 use eframe::egui::{self, Key, Rect, Response, Ui};
 
@@ -20,15 +23,15 @@ use crate::ui::widgets::Button;
 /// latch); longer, a hold. Page Space held this long holds too.
 pub const HOLD_TAP: f64 = 0.18;
 
-/// The hold rule (PLAN §1, shared with Files): any press plays the original
-/// at once. Released within [`HOLD_TAP`] it is a tap and toggles the latch
-/// (the original stays on; the next tap returns to HushMic); held longer it
-/// is a hold, and its release returns to HushMic and clears the latch. A
-/// click with no press at all (an assistive technology's action) toggles
-/// the latch. Page Space: held [`HOLD_TAP`] it plays the original until
-/// released and clears the latch; a tap is Replay/Stop (the caller's), so
-/// a quick tap never flashes the raw take. What clears the latch is the
-/// caller's (Live: a new take; Files: a new file).
+/// The hold rule (shared with Files): any press plays the original at once.
+/// Released within [`HOLD_TAP`] it is a tap and toggles the latch (the
+/// original stays on; the next tap returns to HushMic); held longer it is a
+/// hold, and its release returns to HushMic and clears the latch. A click
+/// with no press at all (an assistive technology's action) toggles the
+/// latch. Page Space: held [`HOLD_TAP`] it plays the original until
+/// released and clears the latch; a tap is the caller's (Files: Play or
+/// Pause), so a quick tap never flashes the raw take. What clears the latch
+/// is the caller's (Live: a new take; Files: a new file).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Compare {
     /// The original plays.
@@ -98,7 +101,7 @@ impl Compare {
         Some((t0 + HOLD_TAP - now).max(0.0))
     }
 
-    /// Page Space released: true when it was a tap (Replay/Stop).
+    /// Page Space released: true when it was a tap.
     pub fn space_up(&mut self, now: f64) -> bool {
         self.tick(now);
         if self.space.take().is_none() {
@@ -135,8 +138,8 @@ pub enum Kind {
     /// The hold rule: a press plays the original, a tap latches it.
     Hold,
     /// Each press switches sides, on its release (a replay's sequential
-    /// take: the two sides can't switch at the same moment). Page Space is
-    /// the page's play only, once per press however long it is held.
+    /// take: the two sides can't switch at the same moment). Page Space
+    /// never holds: it is a tap, once per press however long it is held.
     Toggle,
 }
 
@@ -169,8 +172,9 @@ impl Hold {
     /// the hold button or one of `keep` (Files: the time line and Play);
     /// any other focused control keeps its Space, as everywhere on the
     /// desktop (Save focused + Space = Save), and so does a dialog over
-    /// `layer`. Returns true for a page Space tap: the page's play
-    /// (Play/Pause, Replay/Stop).
+    /// `layer`. Returns true for a page Space tap, which is the page's
+    /// (Files: Play or Pause; Live: only a take whose sides can't switch at
+    /// the same moment switches them on it).
     pub fn keys(
         &mut self,
         ctx: &egui::Context,
@@ -239,7 +243,7 @@ impl Hold {
                         }
                         false
                     }
-                    // a toggle: Space is the page's play, once per press
+                    // a toggle: page Space is a tap, once per press
                     // however long it is held
                     (Key::Space, true) if here && toggle || *space_once => {
                         if !*repeat && !*space_once && here {

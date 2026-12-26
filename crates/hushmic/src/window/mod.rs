@@ -1,25 +1,38 @@
-//! The v1 companion window: one process, a child of the daemon (like the
-//! old Mic check window), with the pages routed by `--page`. The daemon
-//! keeps one at a time, re-creates it on a relaunch (Wayland cannot raise
-//! another process's window) and remembers its page; the window dies with
-//! the daemon.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The companion window: one process, a child of the daemon (like the old
+//! Mic check window), with the pages routed by `--page`. The daemon keeps
+//! one at a time, re-creates it on a relaunch (Wayland cannot raise another
+//! process's window) and remembers its page; the window dies with the
+//! daemon.
 //!
 //! The shell owns the process and the window (size, app id, the first
 //! frame held for the daemon's first snapshot); everything inside it is the
-//! page layer's ([`Layer`]: uikit and the pages). [`link`] is how a layer
+//! page layer's ([`Layer`]: the kit and the pages). [`link`] is how a layer
 //! reads the state and asks for changes.
 
 pub mod diagnostics;
+#[cfg_attr(windows, path = "../win/dnd.rs")]
 pub mod dnd;
-pub mod gate;
+#[cfg(any(windows, test))]
+mod frame;
+pub mod keyboard;
 pub mod link;
+#[cfg_attr(windows, path = "../win/parent.rs")]
 pub mod parent;
+#[cfg(any(windows, test))]
+mod raster;
+#[cfg(windows)]
+mod software;
+#[cfg(unix)]
 mod wmclass;
 
 pub use link::Link;
 
 use crate::appstate::{mock::Scenario, Action, Page, Theme};
 use eframe::egui;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -27,13 +40,13 @@ use std::time::{Duration, Instant};
 /// How long the first frame waits for the daemon's first snapshot, so the
 /// window never opens on a wrong state (eframe keeps it hidden meanwhile).
 pub const FIRST_FRAME_HOLD: Duration = Duration::from_millis(150);
-/// The boards' window: default and minimum content size.
+/// The window's default and minimum content size.
 pub const DEFAULT_SIZE: [f32; 2] = [960.0, 640.0];
 pub const MIN_SIZE: [f32; 2] = [720.0, 520.0];
 /// Room left on the monitor around the window for panels and the title
 /// bar: a size, minimum or not, never takes more than the monitor less
-/// this (UX panel A9: at 1.5x text the minimum outgrew a 1280x800
-/// screen and More hid behind the panel).
+/// this (at 1.5x text the minimum outgrew a 1280x800 screen and More hid
+/// behind the panel).
 pub const SCREEN_ROOM: [f32; 2] = [32.0, 112.0];
 /// The least a fitted size goes down to, however small the monitor.
 const FIT_FLOOR: [f32; 2] = [320.0, 240.0];
@@ -58,7 +71,7 @@ pub fn fit_to(monitor: Option<egui::Vec2>, size: [f32; 2]) -> egui::Vec2 {
 pub struct Options {
     /// The page to open on; None = the one the daemon remembers.
     pub page: Option<Page>,
-    /// Run on a board state instead of the daemon (building, screenshots).
+    /// Run on a made-up state instead of the daemon (building, screenshots).
     pub mock: Option<Scenario>,
     /// The size to open at (logical points); None = the default.
     pub size: Option<[u16; 2]>,
@@ -136,7 +149,7 @@ pub trait Layer {
 
 /// Builds the layer once the window exists (fonts and textures go in
 /// here).
-pub type MakeLayer = fn(&eframe::CreationContext<'_>, &Options) -> Box<dyn Layer>;
+pub type MakeLayer = fn(&egui::Context, &Options) -> Box<dyn Layer>;
 
 /// A resize is reported once the size has held this long (not on every
 /// frame of a drag).
@@ -221,7 +234,7 @@ impl Shell {
     /// KWin remembers each app's window size (Wayland and Xwayland alike)
     /// and maps a new window at it, over the size asked for at creation,
     /// and a size asked on the first frame loses to it too. So the first
-    /// v1 window opened at 0.11's smaller one. On an open without a size
+    /// 1.0 window opened at 0.11's smaller one. On an open without a size
     /// of our own, while the window is smaller than the default, the
     /// default is asked again: at most `REASSERTS` times, `REASSERT_GAP`
     /// apart, within `REASSERT_FOR` of the first frame. Once the window is
@@ -256,10 +269,10 @@ impl Shell {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
     }
 
-    /// The window fits the monitor (UX panel A9): the minimum size never
-    /// exceeds it less [`SCREEN_ROOM`] (asked again when the monitor or
-    /// the text scale changes it), and a window that opened larger than
-    /// that is brought down to it once.
+    /// The window fits the monitor: the minimum size never exceeds it less
+    /// [`SCREEN_ROOM`] (asked again when the monitor or the text scale
+    /// changes it), and a window that opened larger than that is brought
+    /// down to it once.
     fn fit_screen(&mut self, ctx: &egui::Context) {
         let Some(m) = monitor(ctx) else {
             return;
@@ -363,21 +376,47 @@ impl Shell {
     }
 }
 
-struct App(Shell, dnd::Drops);
+struct App {
+    shell: Shell,
+    drops: dnd::Drops,
+    #[cfg(windows)]
+    icons: frame::Icons,
+}
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl App {
+    /// What is new since the last frame, and the page.
+    fn frame(
+        &mut self,
+        ctx: &egui::Context,
+        #[cfg_attr(not(windows), expect(unused_variables))] window: &impl HasWindowHandle,
+    ) {
         if !FIRST_FRAME.swap(true, Ordering::Relaxed) {
+            #[cfg(unix)]
             quiet_xlib_io_errors();
         }
-        self.0.frame(ctx);
+        #[cfg(windows)]
+        self.icons.fit(window);
+        self.shell.frame(ctx);
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.frame(ctx, frame);
     }
 
     /// Wayland drops join the input as X11's do (egui-winit's).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.1.feed(raw);
+        self.drops.feed(raw);
     }
 }
+
+/// The variable that says what draws the window on Windows: [`SOFTWARE`] or
+/// `opengl`. Without it the window looks for a graphics driver itself.
+#[cfg(windows)]
+pub const RENDERER: &str = "HUSHMIC_UI_RENDERER";
+#[cfg(windows)]
+pub const SOFTWARE: &str = "software";
 
 /// The window process's exit code when it could not open at all (no
 /// display, no OpenGL): it never reached its first frame. The daemon says
@@ -437,6 +476,7 @@ pub fn display_gone_panic(file: &str, first_frame: bool) -> bool {
 /// Xlib's own answer to a lost X server is a message and `exit(1)`: once
 /// the window is up (libX11 is loaded then when it is on X11; winit sets no
 /// handler of its own), leave with [`EXIT_DISPLAY_GONE`] like the rest.
+#[cfg(unix)]
 fn quiet_xlib_io_errors() {
     type Handler = unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int;
     unsafe extern "C" fn gone(_display: *mut libc::c_void) -> libc::c_int {
@@ -471,6 +511,7 @@ fn quiet_xlib_io_errors() {
 
 /// The Xlib handler's log line, with errno, into `buf` (no allocation);
 /// returns its length.
+#[cfg(any(unix, test))]
 fn xlib_gone_line(errno: i32, buf: &mut [u8; 96]) -> usize {
     const HEAD: &[u8] = b"[hushmic] the window's display went away (the X connection broke, errno ";
     let mut len = HEAD.len();
@@ -525,18 +566,18 @@ pub fn set_panic_exits() {
                 let said = info.payload_as_str().unwrap_or("(no message)");
                 eprintln!("[hushmic] the window's display went away ({file}:{line}: {said})");
                 // nothing at exit may talk to the dead display
-                unsafe { libc::_exit(EXIT_DISPLAY_GONE) }
+                crate::sys::exit_at_once(EXIT_DISPLAY_GONE)
             }
             Some(code) => {
                 default(info);
-                unsafe { libc::_exit(code) }
+                crate::sys::exit_at_once(code)
             }
             None => default(info),
         }
     }));
 }
 
-/// A board state, in the look the window was asked for (`--theme`,
+/// A made-up state, in the look the window was asked for (`--theme`,
 /// `--reduced-motion` stand in for the desktop), so a mock window stays in
 /// it instead of turning to the mock's dark at its first snapshot.
 fn mock_state(sc: Scenario, opts: &Options) -> crate::appstate::AppState {
@@ -583,17 +624,43 @@ pub fn run(opts: Options, make: MakeLayer) -> Result<(), String> {
         }
         None => (Link::daemon(wake), opts.page),
     };
+    // One button on the taskbar for the window, whoever opened it.
+    #[cfg(windows)]
+    crate::win::identity::set_for_this_process();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("HushMic")
         .with_app_id("hushmic")
         .with_inner_size(open_size(opts.size))
         .with_min_inner_size(MIN_SIZE)
         .with_resizable(true);
-    if let Some(icon) = crate::branding::window_icon() {
+    // Windows gets its icons from `frame::Icons`; the empty one keeps
+    // eframe's own away.
+    let icon = if cfg!(windows) {
+        Some(Default::default())
+    } else {
+        crate::branding::window_icon()
+    };
+    if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }
-    // No size of our own yet: ask for the default again after the map.
-    let remembered = opts.size.is_some();
+    let page = Opening {
+        ctx_cell,
+        opts,
+        make,
+        link,
+        asked,
+        opened,
+    };
+    #[cfg(windows)]
+    if match std::env::var(RENDERER).as_deref() {
+        Ok(SOFTWARE) => true,
+        Ok("opengl") => false,
+        _ => !software::driver_has_opengl(),
+    } {
+        let open =
+            |ctx: &egui::Context, window: &winit::window::Window| page.app(ctx, window, true);
+        return software::run(viewport, open).map_err(|e| e.to_string());
+    }
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -604,23 +671,59 @@ pub fn run(opts: Options, make: MakeLayer) -> Result<(), String> {
         "hushmic-window",
         options,
         Box::new(move |cc| {
-            let _ = ctx_cell.set(cc.egui_ctx.clone());
-            // Portal dialogs open over this window from now on.
-            parent::set_from(cc);
-            // the X11 instance egui leaves empty
-            wmclass::set(cc);
-            let layer = make(cc, &opts);
-            let drops = dnd::Drops::start(&cc.egui_ctx);
-            let shell = Shell::new(link, layer, asked, opened);
-            let shell = if remembered {
-                shell
-            } else {
-                shell.with_default_size()
-            };
-            Ok(Box::new(App(shell, drops)))
+            let software = crate::ui::renderer_is_software(cc.gl.as_deref());
+            Ok(Box::new(page.app(&cc.egui_ctx, cc, software)))
         }),
     )
     .map_err(|e| e.to_string())
+}
+
+/// What a window needs once it is there.
+struct Opening {
+    ctx_cell: Arc<OnceLock<egui::Context>>,
+    opts: Options,
+    make: MakeLayer,
+    link: Link,
+    asked: Option<Page>,
+    opened: Instant,
+}
+
+impl Opening {
+    /// `software`: the processor draws, the page takes it easy.
+    fn app(
+        self,
+        ctx: &egui::Context,
+        window: &(impl HasWindowHandle + HasDisplayHandle),
+        software: bool,
+    ) -> App {
+        let _ = self.ctx_cell.set(ctx.clone());
+        // Portal dialogs open over this window from now on.
+        parent::set_from(window);
+        #[cfg(windows)]
+        {
+            frame::open(window);
+            frame::keep_theme(window);
+        }
+        // the X11 instance egui leaves empty
+        #[cfg(unix)]
+        wmclass::set(window);
+        let layer = (self.make)(ctx, &self.opts);
+        crate::ui::set_software(ctx, software);
+        let drops = dnd::Drops::start(ctx);
+        let shell = Shell::new(self.link, layer, self.asked, self.opened);
+        // No size of our own yet: ask for the default again after the map.
+        let shell = if self.opts.size.is_some() {
+            shell
+        } else {
+            shell.with_default_size()
+        };
+        App {
+            shell,
+            drops,
+            #[cfg(windows)]
+            icons: Default::default(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1064,7 +1167,7 @@ mod tests {
             fn ui(&mut self, _: &egui::Context, _: &Link, _: &mut Nav) {}
         }
         let link = Link::daemon(|| {});
-        if crate::control::socket_is_ours(&crate::lock::default_control_socket_path()) {
+        if crate::sys::net::is_ours(&crate::lock::default_control_socket_path()) {
             return; // a real HushMic runs here
         }
         let mut sh = Shell::new(link, Box::new(Never), None, Instant::now());

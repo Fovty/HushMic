@@ -1,8 +1,10 @@
-//! Level envelopes of the real demo clips (the design system's `FxClips`):
-//! 50 ms frames, `level = (dBFS + 60) / 60`, before (raw mix) and after
-//! HushMic. The boards simulate the engine meter with them; the kit uses
-//! them for the gallery, the screenshot harness and tests, so a still of a
-//! scene shows the same columns as the board.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Level envelopes of the real demo clips: 50 ms frames,
+//! `level = (dBFS + 60) / 60`, before (raw mix) and after HushMic. They stand
+//! in for the engine meter in the gallery, the screenshot harness and tests,
+//! so a still of a scene always shows the same columns.
 
 pub struct Clip {
     pub raw: &'static [f32],

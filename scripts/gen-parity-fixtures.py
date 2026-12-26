@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Copyright (c) 2026 hushmic
+
 """Regenerate the committed public parity fixtures (tests/fixtures/*.flac).
 
 Builds a deterministic noisy input from PUBLIC sources (the same LibriVox

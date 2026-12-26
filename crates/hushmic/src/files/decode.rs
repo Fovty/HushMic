@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Decoding a recording to planar f32 at its own rate, exactly as long as
 //! it plays, so a cleaned track lines up with the original to the sample
 //! and a kept picture stays in sync:
@@ -13,9 +16,9 @@
 //!   element is not read.
 //!
 //! symphonia (pure Rust) opens WAV, AIFF, CAF, FLAC, ALAC, MP3, AAC and
-//! Vorbis, and Opus with the `opus` feature (system libopus), in their
-//! usual containers. Anything else goes through the `ffmpeg` command when
-//! there is one (its own trimming applies there).
+//! Vorbis, and Opus with the `opus` feature (libopus), in their usual
+//! containers. Anything else goes through the `ffmpeg` command when there
+//! is one (its own trimming applies there).
 
 use super::mp4;
 use std::fs::File;
@@ -212,17 +215,41 @@ const SEEK_WARM: u64 = 4096;
 
 /// Where an executable lives on PATH.
 pub fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|p| p.is_file() && is_executable(p))
+    let on = |path: std::ffi::OsString| {
+        std::env::split_paths(&path)
+            .map(|d| d.join(crate::sys::program(name)))
+            .find(|p| crate::sys::is_executable(p))
+    };
+    let found = std::env::var_os("PATH").and_then(on);
+    // An installer on Windows adds a folder to PATH, and a process that
+    // runs keeps the PATH it started with.
+    #[cfg(windows)]
+    let found = found.or_else(|| crate::sys::path_now().and_then(on));
+    found
 }
 
-fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    p.metadata()
-        .map(|m| m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+/// MP3 and AAC need no header, so a recording of a stream may begin with any
+/// bytes. In every other file whose beginning is unknown symphonia would look
+/// for one of its formats further in, and take a few bytes of a camcorder's
+/// picture for it: a sound that breaks off at once.
+fn headless(path: &Path) -> bool {
+    named(path, &["mp3", "mp2", "aac", "adts"])
+}
+
+/// A WAV, FLAC or Ogg that begins with something else, looked for by its
+/// name. MP3 or AAC under such a name is a few bytes of a recording without
+/// any header.
+fn open_behind_something(path: &Path) -> Result<Decoder, DecodeError> {
+    let found = named(path, &["wav", "wave", "flac", "ogg", "oga", "opus"])
+        .then(|| open_native(path, Container::Other))
+        .and_then(Result::ok)
+        .filter(|d| !matches!(d.info.codec.as_str(), "mp1" | "mp2" | "mp3" | "aac"));
+    found.ok_or_else(|| DecodeError::Unsupported("not a format HushMic reads itself".into()))
+}
+
+fn named(path: &Path, extensions: &[&str]) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str());
+    ext.is_some_and(|e| extensions.iter().any(|n| e.eq_ignore_ascii_case(n)))
 }
 
 fn registry() -> CodecRegistry {
@@ -259,7 +286,15 @@ impl Decoder {
             })?;
             return open_ffmpeg(path, ff, container, track);
         }
-        let native = open_native(path, container);
+        let native = if container != Container::Other || headless(path) {
+            open_native(path, container)
+        } else if ffmpeg.is_none() {
+            open_behind_something(path)
+        } else {
+            Err(DecodeError::Unsupported(
+                "not a format HushMic reads itself".into(),
+            ))
+        };
         // symphonia skipped a first track it can't decode: ffmpeg's first,
         // so the tracks keep their order
         if let (Ok(d), Some(ff)) = (&native, ffmpeg) {
@@ -846,7 +881,7 @@ fn open_ffmpeg(
     container: Container,
     track: usize,
 ) -> Result<Decoder, DecodeError> {
-    let probe = ffmpeg.with_file_name("ffprobe");
+    let probe = super::ffmpeg::ffprobe_of(ffmpeg);
     let out = Command::new(&probe)
         .args(["-v", "error", "-show_entries", "stream=index,codec_type,codec_name,sample_rate,channels:stream_disposition=attached_pic", "-of", "default=nw=1"])
         .arg(path)

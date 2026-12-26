@@ -1,7 +1,10 @@
-//! Shortcuts' little press and hold diagrams (App-Shortcuts `diagram()`):
-//! the key on top (a tap is a 6 px square, a hold a 6 px capsule), what apps
-//! hear below (cyan: the cleaned voice, grey: the raw microphone, dotted:
-//! silence), 60 px to a step. Static, 132 × 30; and the legend's swatches.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Shortcuts' little press and hold diagrams: the key on top (a tap is a
+//! 6 px square, a hold a 6 px capsule), what apps hear below (cyan: the
+//! cleaned voice, grey: the raw microphone, dotted: silence), 60 px to a
+//! step. Static, 132 × 30; and the legend's swatches.
 
 use eframe::egui::{pos2, vec2, Painter, Pos2, Vec2};
 

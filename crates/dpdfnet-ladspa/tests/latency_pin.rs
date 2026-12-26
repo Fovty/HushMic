@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Asset-gated end-to-end pin (issue #10): the whole plugin — real model,
 //! real worker thread, real rings — delays audio by EXACTLY the declared
 //! latency at the design quantum. Bypass mode is the measurement path
@@ -13,8 +16,8 @@
 //!
 //! Realtime suite: the plugin runs at real-time pace here (a worker that
 //! falls behind substitutes silence, as in a call), so it needs the CPU a
-//! live stream needs. The timing sweep proves it at a 25% CPU quota, not
-//! the 6% the other suites get; a failure at 25% is a real finding.
+//! live stream needs. It is tested at a 25% CPU quota, not the 6% the other
+//! suites get; a failure at 25% is a real fault.
 
 mod common;
 

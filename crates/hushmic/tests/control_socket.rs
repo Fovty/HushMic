@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Real-socket round trips: listener thread on one end, the CLI client
 //! path on the other, a stub handler standing in for the main loop.
 
@@ -90,8 +93,8 @@ fn stale_socket_file_is_rebound_over() {
 
 #[test]
 fn a_stalled_client_does_not_wedge_the_listener() {
+    use hushmic::sys::net::Stream;
     use std::io::Write;
-    use std::os::unix::net::UnixStream;
     let path = temp_sock("stall.sock");
     let listener = lock::bind_control_socket(&path).expect("bind");
     let (tx, rx) = mpsc::channel::<ControlReq>();
@@ -102,7 +105,7 @@ fn a_stalled_client_does_not_wedge_the_listener() {
         }
     });
     // connect and send NOTHING: the listener must time the connection out
-    let mut mute_peer = UnixStream::connect(&path).expect("connect");
+    let mut mute_peer = Stream::connect(&path).expect("connect");
     // a real client right after must still get served
     let t0 = std::time::Instant::now();
     let (code, out) = control::client_run_at(&path, &["mode".into()]);
@@ -196,15 +199,15 @@ fn a_taken_request_is_waited_for() {
 
 #[test]
 fn a_client_that_hung_up_is_not_run() {
+    use hushmic::sys::net::Stream;
     use std::io::Write;
-    use std::os::unix::net::UnixStream;
     let path = temp_sock("gone.sock");
     let listener = lock::bind_control_socket(&path).expect("bind");
     let (tx, rx) = mpsc::channel::<ControlReq>();
     control::spawn_listener(listener, tx);
     let (ctx, crx) = mpsc::channel();
     slow_loop(rx, Duration::from_millis(300), ctx);
-    let mut s = UnixStream::connect(&path).expect("connect");
+    let mut s = Stream::connect(&path).expect("connect");
     s.write_all(b"toggle mute\n").unwrap();
     // Gone before the loop gets to it.
     drop(s);
@@ -265,8 +268,8 @@ fn a_late_answer_does_not_hold_up_the_next_request() {
 /// overtook its press would leave the mic live.
 #[test]
 fn a_release_never_overtakes_its_press() {
+    use hushmic::sys::net::Stream;
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex};
     let path = temp_sock("ptt-order.sock");
     let listener = lock::bind_control_socket(&path).expect("bind");
@@ -293,7 +296,7 @@ fn a_release_never_overtakes_its_press() {
         }
     });
     let send = |line: &str| {
-        let mut c = UnixStream::connect(&path).unwrap();
+        let mut c = Stream::connect(&path).unwrap();
         c.write_all(format!("{line}\n").as_bytes()).unwrap();
         c
     };
@@ -314,20 +317,20 @@ fn a_release_never_overtakes_its_press() {
     }
 }
 
-/// Review SF-O1: the loop stalls inside the press's wait, takes the press
-/// (live), then stalls again past the release's wait. The release, a mode
-/// set outright, is still run, in order; its client hears it was late.
-/// Before, it was dropped and the mic stayed live with the key up.
+/// The loop stalls inside the press's wait, takes the press (live), then
+/// stalls again past the release's wait. The release, a mode set outright,
+/// is still run, in order; its client hears it was late. Before, it was
+/// dropped and the mic stayed live with the key up.
 #[test]
 fn a_late_release_still_runs_after_two_stalls() {
+    use hushmic::sys::net::Stream;
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
     let path = temp_sock("two-stalls.sock");
     let listener = lock::bind_control_socket(&path).expect("bind");
     let (tx, rx) = mpsc::channel::<ControlReq>();
     control::spawn_listener_timed(listener, tx, Duration::from_millis(1000));
     let send = |line: &str| {
-        let mut c = UnixStream::connect(&path).unwrap();
+        let mut c = Stream::connect(&path).unwrap();
         c.write_all(format!("{line}\n").as_bytes()).unwrap();
         std::thread::spawn(move || {
             let mut o = String::new();
@@ -371,9 +374,9 @@ fn a_late_release_still_runs_after_two_stalls() {
     assert!(toggle.join().unwrap().contains("did not answer in time"));
 }
 
-/// Review SF-V1: after an upgrade the old daemon still runs; its parser
-/// takes `--written` for the key. The new command line asks again without
-/// it, as it would have been asked then.
+/// After an upgrade the old daemon still runs; its parser takes `--written`
+/// for the key. The new command line asks again without it, as it would
+/// have been asked then.
 #[test]
 fn a_config_set_reaches_a_daemon_from_before_written() {
     let path = temp_sock("old-daemon.sock");
@@ -425,19 +428,19 @@ fn a_config_set_reaches_a_daemon_from_before_written() {
     );
 }
 
-/// Review N-O2: a set mode whose client is gone before the loop takes it
-/// (killed, or its read gave up) still runs: the key is up either way.
+/// A set mode whose client is gone before the loop takes it (killed, or its
+/// read gave up) still runs: the key is up either way.
 #[test]
 fn a_set_mode_runs_though_its_client_is_gone() {
+    use hushmic::sys::net::Stream;
     use std::io::Write;
-    use std::os::unix::net::UnixStream;
     let path = temp_sock("gone-mode.sock");
     let listener = lock::bind_control_socket(&path).expect("bind");
     let (tx, rx) = mpsc::channel::<ControlReq>();
     control::spawn_listener(listener, tx);
     let (ctx, crx) = mpsc::channel();
     slow_loop(rx, Duration::from_millis(300), ctx);
-    let mut s = UnixStream::connect(&path).expect("connect");
+    let mut s = Stream::connect(&path).expect("connect");
     s.write_all(b"mode mute\n").unwrap();
     drop(s);
     assert!(crx.recv_timeout(Duration::from_secs(5)).unwrap());

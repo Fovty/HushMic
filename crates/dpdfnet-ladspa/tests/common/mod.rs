@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Shared helpers: locate the repo's development assets (provisioned by
 //! scripts/setup-assets.sh, absent on bare checkouts). Tests self-skip
 //! when assets are missing; CI exports HUSHMIC_ASSERT_ASSETS=1 so a

@@ -20,9 +20,25 @@ permissions:
   contents: write
 
 jobs:
+  # The Windows files, once the repository variable HUSHMIC_WINDOWS is
+  # "true" (windows.yml says where); until then a release has the Linux ones
+  # only. They have to be there before `release` uploads: a published
+  # release takes no more files.
+  windows:
+    if: ${{ github.event_name == 'push' && vars.HUSHMIC_WINDOWS == 'true' }}
+    uses: ./.github/workflows/windows.yml
+    permissions:
+      contents: read
+
   release:
     name: Build and publish release artifacts
-    if: ${{ github.event_name == 'push' }}
+    needs: windows
+    # Only when `windows` succeeded or was skipped. Not "did not fail": a job
+    # that runs into its time limit counts as cancelled, and cancelled() asks
+    # about the whole run. A job that names no status of its own is skipped
+    # along with a skipped one further up, so the jobs below say what they
+    # need.
+    if: ${{ github.event_name == 'push' && !cancelled() && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}
     runs-on: ubuntu-latest
     # Build inside the OLDEST supported base: artifacts inherit the build
     # host's glibc requirement, and building straight on ubuntu-latest
@@ -88,6 +104,20 @@ jobs:
       - name: Enforce the glibc floor
         run: bash scripts/check-glibc-floor.sh
 
+      - name: Fetch the Windows files
+        if: ${{ needs.windows.result == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: dist/windows
+
+      - name: Add the Windows files
+        if: ${{ needs.windows.result == 'success' }}
+        run: |
+          mv dist/windows/*.exe dist/windows/*.zip dist/
+          cat dist/windows/sha256sums.txt >> dist/sha256sums.txt
+          (cd dist && sha256sum -c sha256sums.txt)
+
       - name: List artifacts
         run: ls -lh dist/
 
@@ -104,6 +134,9 @@ jobs:
             dist/dpdfnet2_48khz_hr.onnx
             dist/dpdfnet8_48khz_hr.weights.f32
             dist/dpdfnet2_48khz_hr.weights.f32
+            dist/hushmic-*-windows-x64-setup.exe
+            dist/hushmic-windows-x64-setup.exe
+            dist/hushmic-*-windows-x64.zip
             dist/sha256sums.txt
           generate_release_notes: true
           # A tag with a suffix is a test build: marked as a prerelease (so it
@@ -119,7 +152,7 @@ jobs:
   publish-prerelease:
     name: Publish the prerelease
     needs: release
-    if: ${{ contains(github.ref_name, '-') }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     steps:
       - name: Publish the draft with its assets
@@ -130,7 +163,7 @@ jobs:
   aur:
     name: Publish to AUR
     needs: release
-    if: ${{ !cancelled() && needs.release.result != 'failure' && !contains(inputs.tag || github.ref_name, '-') }}
+    if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') && !contains(inputs.tag || github.ref_name, '-') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -157,7 +190,7 @@ jobs:
   aur-bin:
     name: Publish hushmic-bin to the AUR
     needs: release
-    if: ${{ !cancelled() && needs.release.result != 'failure' && !contains(inputs.tag || github.ref_name, '-') }}
+    if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') && !contains(inputs.tag || github.ref_name, '-') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -184,7 +217,7 @@ jobs:
   copr:
     name: Build the Fedora COPR package
     needs: release
-    if: ${{ !cancelled() && needs.release.result != 'failure' && !contains(inputs.tag || github.ref_name, '-') }}
+    if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') && !contains(inputs.tag || github.ref_name, '-') }}
     runs-on: ubuntu-latest
     # Fedora tooling (rpmbuild/spectool/copr-cli) isn't on the stock runner;
     # only the SRPM is assembled here — COPR does the per-chroot builds. Pinned
@@ -199,8 +232,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       # Everything up to the SRPM needs no credentials, so it runs on every tag:
-      # that keeps proving the spec still builds even while COPR is unconfigured,
-      # instead of going untested until the day the token is added.
+      # that proves the spec still builds even where COPR is not configured.
       - name: Set the version and changelog from the release tag
         # Block scalar: the sed expression contains ": ", which YAML would
         # otherwise read as a mapping and fail to parse the whole workflow.
@@ -221,8 +253,8 @@ jobs:
           spectool -g -R packaging/hushmic.spec
           rpmbuild -bs packaging/hushmic.spec
 
-      # COPR needs an account + API token this repo may not have yet. Skip only
-      # the submission, not the build above, and never fail the release over it.
+      # COPR needs an account + API token. Without them skip only the
+      # submission, not the build above, and never fail the release over it.
       - name: Check whether COPR is configured
         id: gate
         env:
@@ -251,7 +283,7 @@ jobs:
   nix:
     name: Trigger the NixOS flake update
     needs: release
-    if: ${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     steps:
       # Fire the self-maintained hushmic-nix fork's updater the moment a release

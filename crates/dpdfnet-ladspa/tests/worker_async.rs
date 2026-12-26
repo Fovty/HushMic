@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Async-path integration tests (issue #10): the worker + rings + ledger,
 //! driven exactly the way the plugin's `run()` drives them, against fake
 //! engines — no ONNX Runtime, no models. Alignment assertions are exact

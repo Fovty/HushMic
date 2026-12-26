@@ -1,13 +1,15 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! That a process holds something in the cache root (a `hushmic clean`
 //! scratch folder, a note of a copy under way): an flock on a file, which
 //! the kernel lets go when the process ends, however it ends. Unlike a pid
 //! it means the same in every pid namespace: each Flatpak instance's first
 //! process is pid 2, so two runs at once there share their pid.
 
+use crate::sys::{self, Lock};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// Held while this lives (the file stays open, locked).
@@ -30,13 +32,8 @@ pub fn hold(path: &Path) -> io::Result<Held> {
             .truncate(false)
             .write(true)
             .open(path)?;
-        // SAFETY: flock on a descriptor this function owns.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let here = std::fs::metadata(path);
-        let mine = f.metadata()?;
-        if here.is_ok_and(|m| m.dev() == mine.dev() && m.ino() == mine.ino()) {
+        sys::lock(&f, Lock::Wait)?;
+        if sys::is_at(&f, path)? {
             return Ok(Held(f));
         }
     }
@@ -54,13 +51,10 @@ pub fn hold(path: &Path) -> io::Result<Held> {
 /// file in between and go on with one nobody can see any more.
 pub fn take(path: &Path) -> Option<Held> {
     let f = File::open(path).ok()?;
-    // SAFETY: flock on a descriptor this function owns.
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if !sys::lock(&f, Lock::Try).ok()? {
         return None;
     }
-    let here = std::fs::metadata(path).ok()?;
-    let mine = f.metadata().ok()?;
-    (here.dev() == mine.dev() && here.ino() == mine.ino()).then_some(Held(f))
+    sys::is_at(&f, path).ok()?.then_some(Held(f))
 }
 
 /// Whether a process holds `path` (no file: none does).
@@ -68,8 +62,8 @@ pub fn is_held(path: &Path) -> bool {
     let Ok(f) = File::open(path) else {
         return false;
     };
-    // SAFETY: as above; the shared lock goes with `f`.
-    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
+    // the shared lock goes with `f`
+    !sys::lock(&f, Lock::Shared).unwrap_or(false)
 }
 
 /// A name no other run uses, in any pid namespace: `PREFIX` + pid + the

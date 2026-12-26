@@ -1,18 +1,20 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The light layer: one non-interactive painter over the whole window, at
 //! egui's Middle order (above the page's widgets, below menus, popups and
 //! tooltips). It draws the window's lit top edge and the first-start beam;
 //! both are additive in dark, so they can cross text and borders.
 //!
 //! Every page shows one light at the top while HushMic filters, centred on
-//! the window (round 3: the same spot on every page): the static lit edge
-//! (`.hm-app-horizon.is-on`). The light has one place: the Live picture
-//! hands over its moments each frame ([`super::live::LiveView::paint`]), and
-//! a moment enters at the window's centre, where the resting light sits,
-//! and spreads from there into that same profile. The first-start beam
-//! falls straight down onto the Mark from the top edge right above it (it
-//! never crosses text on a slant); its bright spot there fades while the
-//! light spreads from the centre, so the light comes to rest at the centre
-//! without a jump.
+//! the window (the same spot on every page): the static lit edge. The light
+//! has one place: the one-line picture hands over its moments each frame
+//! ([`super::live::LiveView::paint`]), and a moment enters at the window's
+//! centre, where the resting light sits, and spreads from there into that
+//! same profile. The first-start beam falls straight down onto the Mark
+//! from the top edge right above it (it never crosses text on a slant); its
+//! bright spot there fades while the light spreads from the centre, so the
+//! light comes to rest at the centre without a jump.
 //! The window's top edge is the top of the content, under the desktop's
 //! title bar.
 
@@ -74,8 +76,8 @@ impl Beam {
 pub struct LightLayer {
     pub edge: Option<Edge>,
     pub beam: Option<Beam>,
-    /// The lit edge at rest (every page while HushMic filters): the boards'
-    /// CSS gradient, centred on the window.
+    /// The lit edge at rest (every page while HushMic filters): a gradient,
+    /// centred on the window.
     pub static_edge: bool,
 }
 
@@ -183,13 +185,12 @@ fn streak(tex: egui::TextureId, tail: Pos2, head: Pos2, half: f32, c: Color32) -
     m
 }
 
-/// `.hm-app-horizon.is-on`, the light at the top of every page while
-/// HushMic filters: a 1 px gradient across the window (transparent, line,
-/// accent, white at the window's centre, accent, line, transparent) with a
-/// 6 px soft light under its middle 60 % (dark, a plain mesh, so software
-/// GL draws it too); in light, line to a 70 % accent. `mask` (0..1 per x)
-/// reveals it, as Live's moments spread it; `cool` below 1 whitens it while
-/// the light arrives.
+/// The light at the top of every page while HushMic filters: a 1 px
+/// gradient across the window (transparent, line, accent, white at the
+/// window's centre, accent, line, transparent) with a 6 px soft light under
+/// its middle 60 % (dark, a plain mesh, so software GL draws it too); in
+/// light, line to a 70 % accent. `mask` (0..1 per x) reveals it, as Live's
+/// moments spread it; `cool` below 1 whitens it while the light arrives.
 fn horizon(
     p: &egui::Painter,
     pal: &super::super::Palette,
@@ -245,7 +246,8 @@ fn horizon(
     };
     p.add(Shape::mesh(band(x0, x0 + w, y, y + 1.0, 2.0, col)));
     if pal.is_dark() {
-        // ::after: radial-gradient(50% 100% at 50% 0%, rgba(255,255,255,.08), transparent)
+        // the soft light under it, as CSS has it: radial-gradient(50% 100%
+        // at 50% 0%, rgba(255,255,255,.08), transparent)
         let (l, r) = (x0 + 0.2 * w, x0 + 0.8 * w);
         let (cx, rx, ry) = ((l + r) / 2.0, (r - l) / 2.0, 6.0);
         let mut m = egui::Mesh::default();

@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/hushmic-header-dark.svg">
-    <img src="docs/img/hushmic-header-light.svg" alt="HushMic: noise suppression for Linux microphones" width="420">
+    <img src="docs/img/hushmic-header-light.svg" alt="HushMic: noise suppression for Linux and Windows" width="420">
   </picture>
 </h1>
 
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://hushmic.org"><b>hushmic.org</b></a> · <a href="https://hushmic.org/clean">clean a file in your browser</a> · <a href="docs/usage.md">docs</a>
+  <a href="https://hushmic.org"><b>hushmic.org</b></a> · <a href="#install">install</a> · <a href="https://hushmic.org/clean">clean a file in your browser</a> · <a href="docs/usage.md">docs</a>
 </p>
 
 <p align="center">
@@ -42,55 +42,65 @@ Each clip plays the noisy input, then the same audio cleaned by HushMic.
 
 Audio sources and licenses: [docs/demo/ASSETS.md](docs/demo/ASSETS.md).
 
-The window shows what goes in and what comes out, and replays the last 10 seconds the way your apps hear you:
-
-<p align="center">
-  <img src="docs/img/hushmic-live.png" alt="The Live page: the sound going in and coming out, the app using it, and a replay of the last 10 seconds" width="720">
-</p>
-
 ## Install
 
-For Linux on x86-64 with PipeWire and WirePlumber. The install script works on any distro and [checks the sound system](docs/install.md#the-sound-system-check) first:
+### Linux
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Fovty/hushmic/main/scripts/install.sh | sudo sh
 ```
 
-Or use a package:
+Works on any x86-64 distro with PipeWire and WirePlumber.
+
+<details>
+<summary>Other ways: Debian, Ubuntu, Arch, Fedora, NixOS, AppImage, from source</summary>
+
+**Debian, Ubuntu**
 
 ```bash
-# Debian, Ubuntu
 curl -fsSLO https://github.com/Fovty/hushmic/releases/latest/download/hushmic_amd64.deb
 sudo apt install ./hushmic_amd64.deb
+```
 
-# Arch (AUR)
+**Arch** (AUR)
+
+```bash
 yay -S hushmic-bin
+```
 
-# Fedora (COPR)
+**Fedora** (COPR)
+
+```bash
 sudo dnf copr enable fovty/hushmic && sudo dnf install hushmic
 ```
 
-<details>
-<summary>NixOS, AppImage, Flatpak, from source</summary>
+**NixOS** (flake, builds from source)
 
 ```bash
-# NixOS (flake, builds from source)
 nix run github:Fovty/hushmic-nix -- --tray
+```
 
-# AppImage
+**AppImage**
+
+```bash
 curl -fsSLO https://github.com/Fovty/hushmic/releases/latest/download/hushmic-x86_64.AppImage
 chmod +x hushmic-x86_64.AppImage && ./hushmic-x86_64.AppImage --tray
+```
 
-# From source
+**From source**
+
+```bash
 git clone https://github.com/Fovty/hushmic && cd hushmic
 ./scripts/setup-assets.sh && cargo build --release
 ```
 
-</details>
-
 Ubuntu 22.04, Flatpak, custom prefixes, upgrading and uninstalling: [docs/install.md](docs/install.md).
 
-Then start HushMic from your application menu and choose **HushMic** as the microphone in your app; the first start walks you through it. More in [docs/usage.md](docs/usage.md), and in [docs/troubleshooting.md](docs/troubleshooting.md) when something is off.
+</details>
+
+### Windows 11 (beta)
+
+**[Download the setup](https://github.com/Fovty/hushmic/releases/latest/download/hushmic-windows-x64-setup.exe)** and run it. You need Windows 11 24H2 or newer and an Intel or AMD processor. The setup isn't signed yet, so [Windows may warn you](docs/install.md#what-windows-says-before-it-starts).
 
 ## Why DPDFNet
 
@@ -110,28 +120,32 @@ Three clips are not a formal benchmark, but the source audio is public. Method, 
 
 ## FAQ
 
-**Does my audio go anywhere?** No. Everything runs on the CPU and nothing is uploaded.
+**Does my audio go anywhere?** No. Everything runs on your own computer and nothing is uploaded.
 
 **What about other voices in the room?** HushMic keeps speech, so a voice from across the room can come through. **Stay on my voice** in Settings keeps voices farther from the microphone out; people right beside you can sound quieter with it.
 
-**Does turning it off or muting drop my call?** No. Your call app keeps the same microphone, so the call stays connected.
+**Does muting or turning it off drop my call?** No, the call stays connected. On Windows, turning HushMic off unplugs its microphone, and your app may go on with another one. Muting leaves it there.
 
-**How much latency and CPU?** 80 ms, and about a tenth of one CPU core on most Intel and AMD CPUs since 2015. When the computer gets busy, HushMic switches to a lighter model on its own.
+**How much latency and CPU?** On Linux 80 ms and about a tenth of one CPU core on most Intel and AMD processors since 2015. On Windows the latency is about 90 ms. When the computer gets busy, HushMic switches to a lighter model on its own.
 
-**Can I script it?** Yes. `hushmic toggle mute`, `hushmic mode off` or `hushmic clean talk.m4a` work from any hotkey tool or script, and it runs [as a service](docs/headless.md) without a tray icon. Every command: [docs/usage.md](docs/usage.md).
+**Can I script it?** Yes, with commands like `hushmic toggle mute`, `hushmic mode off` or `hushmic clean talk.m4a`. On Linux it also runs [as a service](docs/headless.md) without a tray icon. All commands: [docs/usage.md](docs/usage.md).
 
-**Can I use it in EasyEffects?** Yes, as the DPDFNet model of its Deep Noise Remover: [how](docs/usage.md#using-the-plugin-in-easyeffects).
+**Can I use it in EasyEffects?** Yes, on Linux, as the DPDFNet model of its Deep Noise Remover: [how](docs/usage.md#using-the-plugin-in-easyeffects).
+
+**Something doesn't work?** See [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## How it works
 
-HushMic runs a PipeWire filter chain as a child process, with the DPDFNet model in a LADSPA plugin. PipeWire owns the real-time scheduling, so no `setcap` is needed; a watchdog brings the virtual microphone back after a PipeWire restart or suspend, and quitting restores your previous default input. The model code is a plain Rust library, [`hushmic-denoiser`](crates/hushmic-denoiser), that you can embed in your own app.
+HushMic adds a microphone to your system and cleans your real one on the way there. On Linux that is a PipeWire filter chain with the DPDFNet model in a LADSPA plugin; a watchdog brings the microphone back after a PipeWire restart or suspend, and quitting restores your previous default input. On Windows a process of its own cleans the sound and passes it on to a virtual USB microphone. The model code is a plain Rust library, [`hushmic-denoiser`](crates/hushmic-denoiser), that you can embed in your own app.
 
 ## Contributing
 
-Bug reports and ideas are welcome in the [issues](https://github.com/Fovty/hushmic/issues); `hushmic --doctor` prints a report to attach. Pull requests are welcome too; for anything bigger, open an issue first. Translations happen on [Weblate](https://hosted.weblate.org/projects/hushmic/) ([TRANSLATING.md](TRANSLATING.md)). If HushMic is useful to you, a coffee on [Ko-fi](https://ko-fi.com/fovty) helps keep it maintained.
+Bug reports and ideas are welcome in the [issues](https://github.com/Fovty/hushmic/issues). **Copy diagnostics** in Settings › About, or `hushmic --doctor`, gives you a report to attach. Pull requests are welcome too; for anything bigger, open an issue first. Translations happen on [Weblate](https://hosted.weblate.org/projects/hushmic/) ([TRANSLATING.md](TRANSLATING.md)). If HushMic is useful to you, a coffee on [Ko-fi](https://ko-fi.com/fovty) helps keep it maintained.
 
 ## License
 
 MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
 
-The model is [DPDFNet](https://github.com/ceva-ip/DPDFNet) by Ceva (Apache-2.0); the native engine is its authors' C runtime, included unmodified. The plugin follows the architecture of [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet). Built with [PipeWire](https://pipewire.org), [egui](https://github.com/emilk/egui), [ort](https://github.com/pykeio/ort), [rustfft](https://github.com/ejmahler/RustFFT) and [ksni](https://github.com/iovxw/ksni).
+What else comes with HushMic, and under which license: in the app under **Settings › About › Licenses**, in the code in [licenses.rs](crates/hushmic/src/ui/licenses.rs).
+
+The model is [DPDFNet](https://github.com/ceva-ip/DPDFNet) by Ceva (Apache-2.0); the native engine is its authors' C runtime, included unmodified. The plugin follows the architecture of [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet). The HushMic microphone on Windows uses the driver of [usbip-win2](https://github.com/vadimgrn/usbip-win2) (BSD 2-Clause). HushMic also works with VB-CABLE: VB-CABLE is a donationware, all participations are welcome. The origin of VB-CABLE : [www.vb-cable.com](https://www.vb-cable.com). Built with [PipeWire](https://pipewire.org), [egui](https://github.com/emilk/egui), [ort](https://github.com/pykeio/ort), [rustfft](https://github.com/ejmahler/RustFFT) and [ksni](https://github.com/iovxw/ksni).

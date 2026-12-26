@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 use dpdfnet_ladspa::get_ladspa_descriptor;
 
 #[test]

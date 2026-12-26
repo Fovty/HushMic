@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     #[cfg(feature = "native")]
@@ -14,9 +17,14 @@ fn main() {
 /// private symbol namespace. Never -march=native or -ffast-math. The
 /// AVX-VNNI kernels are built when the compiler and assembler accept them
 /// (upstream's probe) and picked at model creation on CPUs that have it;
-/// otherwise the AVX2 kernels run. The runtime is x86-64 only: elsewhere
-/// nothing is compiled and the engine reports itself unavailable, so the
-/// automatic engine choice stays on ONNX.
+/// otherwise the AVX2 kernels run. The runtime is x86-64 only, and built on
+/// Linux and Windows: elsewhere nothing is compiled and the engine reports
+/// itself unavailable, so the automatic engine choice stays on ONNX.
+///
+/// On Windows the compiler is Clang (Microsoft's cannot assemble the
+/// kernels), found as `CC_x86_64_pc_windows_msvc`, on PATH or where LLVM's
+/// installer puts it, and the sources are copies with the two edits
+/// [`windows_sources`] makes.
 #[cfg(feature = "native")]
 mod native {
     use std::path::{Path, PathBuf};
@@ -63,9 +71,111 @@ mod native {
         }
     }
 
+    fn on_windows() -> bool {
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+    }
+
+    /// A compiler run for the target, with Clang on Windows.
+    fn compiler() -> cc::Build {
+        let mut b = cc::Build::new();
+        if on_windows() {
+            if let Some(clang) = clang() {
+                b.compiler(clang);
+            }
+        }
+        b
+    }
+
+    /// Clang where nobody named a compiler; None leaves it to cc.
+    fn clang() -> Option<PathBuf> {
+        let target = std::env::var("TARGET").unwrap_or_default();
+        let named = [
+            format!("CC_{target}"),
+            format!("CC_{}", target.replace(['-', '.'], "_")),
+            "TARGET_CC".to_string(),
+            "CC".to_string(),
+        ];
+        for var in &named {
+            println!("cargo:rerun-if-env-changed={var}");
+        }
+        if named.iter().any(|v| std::env::var_os(v).is_some()) {
+            return None;
+        }
+        let exe = format!("clang{}", std::env::consts::EXE_SUFFIX);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let on_path = std::env::split_paths(&path).map(|d| d.join(&exe));
+        let installed = std::env::var_os("ProgramFiles")
+            .map(|p| PathBuf::from(p).join("LLVM").join("bin").join(&exe));
+        let found = on_path.chain(installed).find(|p| p.is_file());
+        assert!(
+            found.is_some(),
+            "the native engine needs Clang on Windows (winget install LLVM.LLVM)"
+        );
+        found
+    }
+
+    /// The sources as Windows needs them, in OUT_DIR; the vendored files
+    /// stay as upstream ships them. The kernels are written for Linux:
+    /// - four assembler directives exist in its object format only,
+    /// - they take their arguments in the registers Linux uses, so their C
+    ///   declarations have to say so (the callers then also save the
+    ///   registers Windows wants kept).
+    fn windows_sources(root: &Path, out: &Path) -> PathBuf {
+        const DIRECTIVES: [&str; 4] = [".hidden ", ".type ", ".size ", ".section .note.GNU-stack"];
+        const KERNELS: [&str; 5] = [
+            "dpdf_qdot64_fixed_avx2",
+            "dpdf_qdot4pair64_avx2",
+            "dpdf_qaffine64_fused_avx2",
+            "dpdf_qaffine256_fused_avx2",
+            "dpdf_qaffine4pair64_fused_avx2",
+        ];
+        let to = out.join("windows-sources");
+        let mut declared = Vec::new();
+        let mut dirs = vec![PathBuf::from("include"), PathBuf::from("src")];
+        while let Some(dir) = dirs.pop() {
+            std::fs::create_dir_all(to.join(&dir)).unwrap();
+            for e in std::fs::read_dir(root.join(&dir)).unwrap() {
+                let rel = dir.join(e.unwrap().file_name());
+                let from = root.join(&rel);
+                if from.is_dir() {
+                    dirs.push(rel);
+                    continue;
+                }
+                let mut text = std::fs::read_to_string(&from).unwrap();
+                if rel.extension().is_some_and(|x| x == "S") {
+                    text = text
+                        .lines()
+                        .filter(|l| !DIRECTIVES.iter().any(|d| l.trim_start().starts_with(d)))
+                        .flat_map(|l| [l, "\n"])
+                        .collect();
+                }
+                for k in KERNELS {
+                    let declaration = format!("\nvoid {k}(");
+                    if text.contains(&declaration) {
+                        text = text.replace(
+                            &declaration,
+                            &format!("\n__attribute__((sysv_abi)) void {k}("),
+                        );
+                        declared.push(k);
+                    }
+                }
+                // Same content, same time: nothing is compiled again.
+                let copy = to.join(&rel);
+                if std::fs::read_to_string(&copy).ok().as_deref() != Some(&text) {
+                    std::fs::write(&copy, text).unwrap();
+                }
+            }
+        }
+        declared.sort();
+        let mut expected = KERNELS;
+        expected.sort();
+        assert_eq!(declared, expected, "the kernels' declarations moved");
+        to
+    }
+
     /// Flags every C and assembly file gets.
     fn base(root: &Path) -> cc::Build {
-        let mut b = cc::Build::new();
+        let mut b = compiler();
         b.opt_level(3)
             .define("NDEBUG", None)
             .include(root.join("include"))
@@ -74,7 +184,17 @@ mod native {
             .flag("-fno-lto")
             .warnings(true)
             .extra_warnings(true);
+        if on_windows() {
+            b.flag("-include").flag(windows_file("cpu.h"));
+        }
         b
+    }
+
+    /// A file of our own Windows side of the runtime (`windows/`).
+    fn windows_file(name: &str) -> PathBuf {
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("windows")
+            .join(name)
     }
 
     /// `base` plus what upstream applies to C only.
@@ -100,7 +220,10 @@ mod native {
              return __builtin_cpu_supports(\"avxvnni\") + _mm256_extract_epi32(x, 0); }\n",
         )
         .unwrap();
-        let mut build = cc::Build::new();
+        let mut build = compiler();
+        if on_windows() {
+            build.flag("-include").flag(windows_file("cpu.h"));
+        }
         build
             .file(&probe)
             .opt_level(0)
@@ -164,17 +287,27 @@ mod native {
 
         println!("cargo::rustc-check-cfg=cfg(hushmic_native_runtime)");
         if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64")
-            || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+            || !matches!(
+                std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+                Ok("linux" | "windows")
+            )
         {
             return;
         }
         sanitize_cflags();
         let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+        let root = if on_windows() {
+            println!("cargo:rerun-if-changed={}", windows_file("").display());
+            windows_sources(&root, &out)
+        } else {
+            root
+        };
         let probe = compiler_has_avx_vnni(&out);
         let vnni = probe.is_ok();
-        if cc::Build::new()
-            .try_get_compiler()
-            .is_ok_and(|c| c.is_like_clang())
+        if !on_windows()
+            && compiler()
+                .try_get_compiler()
+                .is_ok_and(|c| c.is_like_clang())
         {
             println!("cargo:warning=building the native engine with clang: upstream validates GCC only, so its numerics are untested with this compiler");
         }
@@ -283,11 +416,16 @@ mod native {
             }
         }
         compile(base_c(&root), vec![root.join("src/runtime.c")]);
+        if on_windows() {
+            compile(base_c(&root), vec![windows_file("cpu.c")]);
+        }
 
         cc::Build::new()
             .objects(&objects)
             .compile("hushmic_dpdf_native");
-        println!("cargo:rustc-link-lib=m");
+        if !on_windows() {
+            println!("cargo:rustc-link-lib=m");
+        }
         if let Err(e) = probe {
             println!("cargo:warning=AVX-VNNI kernels not built (compiler or assembler lacks AVX-VNNI); the AVX2 kernels run on every CPU; probe: {e}");
         }

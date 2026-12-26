@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Shared brand assets: the embedded product logo and its decode into an
 //! egui window icon. Used by the window so the binary stays
 //! self-contained — no icon-theme lookup at runtime.

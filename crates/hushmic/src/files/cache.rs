@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A file's cleaned sound on disk, in HushMic's cache folder: f32 frames
 //! at 48 kHz, interleaved, and the file's picture (`super::picture`: the
 //! spectrum of the original and of the cleaned sound, a few hundred
@@ -5,9 +8,9 @@
 //! different parts of the file at once. The folder goes when the file
 //! leaves the page; a stale one is swept at the next start.
 
+use crate::sys::FileExt;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -30,7 +33,7 @@ pub struct Cache {
 
 /// `$XDG_CACHE_HOME/hushmic/files` (inside a Flatpak, the app's own).
 pub fn root() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|d| d.cache_dir().join("hushmic").join("files"))
+    crate::dirs::cache().map(|d| d.join("files"))
 }
 
 /// [`root`], or a folder in the temp dir where there is no home: where
@@ -52,18 +55,6 @@ pub fn track_dir(cache_dir: &Path, track: usize) -> PathBuf {
 /// Disk the cache of a file needs: the cleaned sound plus its picture.
 pub fn bytes_needed(frames48: u64, channels: usize) -> u64 {
     frames48 * channels as u64 * 4 + picture::BYTES_MAX
-}
-
-/// Free bytes for an unprivileged writer on the filesystem holding `dir`.
-pub fn free_bytes(dir: &Path) -> io::Result<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(dir.as_os_str().as_bytes())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(s.f_bavail as u64 * s.f_frsize as u64)
 }
 
 impl Cache {
@@ -241,6 +232,6 @@ mod tests {
         // An hour of stereo: 0.69 GB per channel.
         let h = 48_000 * 3600;
         assert_eq!(bytes_needed(h, 2), h * 8 + picture::BYTES_MAX);
-        assert!(free_bytes(&std::env::temp_dir()).unwrap() > 0);
+        assert!(crate::sys::free_bytes(&std::env::temp_dir()).unwrap() > 0);
     }
 }

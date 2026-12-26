@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! "Show in folder": the file manager opens the folder with the file
 //! selected (`org.freedesktop.FileManager1.ShowItems`), else, in a sandbox
 //! or without such a file manager, the OpenURI portal opens its folder.
@@ -21,6 +24,12 @@ pub fn file_uri(path: &Path) -> String {
         }
     }
     s
+}
+
+/// Whether the file manager offers HushMic for recordings: the AppImage
+/// installs no "Open with" entry.
+pub fn offers_hushmic() -> bool {
+    std::env::var_os("APPIMAGE").is_none()
 }
 
 /// Show `path` in its folder. Blocking (a D-Bus call or two): call it off

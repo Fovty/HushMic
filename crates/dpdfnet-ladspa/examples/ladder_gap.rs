@@ -1,11 +1,13 @@
-//! Repro harness for the ladder's emergency gap (evaluation, 2026-10).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Repro harness for the ladder's emergency gap.
 //!
 //! Drives the real worker, aligner and adaptive engine with the real models
 //! exactly the way the plugin's `run()` does, at real 10 ms pacing, while
-//! busy loops load the worker's CPU on the CI stress steps' schedules. Every
-//! hop the ladder observes is recorded, and every run of exact zeros in the
-//! output (what `ci/analyze-gaps.py` counts as a gap) is traced back to the
-//! ladder state that let the lag build.
+//! busy loops load the worker's CPU on the schedule of `scenario`. Every hop
+//! the ladder observes is recorded, and every run of exact zeros in the
+//! output (a gap) is traced back to the ladder state that let the lag build.
 //!
 //! ```text
 //! cargo run --release --example ladder_gap -- [key=value ...]
@@ -110,7 +112,7 @@ fn gettid() -> libc::pid_t {
     unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t }
 }
 
-/// The CI stress signal: noise plus a 220 Hz tone, never an exact zero.
+/// The stress signal: noise plus a 220 Hz tone, never an exact zero.
 fn signal(n: usize) -> Vec<f32> {
     let mut x: u64 = 14;
     let mut rnd = || {
@@ -361,7 +363,7 @@ fn main() {
     sampler.join().unwrap();
     drop(w);
 
-    // Zero runs, as analyze-gaps.py finds them (after a 2 s settle).
+    // Zero runs (after a 2 s settle).
     let skip = 2 * 48_000;
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut run = 0usize;

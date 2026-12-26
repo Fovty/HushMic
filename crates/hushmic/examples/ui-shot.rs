@@ -1,4 +1,7 @@
-//! Screenshots of the window's scenes (dev tool, see scripts/ui-parity/).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! Screenshots of the window's scenes (dev tool).
 //!
 //! usage: ui-shot --list
 //!        ui-shot [--software] [--hold SECS] SCENE THEME WxH OUT.png [key=value …]

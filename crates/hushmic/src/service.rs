@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The systemd user unit: the packaged file for /usr installs, and a
 //! generated copy under ~/.config/systemd/user for installs systemd cannot
 //! see (AppImage, $HOME prefixes, Nix store paths).

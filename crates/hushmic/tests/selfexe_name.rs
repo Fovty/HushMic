@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! A hushmic the daemon starts through `/proc/self/exe` is called "exe"
 //! by the kernel; it names itself `hushmic` again (`selfexe::restore_name`),
 //! so `ps`, `pgrep -x hushmic` and task lists see it as before. Here the
 //! binary runs under a link named "exe" (the same comm), as `hushmic
 //! watch` against a stand-in socket that never answers, so it stays up
 //! to be looked at.
+#![cfg(unix)]
 
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};

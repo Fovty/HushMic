@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Drops on Wayland. winit 0.30 takes no drops there, so they come
 //! through egui's clipboard device instead: the workspace patches
 //! smithay-clipboard (vendor/smithay-clipboard) to take drags on the data

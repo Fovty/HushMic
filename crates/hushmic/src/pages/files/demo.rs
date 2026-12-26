@@ -1,9 +1,11 @@
-//! The demo source: the boards' file model (`AppFile.js` FileModel and the
-//! App-Files board's queue), for mock windows, screenshots and tests. It
-//! simulates the pass and the playback clock on a recording of speech
-//! built from the demo clips' levels the way the boards build it, and
-//! draws that recording's picture from Live's demo take, so a still of a
-//! state is the same picture every time.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The demo source: a model of the files, their queue and the player, for
+//! mock windows, screenshots and tests. It simulates the pass and the
+//! playback clock on a recording of speech built from the demo clips'
+//! levels, and draws that recording's picture from Live's demo take, so a
+//! still of a state is the same picture every time.
 
 use super::model::{
     Cmd, Estimate, FileId, Kind, Pass, Place, Play, Reason, Row, Save, Source, Strength, View,
@@ -16,10 +18,10 @@ use std::sync::{Arc, OnceLock};
 /// One column of the recording's levels: 50 ms.
 const COL: f64 = 0.05;
 
-/// The pass, × real time: Quality on one core (appeng's measurement).
+/// The pass, × real time: Quality on one core, as measured.
 pub const SPEED: f64 = 4.2;
-/// Review stills that would last under a second at [`SPEED`] run at this
-/// labelled demo speed (the boards' caught-up states).
+/// States that would last under a second at [`SPEED`] (the playhead caught
+/// up with the pass) run at this speed, so that a still shows them.
 const DEMO_SPEED: f64 = 0.05;
 /// To the first cleaned block ("about half a second"); also a new front's
 /// warm-up after a seek.
@@ -31,8 +33,8 @@ const POUR: f64 = 0.4;
 
 // ---------------------------------------------------------------- the sample
 
-/// The boards' seeded generator (`mulberry32`), so the sample is the same
-/// recording on every board.
+/// A seeded generator (`mulberry32`), so the sample is the same recording
+/// every time.
 struct Rng(u32);
 
 impl Rng {
@@ -75,8 +77,8 @@ fn phrases(c: &Clip) -> Vec<(usize, usize)> {
 /// A recording of `n` columns built from the clip's real levels as speech:
 /// its phrases varied in length, order and level, pauses of 0.5 to 3 s
 /// between them (now and then 5 to 10 s), room noise after the last word.
-/// It starts on speech, so a board at 0:00 shows the cleaned voice at once
-/// (F16), not a silent intro. A file no longer than the clip is the clip.
+/// It starts on speech, so a still at 0:00 shows the cleaned voice at
+/// once, not a silent intro. A file no longer than the clip is the clip.
 fn sample(n: usize, c: &Clip) -> (Vec<f32>, Vec<f32>) {
     let (mut raw, mut clean) = (vec![0.0f32; n], vec![0.0f32; n]);
     let noise: Vec<f32> = (0..c.frames())
@@ -222,7 +224,7 @@ struct Seg {
     from: f64,
 }
 
-/// One file's pass and playback (FileModel).
+/// One file's pass and playback.
 struct Sim {
     length: f64,
     /// The recording's picture, cleaned all through, and as far as the
@@ -327,7 +329,7 @@ impl Sim {
         self.active = Some(0);
     }
 
-    /// Straight to a moment, the pour and the morph over (board states).
+    /// Straight to a moment, the pour and the morph over (the named states).
     fn preset(&mut self, p: &Pre, now: f64) {
         let past = now - 10.0;
         let l = self.length;
@@ -544,7 +546,7 @@ impl Sim {
 
 // ---------------------------------------------------------------- the page's files
 
-/// A board state's moment for the selected file.
+/// A named state's moment for the selected file.
 #[derive(Clone, Debug, Default)]
 struct Pre {
     pos: f64,
@@ -556,7 +558,7 @@ struct Pre {
     holding: bool,
 }
 
-/// One file on the page (the board's row).
+/// One file on the page.
 #[derive(Clone)]
 struct DRow {
     id: FileId,
@@ -642,7 +644,7 @@ fn voice_note(id: FileId) -> DRow {
     }
 }
 
-/// The cleaned file's name: "interview (cleaned).m4a" (O3: the same format).
+/// The cleaned file's name: "interview (cleaned).m4a" (the same format).
 pub fn output_name(name: &str) -> String {
     match name.rfind('.') {
         Some(i) => format!("{} (cleaned){}", &name[..i], &name[i..]),
@@ -650,7 +652,7 @@ pub fn output_name(name: &str) -> String {
     }
 }
 
-/// The demo's files: the board's queue and the selected file's model.
+/// The demo's files: the queue and the selected file's model.
 pub struct DemoFiles {
     rows: Vec<DRow>,
     sel: usize,
@@ -660,7 +662,7 @@ pub struct DemoFiles {
     save_wait: bool,
     /// A long write: how far it is.
     saving: Option<f64>,
-    /// A review still at the labelled demo speed.
+    /// A still at the demo speed ([`DEMO_SPEED`]).
     demo_speed: bool,
     /// Screenshots: the clock stands still.
     frozen: bool,
@@ -670,7 +672,7 @@ pub struct DemoFiles {
     /// Clear all took these (and the selection then), at this moment:
     /// Undo brings them back for [`crate::files::jobs::UNDO_FOR`].
     cleared: Option<(Vec<DRow>, usize, f64)>,
-    /// "Save all and quit" waits for this many files (the dev "quitting"
+    /// "Save all and quit" waits for this many files (the "quitting"
     /// state).
     quitting: Option<usize>,
 }
@@ -695,12 +697,14 @@ impl Default for DemoFiles {
     }
 }
 
-/// States the daemon reports that have no board (PLAN §3 copy).
-pub const MORE_STATES: [&str; 13] = [
+/// The daemon's other problems, each a state of its own.
+pub const MORE_STATES: [&str; 15] = [
     "unreadable",
     "no-sound",
     "silent",
     "engine",
+    "processor",
+    "engine-files",
     "stopped",
     "stopped-again",
     "cache",
@@ -712,11 +716,10 @@ pub const MORE_STATES: [&str; 13] = [
     "moved-save",
 ];
 
-/// App-Files2's states that App-Files has no name for (its "Several ·"
-/// states; "queue" is its "Several · cleaning").
+/// States of a list of files, beside "queue".
 pub const LIST_STATES: [&str; 3] = ["save-all", "all-saved", "five"];
 
-/// The board's state names (App-Files' "State" tweak).
+/// The names of the states (see [`DemoFiles::preset`]).
 pub const STATES: [&str; 19] = [
     "empty",
     "drag-over",
@@ -745,9 +748,8 @@ impl DemoFiles {
         self.next_id - 1
     }
 
-    /// A board state at `now`, then `secs` of it played (the boards render
-    /// their stills 3 s after the state is set); the clock then stands
-    /// still. Unknown names give the empty page.
+    /// The state `name` at `now`, then `secs` of it played; the clock then
+    /// stands still. Unknown names give the empty page.
     pub fn preset(name: &str, now: f64, secs: f64) -> DemoFiles {
         let mut d = DemoFiles::default();
         let mut pre = Pre::default();
@@ -787,9 +789,9 @@ impl DemoFiles {
                 d.demo_speed = true;
             }
             "cleaned" => d.rows = vec![at(interview(i1), None, 233.0)],
-            // a finished file just opened: nothing heard yet (F16)
+            // a finished file just opened: nothing heard yet
             "cleaned-start" => d.rows = vec![at(interview(i1), None, 0.0)],
-            // dev: the selected file stopped partway (another was played)
+            // the selected file stopped partway (another was played)
             "stopped-partway" => {
                 d.rows = vec![
                     at(interview(i1), Some(400.0), 0.0),
@@ -928,10 +930,20 @@ impl DemoFiles {
                     ..at(interview(i1), Some(388.0), 0.0)
                 }]
             }
-            // the daemon's other problems (PLAN §3, no boards)
+            // the daemon's other problems
             "unreadable" => {
                 d.rows = vec![DRow {
                     att: Some(Reason::Unreadable),
+                    ..DRow::new(i1, "interview.m4a", 0.0)
+                }]
+            }
+            // said before the file's length is: only its name is known
+            "processor" | "engine-files" => {
+                d.rows = vec![DRow {
+                    att: Some(match name {
+                        "processor" => Reason::Processor,
+                        _ => Reason::EngineFiles,
+                    }),
                     ..DRow::new(i1, "interview.m4a", 0.0)
                 }]
             }
@@ -962,13 +974,12 @@ impl DemoFiles {
             _ => {}
         }
         if name == "strength-change" {
-            // the board's still shows the played part at Medium too (its
-            // model keeps the strength across the state's two loads)
+            // at Medium from the start, the part already played too
             d.strength = Strength::Medium;
         }
         d.load(d.sel, Some(&pre), fresh, now);
-        // the board's "Added" still is captured just before the pass's
-        // rate is known (3 s): Save, not "Ready in …"
+        // "added" shows the moment just before the pass's rate is known
+        // (3 s): Save, not "Ready in …"
         let secs = if fresh { secs.min(2.9) } else { secs };
         d.last = Some(now);
         d.advance(secs, now);
@@ -976,7 +987,7 @@ impl DemoFiles {
         d
     }
 
-    /// The live demo (mock windows): `n` sample files to start with.
+    /// The live demo (mock windows): no file to start with.
     pub fn live() -> DemoFiles {
         DemoFiles::default()
     }
@@ -1009,7 +1020,7 @@ impl DemoFiles {
             .position(|r| r.att.is_none() && r.length > 0.0 && !r.done())
     }
 
-    /// Load row `i` into the model (the board's `loadRow`).
+    /// Load row `i` into the model.
     fn load(&mut self, i: usize, pre: Option<&Pre>, fresh: bool, now: f64) {
         self.sim = None;
         let Some(r) = self.rows.get(i).cloned() else {
@@ -1177,8 +1188,7 @@ impl DemoFiles {
         };
         let time_left = match sim {
             Some(s) if !self.demo_speed => s.time_left(now),
-            // a file further down the list, at the pass's speed (as the
-            // board's rows)
+            // a file further down the list, at the pass's speed
             None if !self.demo_speed => {
                 let covered = match (&r.segments, r.rendered) {
                     (Some(g), _) => g.iter().map(|(a, b)| b - a).sum(),
@@ -1213,6 +1223,8 @@ impl DemoFiles {
             reduced: false,
             tracks: 1,
             dropped: 0,
+            sound_only: false,
+            winget: false,
             track: 0,
             titles: Vec::new(),
             strength: self.strength,
@@ -1227,7 +1239,7 @@ impl Source for DemoFiles {
         let sel_id = self.rows.get(self.sel).map(|r| r.id);
         match c {
             Cmd::Choose => {
-                // the boards' sample: the long interview
+                // the sample: the long interview
                 if self.rows.is_empty() {
                     let id = self.id();
                     self.rows.push(interview(id));
@@ -1347,7 +1359,7 @@ impl Source for DemoFiles {
                     self.sel = 0;
                 }
             }
-            // the boards' files have one sound track and no call
+            // the demo's files have one sound track and no call
             Cmd::Track(..) | Cmd::CleanAnyway | Cmd::CleanNext(_) => {}
             Cmd::CancelQuit => self.quitting = None,
             Cmd::UndoClear => {

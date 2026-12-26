@@ -1,21 +1,26 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The Files page's jobs, kept by the daemon so they outlive the window
 //! (which is replaced on every launch). Each file is cleaned by a worker
 //! process of its own (`hushmic clean --worker`, see [`super::worker`]).
-//! One cleans at a time, in the order the files were added, except the
-//! file the user plays, which goes first; a file it overtook waits stopped
-//! (SIGSTOP) where it was and goes on after. While an app uses HushMic and
-//! the microphone's engine has stepped down for want of CPU, cleaning
-//! waits too: the call comes first (unless the user says "Clean anyway").
+//! Up to three clean at once ([`lanes_for`]), one while an app uses
+//! HushMic, in the order the files were added, except the file the user
+//! plays, which goes first; a file it overtook waits stopped (SIGSTOP)
+//! where it was and goes on after. While an app uses HushMic and the
+//! microphone's engine has stepped down for want of CPU, cleaning waits
+//! too: the call comes first (unless the user says "Clean anyway").
 //!
-//! A cleaned file's output for Save is prepared in its cache at the page's
-//! strength (`clean --worker --prepare`, one file at a time, a file the
-//! user saves first), so Save itself only puts it in place. A new strength
-//! prepares again.
+//! A cleaned file's output for Save is prepared in its cache at the file's
+//! own strength (`clean --worker --prepare`, one file at a time, a file
+//! the user saves first), so Save itself only puts it in place. A new
+//! strength prepares again.
 //!
 //! Driven by the daemon's main loop (the spawn ties each worker to the
 //! calling thread's life, so that must be the main thread).
 
-use super::cache::{bytes_needed, free_bytes};
+use super::about;
+use super::cache::bytes_needed;
 use super::save::Pick;
 use super::worker::{save_problem, short_reason, Args, Command, Msg, Prepare, Problem};
 use crate::appstate::{FileJob, FilesState, FolderMiss, JobState};
@@ -171,6 +176,8 @@ struct Job {
     probe: Option<Live>,
     /// The file was looked at (or opened by its pass): no first look.
     looked: bool,
+    /// Its pass had an ffmpeg.
+    had_ffmpeg: bool,
 }
 
 impl Job {
@@ -179,6 +186,7 @@ impl Job {
             wire,
             probe: None,
             looked: false,
+            had_ffmpeg: false,
             worker: None,
             front: None,
             saver: None,
@@ -194,6 +202,13 @@ impl Job {
     fn want(&self) -> Option<f32> {
         (self.wire.state == JobState::Done)
             .then(|| self.save.as_ref().map_or(self.wire.db, |s| s.0))
+    }
+
+    /// Something ffmpeg has to do was left out, for there was none.
+    fn lacks_ffmpeg(&self) -> bool {
+        let w = &self.wire;
+        let short = w.reduced || w.dropped > 0 || w.sound_only || !w.same_format;
+        !self.had_ffmpeg && w.state == JobState::Done && !w.saving && short
     }
 
     /// It needs preparing at `want`.
@@ -236,7 +251,7 @@ pub struct Jobs {
     played: Option<u64>,
     /// "Clean next": this file's turn comes before the others that wait.
     next: Option<u64>,
-    /// How many files clean at once while no app uses HushMic (F8): up to
+    /// How many files clean at once while no app uses HushMic: up to
     /// [`MOST_LANES`], a quarter of the cores; one while an app does.
     lanes: usize,
     /// Cleaning waits: an app uses HushMic while the microphone's engine
@@ -301,7 +316,7 @@ pub const FOLDER_LOOK_EVERY: Duration = Duration::from_secs(30);
 /// waits silently for good.
 pub const FOLDER_LOOK_LIMIT: Duration = Duration::from_secs(10);
 
-/// At most this many files clean at once (F8).
+/// At most this many files clean at once.
 pub const MOST_LANES: usize = 3;
 
 /// How many files clean at once on a machine with `cores`: a quarter of
@@ -364,17 +379,17 @@ impl Jobs {
             looker: Arc::new(|d: &Path| d.is_dir()),
             folder_unreachable: false,
             spawner,
-            free: Box::new(free_bytes),
+            free: Box::new(crate::sys::free_bytes),
         }
     }
 
-    /// Free space as `free` says (tests).
     /// Tests: this many files clean at once while no app uses HushMic.
     pub fn with_lanes(mut self, lanes: usize) -> Jobs {
         self.lanes = lanes.max(1);
         self
     }
 
+    /// Tests: free space as `free` says.
     pub fn with_free(mut self, free: impl Fn(&Path) -> io::Result<u64> + 'static) -> Jobs {
         self.free = Box::new(free);
         self
@@ -421,8 +436,8 @@ impl Jobs {
     /// the one asked for at the first Save). A folder that is gone
     /// (deleted, or a sandbox grant that did not last) counts as none: next
     /// to the original again, and in a sandbox the page asks again.
-    /// It is looked at once (off the loop) at once, at the start and at
-    /// each choice, so one already gone is not shown by its old name.
+    /// It is looked at right away (off the loop), at the start and at each
+    /// choice, so one already gone is not shown by its old name.
     pub fn set_folder(&mut self, needs: bool, folder: Option<PathBuf>) {
         (self.needs_folder, self.folder) = (needs, folder);
         (self.folder_look, self.folder_unreachable) = (None, false);
@@ -691,7 +706,7 @@ impl Jobs {
     }
 
     /// Once nothing is busy any more: the files cleaned since the last
-    /// time, if any (for "3 recordings cleaned.").
+    /// time, if any (for "3 recordings are ready.").
     pub fn take_cleaned(&mut self) -> Option<Cleaned> {
         if self.busy() > 0 || self.cleaned.is_empty() {
             return None;
@@ -712,7 +727,7 @@ impl Jobs {
     }
 
     /// The note's Save all: every cleaned file not saved yet, next to its
-    /// original (or into the chosen folder) at the page's strength, as the
+    /// original (or into the chosen folder) at its own strength, as the
     /// page's Save all; not those that need attention or wait for the
     /// user's word. How many; refused (the window must ask where) in a
     /// sandbox with no folder yet.
@@ -899,8 +914,14 @@ impl Jobs {
     /// Add a file; a file already on the page keeps its job. Its id.
     pub fn add(&mut self, path: &str) -> Result<u64, String> {
         absolute(path)?;
-        if let Some(j) = self.list.iter().find(|j| j.wire.path == path) {
-            return Ok(j.wire.id);
+        if let Some(j) = self.list.iter_mut().find(|j| j.wire.path == path) {
+            let id = j.wire.id;
+            if self.engine.ffmpeg.is_some() && j.lacks_ffmpeg() {
+                end(j);
+                *j = j.renewed(path.to_string(), 0);
+                self.reconcile();
+            }
+            return Ok(id);
         }
         match std::fs::metadata(path) {
             Ok(m) if m.is_file() => {}
@@ -1185,7 +1206,7 @@ impl Jobs {
             self.anyway = false;
         }
         self.yield_now();
-        // an app began or ended: one file at a time, or several (F8)
+        // an app began or ended: one file at a time, or several
         if self.lanes_now() != lanes {
             self.reconcile();
         }
@@ -1234,7 +1255,8 @@ impl Jobs {
                 Ok(path) => (j.wire.saved, j.wire.saved_db) = (Some(path), at),
                 Err(_) if cancelled => {}
                 Err((kind, detail)) => {
-                    eprintln!("[hushmic] {}: save: {detail}", j.wire.path);
+                    let line = about(&j.wire.path, format_args!("save: {detail}"));
+                    eprintln!("[hushmic] {line}");
                     folder_gone = kind == Problem::FolderGone;
                     j.wire.save_detail = save_note(kind, &detail, into.as_deref(), &j.wire.path);
                     j.wire.save_problem = Some(kind);
@@ -1284,10 +1306,9 @@ impl Jobs {
                 let need = frames.map_or(0, |f| bytes_needed(f, stored) * cleaning.max(1) as u64);
                 let free = (self.free)(&self.root).unwrap_or(u64::MAX);
                 if need > free {
-                    eprintln!(
-                        "[hushmic] {}: the cleaned sound needs {need} bytes, {free} are free",
-                        w.path
-                    );
+                    let what =
+                        format_args!("the cleaned sound needs {need} bytes, {free} are free");
+                    eprintln!("[hushmic] {}", about(&w.path, what));
                     w.state = JobState::NeedsAttention;
                     w.problem = Some(Problem::NoSpace);
                     end(j);
@@ -1327,7 +1348,7 @@ impl Jobs {
                 }
             }
             Heard::Said(Msg::Error { kind, detail }) => {
-                eprintln!("[hushmic] {}: {detail}", w.path);
+                eprintln!("[hushmic] {}", about(&w.path, detail));
                 w.state = JobState::NeedsAttention;
                 w.problem = Some(kind);
                 if kind == Problem::Failed {
@@ -1346,7 +1367,8 @@ impl Jobs {
                     l.w.reap();
                 }
                 if j.open() {
-                    eprintln!("[hushmic] {}: the file worker ended early", j.wire.path);
+                    let line = about(&j.wire.path, "the file worker ended early");
+                    eprintln!("[hushmic] {line}");
                     j.wire.state = JobState::NeedsAttention;
                     j.wire.problem = Some(Problem::Crashed);
                     j.wire.stops += 1;
@@ -1494,7 +1516,7 @@ impl Jobs {
                 j.looked = true;
                 // a pass that started meanwhile knows better
                 if let Some(kind) = problem.filter(|_| j.worker.is_none() && j.open()) {
-                    eprintln!("[hushmic] {}: {detail}", j.wire.path);
+                    eprintln!("[hushmic] {}", about(&j.wire.path, detail));
                     j.wire.state = JobState::NeedsAttention;
                     j.wire.problem = Some(kind);
                     if j.save.take().is_some() {
@@ -1686,6 +1708,7 @@ impl Jobs {
             probe: false,
             prepare: None,
         };
+        j.had_ffmpeg = args.ffmpeg.is_some();
         match self.spawner.spawn(&args, j.wire.id, serial) {
             Ok(mut w) => {
                 if let Some(at) = j.front.take() {
@@ -1725,7 +1748,8 @@ fn saver_heard(j: &mut Job, heard: Heard) {
             }
         }
         Heard::Said(Msg::SaveFailed { kind, detail }) => {
-            eprintln!("[hushmic] {}: preparing the save: {detail}", j.wire.path);
+            let what = format_args!("preparing the save: {detail}");
+            eprintln!("[hushmic] {}", about(&j.wire.path, what));
             let note = save_note(kind, &detail, None, &j.wire.path);
             saver_failed(j, db, kind, note);
             if let Some((mut l, _)) = j.saver.take() {
@@ -1737,7 +1761,8 @@ fn saver_heard(j: &mut Job, heard: Heard) {
                 l.w.reap();
             }
             if j.wire.prepared != Some(db) && j.failed_db != Some(db) {
-                eprintln!("[hushmic] {}: the file worker ended early", j.wire.path);
+                let line = about(&j.wire.path, "the file worker ended early");
+                eprintln!("[hushmic] {line}");
                 saver_failed(j, db, Problem::Crashed, None);
             }
         }
@@ -1893,7 +1918,6 @@ impl Processes {
 
 impl Spawner for Processes {
     fn spawn(&mut self, args: &Args, id: u64, serial: u64) -> io::Result<Box<dyn Worker>> {
-        use std::os::unix::process::CommandExt;
         use std::process::Stdio;
         let mut c = match &self.exe {
             Some(exe) => std::process::Command::new(exe),
@@ -1903,17 +1927,9 @@ impl Spawner for Processes {
             .args(args.to_args())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        // SAFETY: one plain syscall between fork and exec. SIGKILL, not
-        // SIGTERM: a stopped worker would hold a SIGTERM until continued.
-        unsafe {
-            c.pre_exec(|| {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = c.spawn()?;
+        // Killed, not asked: a stopped worker would hold a SIGTERM until
+        // continued.
+        let mut child = crate::sys::spawn_bound(&mut c, crate::sys::End::Killed)?;
         let out = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let tell = self.tell.clone();
         std::thread::Builder::new()
@@ -1926,7 +1942,9 @@ impl Spawner for Processes {
                             serial,
                             heard: Heard::Said(m),
                         }),
-                        Err(_) => eprintln!("[hushmic] file worker: {line}"),
+                        Err(_) => {
+                            eprintln!("[hushmic] file worker: {}", super::for_the_log(&line));
+                        }
                     }
                 }
                 tell(JobEvent {
@@ -1999,9 +2017,7 @@ impl Worker for Process {
     }
 
     fn hold(&mut self, on: bool) {
-        let sig = if on { libc::SIGSTOP } else { libc::SIGCONT };
-        // SAFETY: a signal to our own child, not yet reaped.
-        unsafe { libc::kill(self.child.id() as libc::pid_t, sig) };
+        crate::sys::hold(&self.child, on);
     }
 
     fn end(&mut self) {
@@ -2026,6 +2042,15 @@ impl Worker for Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An absolute path, as this system writes one.
+    fn abs(name: &str) -> String {
+        if cfg!(windows) {
+            format!("C:\\{name}")
+        } else {
+            format!("/{name}")
+        }
+    }
     use std::sync::Mutex;
 
     /// What the fake workers were told, in order: "spawn 1", "hold 1",
@@ -2275,10 +2300,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// F8: files clean side by side, as many as the machine has lanes
-    /// for, while no app uses HushMic; one at a time while one does (the
-    /// others wait stopped). "Clean next" puts a file before the others
-    /// that wait, never stopping one that cleans.
+    /// Files clean side by side, as many as the machine has lanes for,
+    /// while no app uses HushMic; one at a time while one does (the others
+    /// wait stopped). "Clean next" puts a file before the others that wait,
+    /// never stopping one that cleans.
     #[test]
     fn several_files_clean_at_once_until_an_app_uses_hushmic() {
         assert_eq!(
@@ -2391,9 +2416,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// F2: only a call is kept clean at a file's cost. A busy computer
-    /// with no app using HushMic cleans on; "Clean anyway" cleans on
-    /// during a call, until it ends (the next call waits again).
+    /// Only a call is kept clean at a file's cost. A busy computer with no
+    /// app using HushMic cleans on; "Clean anyway" cleans on during a call,
+    /// until it ends (the next call waits again).
     #[test]
     fn cleaning_waits_only_while_an_app_uses_hushmic() {
         let (mut j, log, f, dir) = setup("yield-app");
@@ -2469,6 +2494,54 @@ mod tests {
         j.shutdown();
         assert_eq!(take(&log), ["end 2"]);
         assert!(j.state().jobs.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The page says "install ffmpeg and add the file again".
+    #[test]
+    fn a_file_added_again_is_cleaned_anew_once_ffmpeg_is_there() {
+        let (mut j, log, f, dir) = setup("ffmpeg-came");
+        let a = j.add(&f[0]).unwrap();
+        j.heard(said(
+            a,
+            1,
+            Msg::Opened {
+                rate: 48_000,
+                channels: 1,
+                stored: 1,
+                frames: Some(48_000),
+                video: false,
+                codec: "aac".into(),
+                ffmpeg: false,
+                reduced: true,
+                tracks: 1,
+                cleaning: 1,
+                dropped: 0,
+                track: 0,
+                titles: Vec::new(),
+            },
+        ));
+        cleaned(&mut j, a, 1);
+        assert_eq!(states(&j), [Done]);
+        take(&log);
+        // still none: it stays as it is
+        assert_eq!(j.add(&f[0]), Ok(a));
+        assert_eq!((states(&j), take(&log).len()), (vec![Done], 0));
+        // it came
+        j.set_engine(EngineChoice {
+            ffmpeg: Some("ffmpeg".into()),
+            ..engine()
+        });
+        assert_eq!(j.add(&f[0]), Ok(a));
+        assert_eq!(states(&j), [Cleaning]);
+        assert!(!j.state().jobs[0].reduced);
+        // with it, once is enough
+        let serial = j.list[0].worker.as_ref().unwrap().serial;
+        cleaned(&mut j, a, serial);
+        j.list[0].wire.dropped = 1;
+        assert_eq!(j.add(&f[0]), Ok(a));
+        assert_eq!(states(&j), [Done]);
+        j.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2574,7 +2647,7 @@ mod tests {
         let a = j.add(&f[0]).unwrap();
         take(&log);
         // Asked while cleaning: nothing yet.
-        assert!(j.save(a, Some("/out".into())).is_ok());
+        assert!(j.save(a, Some(abs("out").into())).is_ok());
         assert!(j.state().jobs[0].saving);
         assert_eq!(take(&log), Vec::<String>::new());
         // A strength changed after Save: Save keeps the one it was asked at.
@@ -2583,7 +2656,7 @@ mod tests {
         assert_eq!(take(&log), ["stop", "prepare 1 at 12", "reap 1"]);
         // The next preparation (at 30) waits for the Save.
         j.heard(prepared(a, 2, 12.0));
-        assert_eq!(take(&log), ["end 1", "deliver 1 /out"]);
+        assert_eq!(take(&log), ["end 1", &format!("deliver 1 {}", abs("out"))]);
         j.heard(JobEvent {
             id: a,
             serial: 3,
@@ -2611,7 +2684,7 @@ mod tests {
     /// Clear all takes every file off the page for a moment: Undo brings
     /// them back in order with what they had (the cleaned one cleaned,
     /// the one cleaning queued again), and after [`UNDO_FOR`] they end
-    /// for good, caches and all (A1).
+    /// for good, caches and all.
     #[test]
     fn clear_all_can_be_undone_for_a_moment() {
         let (mut j, log, f, dir) = setup("clear");
@@ -2692,8 +2765,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// F3: "Save all and quit" saves what quitting would lose, a file
-    /// still cleaning once cleaned, then says quit; a Save that fails keeps
+    /// "Save all and quit" saves what quitting would lose, a file still
+    /// cleaning once cleaned, then says quit; a Save that fails keeps
     /// HushMic up.
     #[test]
     fn save_all_and_quit_quits_once_everything_is_saved() {
@@ -2741,9 +2814,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A104 SF-Q1: a file that came to be at stake after "Save all and
-    /// quit" was chosen keeps HushMic up: the window asks again. The page
-    /// says how many files quitting waits for; Cancel stops the quit.
+    /// A file that came to be at stake after "Save all and quit" was chosen
+    /// keeps HushMic up: the window asks again. The page says how many
+    /// files quitting waits for; Cancel stops the quit.
     #[test]
     fn a_file_added_while_quitting_is_asked_about() {
         let (mut j, _log, f, dir) = setup("save-quit-late");
@@ -2774,9 +2847,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A104 SF-Q1: quitting takes HushMic out of the call, so a file
-    /// still cleaning doesn't wait for the call to end; Cancel puts the
-    /// wait back, and keeps HushMic up.
+    /// Quitting takes HushMic out of the call, so a file still cleaning
+    /// doesn't wait for the call to end; Cancel puts the wait back, and
+    /// keeps HushMic up.
     #[test]
     fn save_all_and_quit_cleans_through_a_call_until_cancelled() {
         let (mut j, _log, f, dir) = setup("save-quit-call");
@@ -2803,8 +2876,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir2);
     }
 
-    /// A104 SF-Q1 (c): a Save that waits for the chosen folder's look is
-    /// waited for too, then HushMic quits.
+    /// A Save that waits for the chosen folder's look is waited for too,
+    /// then HushMic quits.
     #[test]
     fn save_all_and_quit_waits_for_the_folder() {
         let (mut j, log, f, dir) = setup("save-quit-folder");
@@ -2838,10 +2911,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A104 N-T1, N-T2: another track starts over on it and keeps what
-    /// is known of the file's tracks (the picker stays; a second change
-    /// is checked against them); the track already cleaned, or one the
-    /// file hasn't, is said so.
+    /// Another track starts over on it and keeps what is known of the
+    /// file's tracks (the picker stays; a second change is checked against
+    /// them); the track already cleaned, or one the file hasn't, is said so.
     #[test]
     fn another_track_keeps_the_files_tracks() {
         let (mut j, _log, f, dir) = setup("track-change");
@@ -2888,9 +2960,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// F3: a row's × on a file quitting would lose (cleaned and not
-    /// saved, or cleaning) can be undone as Clear all can: it comes back
-    /// where it was, cleaned; a saved one goes at once.
+    /// A row's × on a file quitting would lose (cleaned and not saved, or
+    /// cleaning) can be undone as Clear all can: it comes back where it
+    /// was, cleaned; a saved one goes at once.
     #[test]
     fn a_removed_unsaved_file_can_be_undone() {
         let (mut j, log, f, dir) = setup("remove-undo");
@@ -2922,8 +2994,8 @@ mod tests {
     }
 
     /// A Save under way when Clear all comes is cancelled; one that lands
-    /// all the same is saved after Undo. A saved copy says its strength
-    /// (A2), so the row can offer Save at another.
+    /// all the same is saved after Undo. A saved copy says its strength,
+    /// so the row can offer Save at another.
     #[test]
     fn a_saved_copy_says_its_strength_and_clear_all_cancels_a_save() {
         let (mut j, log, f, dir) = setup("clear-save");
@@ -2947,7 +3019,7 @@ mod tests {
         j.heard(prepared(a, 4, 24.0));
         assert!(j.save(a, None).is_ok());
         assert!(j.state().jobs[0].saving);
-        // F5: its name says the other strength ("(cleaned, Strong)")
+        // its name says the other strength ("(cleaned, Strong)")
         assert!(take(&log).contains(&format!("deliver {a}  as Strong")));
         assert_eq!(j.at_stake(), 1);
         j.clear();
@@ -2966,9 +3038,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// B11: the note's Save all saves every cleaned file not saved (not
-    /// one that needs attention), and says once all are through: how many
-    /// were saved, and how many weren't.
+    /// The note's Save all saves every cleaned file not saved (not one that
+    /// needs attention), and says once all are through: how many were
+    /// saved, and how many weren't.
     #[test]
     fn the_notes_save_all_saves_the_cleaned_and_reports_once() {
         let (mut j, log, f, dir) = setup("save-all");
@@ -3022,9 +3094,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// B9: each file that waits gets a first look, two at a time; one
-    /// that can't be cleaned is marked at once, with what is wrong, and
-    /// the queue goes on without it.
+    /// Each file that waits gets a first look, two at a time; one that
+    /// can't be cleaned is marked at once, with what is wrong, and the
+    /// queue goes on without it.
     #[test]
     fn a_file_that_waits_is_looked_at_and_marked_at_once() {
         let (mut j, log, f, dir) = setup("probe");
@@ -3076,7 +3148,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The guards review's mutations got past (N-F4).
     #[test]
     fn clear_all_starts_a_cleaning_file_over_on_undo() {
         let (mut j, log, f, dir) = setup("clear-reset");
@@ -3779,8 +3850,8 @@ mod tests {
             serial: 3,
             heard: Heard::Saved(Ok("x".into())),
         });
-        assert!(j.save(a, Some("/other".into())).is_ok());
-        assert_eq!(take(&log), ["deliver 1 /other"]);
+        assert!(j.save(a, Some(abs("other").into())).is_ok());
+        assert_eq!(take(&log), [format!("deliver 1 {}", abs("other"))]);
         j.heard(JobEvent {
             id: a,
             serial: 4,
@@ -3891,8 +3962,8 @@ mod tests {
         });
         assert_eq!(j.state().jobs[0].save_problem, Some(Problem::NoSpace));
         take(&log);
-        assert!(j.save(a, Some("/elsewhere".into())).is_ok());
-        assert_eq!(take(&log), ["deliver 1 /elsewhere"]);
+        assert!(j.save(a, Some(abs("elsewhere").into())).is_ok());
+        assert_eq!(take(&log), [format!("deliver 1 {}", abs("elsewhere"))]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

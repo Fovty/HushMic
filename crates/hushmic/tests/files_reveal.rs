@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! "Show in folder" on a PRIVATE session bus: the file manager's
 //! `ShowItems` with the file's URI; without a file manager, the OpenURI
 //! portal's `OpenDirectory` with the file itself. Self-skips without
 //! `dbus-daemon`. Its own binary: the bus address is process-global.
+#![cfg(unix)]
 
 use hushmic::files::reveal::{file_uri, show_in_folder};
 use std::io::{BufRead, BufReader};

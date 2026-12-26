@@ -1,11 +1,15 @@
-//! The dropdown (`.hm-app-select` with its `.hm-app-list`) and menus
-//! (`.hm-app-menu`). Popups float on egui's Foreground order (above the
-//! light layer), with `shadow-pop`; a click outside or Escape closes them.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The dropdown with its list, and menus. Popups float on egui's Foreground
+//! order (above the light layer), with `shadow-pop`; a click outside or
+//! Escape closes them.
 //!
-//! The keyboard stays on the field (or the menu's button), as in a combo
-//! box: Enter, Space or an arrow opens the list, arrows and Home/End move a
-//! highlight, Enter or Space chooses, Escape closes; focus never leaves the
-//! field, and screen readers follow the highlight as its active descendant.
+//! The keys are a combo box's: Enter, Space or an arrow opens the list
+//! (Enter or Space a menu), arrows and Home/End move a highlight, Enter or
+//! Space chooses, Escape closes. Keyboard focus follows the highlight
+//! through the open list's items, so screen readers speak each one; a
+//! choice or Escape gives it back to the field (or the menu's button).
 
 use eframe::egui::{
     self, pos2, vec2, Area, Context, EventFilter, Id, Key, Modifiers, Order, PointerButton, Pos2,
@@ -110,10 +114,10 @@ fn set_list_state(ctx: &Context, id: Id, st: ListState) {
 }
 
 // The items of an open list or menu take keyboard focus in turn, so a
-// screen reader speaks each one as the highlight moves (UX panel B16):
-// AccessKit's AT-SPI adapter has no active descendant, and Orca speaks
-// only what has focus. The keys stay the list's (`list_keys` reads them on
-// the anchor's behalf); Tab leaves the list.
+// screen reader speaks each one as the highlight moves: AccessKit's AT-SPI
+// adapter has no active descendant, and Orca speaks only what has focus.
+// The keys stay the list's (`list_keys` reads them on the anchor's behalf);
+// Tab leaves the list.
 
 fn items_key(anchor: Id) -> Id {
     anchor.with("hm-items")
@@ -225,7 +229,7 @@ fn label_room(w: f32) -> f32 {
 const FIELD_ROWS: usize = 3;
 
 /// The field's label: one line, or up to three when the name needs them;
-/// only a name longer than that is shortened with "…" (UX panel B19:
+/// only a name longer than that is shortened with "…" (on one line it was
 /// "Built-in Audio Di…" in the Input card, 117 px of text at 960, where
 /// "Digital Microphone" alone takes 123).
 fn field_text(ctx: &Context, label: &str, color: egui::Color32, w: f32) -> text::TextBlock {
@@ -307,8 +311,7 @@ fn select_as(
         info.current_text_value = Some(cur.clone());
         info
     });
-    // fields, list rows and menu items light at once (no transition on
-    // the boards)
+    // fields, list rows and menu items light at once (no transition)
     let hov = if hovered(&resp) { 1.0 } else { 0.0 };
     let p = ui.painter();
     match quiet {
@@ -449,8 +452,7 @@ fn select_as(
                     resp.widget_info(|| {
                         WidgetInfo::selected(WidgetType::SelectableLabel, true, sel, &lab)
                     });
-                    // its second line ("Now: …") is its description (UX
-                    // panel round 2, A34)
+                    // its second line ("Now: …") is its description
                     let note = (!items[i].note.is_empty()).then(|| items[i].note.to_owned());
                     a11y(&ctx, rid, |node| {
                         node.set_role(Role::ListBoxOption);
@@ -462,8 +464,7 @@ fn select_as(
                     });
                     let lit = hovered(&resp) || hi == Some(i);
                     // the chosen one: the selection's filled pill, as the
-                    // rail's current page (UX panel round 2, A18); the
-                    // highlight over it
+                    // rail's current page; the highlight over it
                     if sel {
                         super::selected(&p, r, 6.0, &pal);
                     }
@@ -515,7 +516,7 @@ fn select_as(
         node.set_has_popup(HasPopup::Listbox);
         node.set_expanded(open);
         // the choice, where Orca reads it: AT-SPI shows a combo box's
-        // value to no one (UX panel B16)
+        // value to no one
         node.set_description(cur.clone());
     });
     set_list_state(
@@ -569,11 +570,11 @@ pub struct MenuItem<'a> {
     pub hint: Option<&'a str>,
 }
 
-/// A menu (`.hm-app-menu`): 34 px items with a 16 px icon, 6 px padding,
-/// 12 px radius, its content at least 196 px wide. With `above`, `at` is its
-/// bottom-left corner (the rail's More menu opens upwards). `key` is what
-/// [`list_keys`] read on the menu's button this frame. Returns the chosen
-/// item and whether it should close.
+/// A menu: 34 px items with a 16 px icon, 6 px padding, 12 px radius, its
+/// content at least 196 px wide. With `above`, `at` is its bottom-left
+/// corner (the rail's More menu opens upwards). `key` is what [`list_keys`]
+/// read on the menu's button this frame. Returns the chosen item and whether
+/// it should close.
 pub fn menu_at(
     ctx: &Context,
     id: Id,
@@ -588,7 +589,7 @@ pub fn menu_at(
 
 /// [`menu_at`] with a line under some items' labels (`about[i]`, in
 /// subtle ink; the item's description for screen readers): the rail's
-/// Turn off and Quit say how they differ (UX panel round 2, A19).
+/// Turn off and Quit say how they differ.
 #[allow(clippy::too_many_arguments)]
 pub fn menu_with_about(
     ctx: &Context,
@@ -767,9 +768,9 @@ pub fn menu(ui: &mut Ui, anchor: &Response, items: &[MenuItem<'_>]) -> Option<us
 }
 
 /// A menu's open state on its button: a click toggles it; Enter or Space
-/// opens it from the keyboard, an arrow never does (UX panel B21: Down
-/// from the last tab opened More with Quit highlighted); the first arrow
-/// in it highlights; `show` draws it while open. Focus returns to the button when it closes
+/// opens it from the keyboard, an arrow never does (Down from the last tab
+/// opened More with Quit highlighted); the first arrow in it highlights;
+/// `show` draws it while open. Focus returns to the button when it closes
 /// from inside; Tab away closes it.
 /// Returns whether it is open and the chosen item.
 pub(crate) fn menu_toggle(
@@ -1076,7 +1077,7 @@ mod tests {
         let (id, _) = run(vec![]);
         h.ctx.memory_mut(|m| m.request_focus(id));
         run(vec![]);
-        // an arrow never opens a menu (UX panel B21); Enter does
+        // an arrow never opens a menu; Enter does
         run(press(Key::ArrowDown));
         assert!(!h
             .ctx

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! ONNX-runtime lifecycle sequences. The environment commit is process-global
 //! and first-wins, so every sequence needs a fresh process with a controlled
 //! environment: this harness-less test re-executes itself, one subprocess per
@@ -134,6 +137,11 @@ fn orchestrate() {
     let assert_env = std::env::var("HUSHMIC_ASSERT_ASSETS").as_deref() == Ok("1");
     let model = repo_root().join("assets/models/dpdfnet8_48khz_hr.onnx");
     let dylib = repo_root().join("assets/lib/libonnxruntime.so");
+    if cfg!(windows) {
+        // On stderr: test runners read the list of tests from stdout.
+        eprintln!("SKIP runtime_lifecycle: the assets have no ONNX Runtime for Windows");
+        return;
+    }
     if !model.exists() || !dylib.exists() {
         assert!(
             !assert_env,

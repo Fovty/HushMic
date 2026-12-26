@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Round-trip test for the desktop-notification sender against a mock
 //! `org.freedesktop.Notifications` service on a PRIVATE session bus, so it
 //! runs headless (CI) and never touches a real desktop. Self-skips when
@@ -6,6 +9,7 @@
 //! Single #[test]: the private bus address goes through the process-global
 //! `DBUS_SESSION_BUS_ADDRESS`, and the sender's replace-id chain is
 //! process-global state — parallel test fns would race both.
+#![cfg(unix)]
 
 use hushmic::notify::{self, Slot};
 use std::collections::HashMap;
@@ -254,8 +258,8 @@ fn notify_round_trip_on_a_private_bus() {
         ["p1", "held", "n1", "flush"],
         "held only what the window shows, sent once when it no longer does"
     );
-    // a re-route has a chain of its own: it replaces no status bubble
-    // (UX panel round 2, A5: one chain per topic)
+    // a re-route has a chain of its own: it replaces no status bubble (one
+    // chain per topic)
     assert_eq!(calls[6].replaces_id, 0);
     assert_eq!(
         calls[7].replaces_id, 0,
@@ -352,7 +356,7 @@ fn notify_round_trip_on_a_private_bus() {
     drop(calls);
 
     // --- "No sound…" goes when sound is back, and the next one is a new
-    // bubble; the off notice keeps its own (UX panel round 2, A5) ---
+    // bubble; the off notice keeps its own ---
     notify::send_problem(Problem::MicSilent, "x", "silent", "");
     notify::send_and_wait(Slot::Power, "x", "off", "", Duration::from_secs(10));
     let (silent_id, off_id) = {

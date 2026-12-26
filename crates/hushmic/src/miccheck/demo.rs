@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Ten seconds of made-up sound for mock windows, screenshots and tests:
 //! someone talks at a desk with a hissing room around them and types
 //! between the sentences. The original is the voice with the hiss and

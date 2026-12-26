@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! HushMic's chain hands the plugin a control file (`HUSHMIC_CONTROL`) that
 //! stands in for the Mode and Attenuation Limit ports. Driven through the
 //! LADSPA descriptor as a host does, with the port set against the file in
@@ -16,12 +19,12 @@
 //!
 //! Realtime suite: the plugin runs at real-time pace here (a worker that
 //! falls behind substitutes silence, as in a call), so it needs the CPU a
-//! live stream needs. The timing sweep proves it at a 25% CPU quota, not
-//! the 6% the other suites get; a failure at 25% is a real finding. A
-//! starved engine stepping down to passthrough is not one: the strength is
-//! judged on the hops the meter says were filtered. (At 25% most windows
-//! pass through; at 50% the engine stays on quality and every check, the
-//! stream's level included, runs.)
+//! live stream needs. It is tested at a 25% CPU quota, not the 6% the other
+//! suites get; a failure at 25% is a real fault. A starved engine stepping
+//! down to passthrough is not one: the strength is judged on the hops the
+//! meter says were filtered. (At 25% most windows pass through; at 50% the
+//! engine stays on quality and every check, the stream's level included,
+//! runs.)
 
 mod common;
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Denoise a WAV file: `cargo run --release --example denoise_wav -- \
 //! dpdfnet8_48khz_hr.onnx noisy.wav cleaned.wav [--voice-hold]`
 //!

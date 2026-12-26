@@ -1,0 +1,25 @@
+[package]
+name = "hushmic-usbmic"
+description = "A USB microphone that a Windows program plays itself, through the usbip-win2 driver"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+# The version the sound process (hushmic-live) uses too.
+windows = { version = "0.61", features = [
+  "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_FunctionDiscovery",
+  "Win32_Devices_Properties", "Win32_Foundation", "Win32_Media_Audio",
+  "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security",
+  "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem",
+  "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_Services",
+  "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant",
+  "Win32_System_WindowsProgramming", "Win32_UI_Shell_PropertiesSystem",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+hound = "3.5"
+windows = { version = "0.61", features = ["Win32_Media_Audio_Endpoints", "Win32_System_Performance"] }

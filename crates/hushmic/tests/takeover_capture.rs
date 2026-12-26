@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Taking the system default first records the user's own default, so
 //! that quitting hands it back. A read that gets no answer in time is not
 //! "no default": nothing is recorded or written then, and a later try does
@@ -5,6 +8,7 @@
 //! user's configured default.) Turning the setting off hands it back while
 //! the source host stays. Stand-in PipeWire tools keep the default in
 //! a file; its own test binary.
+#![cfg(unix)]
 
 use hushmic::config::Config;
 use hushmic::controller::{Controller, Paths};
@@ -117,7 +121,7 @@ exit 0"#,
     // A hanging call ends at the cap. The caps hold for every attempt of
     // this controller (they are the worker's), so the later attempts that
     // must land run under them too: room for a stand-in call that a
-    // starved CI pod answers late. With 800 ms a read-back over it twice
+    // starved CI runner answers late. With 800 ms a read-back over it twice
     // left the write unconfirmed and the takeover not landed.
     c.set_takeover_caps(Caps {
         call: Duration::from_secs(3),
@@ -152,8 +156,8 @@ exit 0"#,
     assert!(c.default_taken() && c.default_landed());
     assert_eq!(default_source(&store).as_deref(), Some("hushmic_source"));
 
-    // Turning "Set as default" off hands it back at once: the host (and
-    // hushmic_source) stays, only the chain restarts.
+    // Turning "Use HushMic as the default microphone" off hands it back at
+    // once: the host (and hushmic_source) stays, only the chain restarts.
     let off = Config {
         set_default: false,
         ..cfg.clone()

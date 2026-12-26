@@ -1,4 +1,7 @@
-//! The window's X11 class, `hushmic` both ways (UX panel round 2, A24).
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The window's X11 class, `hushmic` both ways.
 //!
 //! egui hands its app id to winit as the class with an empty instance, so
 //! `xprop` reads `WM_CLASS = "", "hushmic"` and window rules that go by

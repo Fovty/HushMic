@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The playhead of a player that feeds `pw-cat` through a pipe (Mic check's
 //! replay, the Files page): what is heard now, on the audio's own clock,
 //! for every frame the window paints.
@@ -468,8 +471,8 @@ mod tests {
 
     #[test]
     fn a_new_stream_holds_still_until_its_latency_is_known() {
-        // the VM run at a forced 4096 and 8192: the playhead ran up to
-        // 466 ms ahead for the first half second, then stepped back
+        // in a virtual machine at a forced 4096 and 8192 the playhead ran up
+        // to 466 ms ahead for the first half second, then stepped back
         for (ch, q, latency) in [
             (1, 8192u64, 18_000.0),
             (2, 4096, 9_500.0),

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The DSP worker allocates nothing per hop, also while it publishes the
 //! engine meter and copies every hop into a mapped Mic check tap (the tap's
 //! promise: no allocation, no lock, no wait on the worker). A counting

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! The window around the pages: the rail (the Mark, the pages, More
 //! with Turn off / Quit) and the page area beside it,
 //! which scrolls when the window is too small for the page.
@@ -67,17 +70,17 @@ impl Frame {
             tr!("rail-quit"),
         );
         let quit_key = tr!("rail-quit-key");
-        // Turn off says how it differs from Quit (UX panel round 2, A19);
-        // Quit needs no line of its own
+        // Turn off says how it differs from Quit; Quit needs no line of
+        // its own
         let off_about = if cx.state.tray == crate::appstate::TrayHost::Registered {
             tr!("rail-turn-off-about-tray")
         } else {
             tr!("rail-turn-off-about-running")
         };
         let menu_about = [(!off).then_some(off_about.as_str()), None];
-        // The two ways to stop, and Quit's key where it can be found (UX
-        // panel A8). No "Close window": the window's own close button and
-        // Ctrl+W do that, and Turn off's line says HushMic stays.
+        // The two ways to stop, and Quit's key where it can be found. No
+        // "Close window": the window's own close button and Ctrl+W do
+        // that, and Turn off's line says HushMic stays.
         let menu = [
             MenuItem {
                 label: &power,
@@ -204,7 +207,7 @@ mod tests {
         w.harness.run_steps(2);
         w.harness.get_by_label("Turn off HushMic").click();
         w.harness.run_steps(2);
-        // an app uses HushMic: asked first (UX panel A3)
+        // an app uses HushMic: asked first
         assert!(w.link.sent().is_empty());
         w.harness.get_by_label("Turn off").click();
         w.harness.run_steps(2);
@@ -238,8 +241,7 @@ mod tests {
         assert_eq!(shown(&w), before + 1);
     }
 
-    /// UX panel round 2, A24: More's menu closes on Escape, and when the
-    /// page scrolls behind it.
+    /// More's menu closes on Escape, and when the page scrolls behind it.
     #[test]
     fn more_closes_on_escape_and_on_scroll() {
         let mut w = testing::scenario(Scenario::OnInCall, Page::Live);
@@ -262,8 +264,8 @@ mod tests {
         assert!(!open(&w), "scroll");
     }
 
-    /// UX panel round 2, A24: in the narrow rail a tooltip sits to the
-    /// right of its icon, never over the icon below.
+    /// In the narrow rail a tooltip sits to the right of its icon,
+    /// never over the icon below.
     #[test]
     fn a_rail_tooltip_sits_beside_its_icon() {
         let mut w = testing::window(

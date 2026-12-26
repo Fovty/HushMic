@@ -1,4 +1,9 @@
-//! The Live picture (AppLive, Picture A · Lit path) and its moment.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
+//! The one-line picture and its moment, drawn by the gallery and the
+//! replicas (dev only). The Live page draws [`super::spectro`]; it takes
+//! only [`LiveState`] from here.
 //!
 //! One line runs from a mic glyph, through the Mark, to an app glyph, and
 //! reads left to right as one stream: what the microphone hears enters at
@@ -12,12 +17,11 @@
 //! Nothing moves leftwards.
 //!
 //! The moment (940 ms with the beam, 640 without) runs on the display-rate
-//! clock: the beam travels from the top of the window's centre down onto
-//! the Mark (first start only), the Mark morphs from unfiltered to
+//! clock: the beam falls straight down onto the Mark from the top edge
+//! right above it (first start only), the Mark morphs from unfiltered to
 //! filtered, the call line lights from the Mark and the window's lit edge
 //! from the window's centre (the light has one place). It only reacts to
-//! the state; it
-//! never changes it ([`Gate`]).
+//! the state; it never changes it ([`Gate`]).
 //!
 //! Frames: a still state paints once and asks for nothing; live columns
 //! step at 20 Hz while an app uses HushMic (the feed asks for those frames);
@@ -75,8 +79,7 @@ pub const UNSETTLE: f32 = 400.0;
 const LIE: f64 = 0.600;
 const RISE: f64 = 0.220;
 const STAGE_FADE: f64 = 0.220;
-/// Without real stage events the stages arrive at these times (s), as the
-/// boards' default.
+/// Without real stage events the stages arrive at these times (s).
 const AUTO_STAGES: [f64; 3] = [0.15, 0.75, 1.35];
 /// On mute, the sound already on its way to the app fades out.
 const MUTE_FADE: f64 = 0.200;
@@ -153,13 +156,12 @@ pub enum Play {
     MuteFade,
 }
 
-/// The lead's ruling (round 2). The beam belongs to the first start: it
-/// falls only when that start (from Starting or Off) ends in filtering. A
-/// first start that ends in bypass or mute uses it up, and so does opening
-/// the window on a running engine; `beam_used` is persisted once per
-/// install (in the window's state file, not the user's config). Unmute is
-/// instant. The gate only reacts to the state and has no way to change it,
-/// so "never force the state" holds by construction.
+/// The beam belongs to the first start: it falls only when that start (from
+/// Starting or Off) ends in filtering. A first start that ends in bypass or
+/// mute uses it up, and so does opening the window on a running engine;
+/// `beam_used` is persisted once per install (in the window's state file,
+/// not the user's config). Unmute is instant. The gate only reacts to the
+/// state and has no way to change it, so it can never force one.
 #[derive(Clone, Copy, Debug)]
 pub struct Gate {
     pub beam_used: bool,
@@ -418,7 +420,7 @@ impl Default for LiveLayout {
     }
 }
 
-/// The Live picture's state machine and painter. Keep one per window (it
+/// The one-line picture's state machine and painter. Keep one per window (it
 /// remembers the stream and whether the beam was used).
 pub struct LiveView {
     vis: Vis,
@@ -436,13 +438,12 @@ pub struct LiveView {
     gate: Gate,
     playing: bool,
     last_tick: f64,
-    /// Review: the moment frozen at this many ms (no frames requested).
+    /// Screenshots: the moment frozen at this many ms (no frames requested).
     scrub: Option<(f32, bool)>,
-    /// The board's `beam="never"`.
+    /// False: the beam never falls.
     beam_enabled: bool,
     pub layout: LiveLayout,
-    /// The name under the mic end (first run, Live); None draws none (the
-    /// board's `labels` off).
+    /// The name under the mic end (first run, Live); None draws none.
     pub mic_label: Option<String>,
     /// Who gets the sound, under the app end (Live): the apps' names (true:
     /// an app uses HushMic, the name is ink and medium) or "No app right now".
@@ -454,7 +455,7 @@ pub struct LiveView {
     pub no_app: bool,
     /// Nothing comes in: the mic is silent or unplugged with none standing
     /// in. The mic's name dims and the call side is drawn as silence, never
-    /// as a clean voice (UX panel round 2, A13, A16).
+    /// as a clean voice.
     pub quiet_in: bool,
     /// Reduced motion, as the last paint saw it.
     reduced: bool,
@@ -606,33 +607,15 @@ impl LiveView {
     }
 
     /// Without real stage events, let the stages arrive at 150, 750 and
-    /// 1350 ms (the boards' default).
+    /// 1350 ms.
     pub fn auto_stages(&mut self, now: f64) {
         if self.stage.is_some() {
             self.auto_stage = Some(now);
         }
     }
 
-    /// Replay the first start (review aid): the beam if allowed, then the morph.
-    pub fn replay_first_start(&mut self, kit: &Kit) {
-        self.gate.beam_used = false;
-        if lit_vis(self.vis) {
-            let beam = self.beam_enabled && kit.dark() && !kit.reduced_motion;
-            self.gate.beam_used = true;
-            if !kit.reduced_motion {
-                self.anim = Some(Anim {
-                    kind: AnimKind::Settle {
-                        from: Vis::Starting,
-                        beam,
-                    },
-                    clock: MomentClock::new(),
-                });
-            }
-        }
-    }
-
-    /// Freeze the switch-on moment at `t_ms` (review and screenshots), with
-    /// or without the beam. `None` returns to live.
+    /// Freeze the switch-on moment at `t_ms` (screenshots), with or without
+    /// the beam. `None` returns to live.
     pub fn scrub(&mut self, t_ms: Option<f32>, beam: bool) {
         self.scrub = t_ms.map(|t| (t, beam));
     }
@@ -868,8 +851,8 @@ impl LiveView {
         let kit = super::super::kit(ctx);
         let now = ctx.input(|i| i.time);
         let ppp = ctx.pixels_per_point();
-        // the picture sits on a card (UX panel D1): the Mark's cut-outs are
-        // the card's fill, not the page's
+        // the picture sits on a card: the Mark's cut-outs are the card's
+        // fill, not the page's
         let mut pal = kit.pal;
         pal.bg = pal.card_fill();
         let dark = kit.dark();
@@ -1129,16 +1112,15 @@ impl LiveView {
             dash,
         );
 
-        // ---- the mic's name under its end (`.hm-applive__label`): 13/18
-        // ink-muted, centred on the mic column, 10 px above the bottom.
-        // Live names who gets the sound under the app end the same way
-        // (`.hm-lv-app`: ink-subtle, or ink and medium while an app uses
-        // HushMic), at most 22 % of the width (App-Live3). The mic's name
-        // takes the row up to the app's name (24 px apart), and all of it
-        // when there is none: it is shortened with "…" only past that (UX
-        // panel B19; it was cut at 30 % with half the row empty). Painted
-        // only: the page puts the names into the picture's accessible
-        // name and the label's tooltip.
+        // ---- the mic's name under its end: 13/18 ink-muted, centred on the
+        // mic column, 10 px above the bottom. Live names who gets the sound
+        // under the app end the same way (ink-subtle, or ink and medium
+        // while an app uses HushMic), at most 22 % of the width. The mic's
+        // name takes the row up to the app's name (24 px apart), and all of
+        // it when there is none: it is shortened with "…" only past that (it
+        // was cut at 30 % with half the row empty). Painted only: the page
+        // puts the names into the picture's accessible name and the label's
+        // tooltip.
         let app = self
             .app_label
             .as_ref()
@@ -1224,7 +1206,7 @@ pub const APP_LABEL: f32 = 0.22;
 
 /// The widest the mic's name may run in a picture `w` wide: from the 16 px
 /// inset to 24 px before the app's name (its left edge `app_x`), or to the
-/// far inset when no app is named; never less than the old 30 %.
+/// far inset when no app is named; never less than 30 %.
 fn mic_label_room(w: f32, app_x: Option<f32>) -> f32 {
     let end = app_x.map_or(w - 16.0, |x| x - 24.0);
     (end - 16.0).max(0.3 * w)
@@ -1261,8 +1243,8 @@ fn column(l: f32, max: f32, lie: f32) -> f32 {
 }
 
 /// How the call side's line is drawn: as silence (Muted's dashes) while
-/// nothing comes in, whatever HushMic does with it (UX panel round 2, A13,
-/// A16); otherwise the state's own look.
+/// nothing comes in, whatever HushMic does with it; otherwise the state's
+/// own look.
 fn line_vis(v: Vis, quiet_in: bool) -> Vis {
     match v {
         Vis::Lit | Vis::Ready | Vis::Raw if quiet_in => Vis::Muted,
@@ -1270,9 +1252,9 @@ fn line_vis(v: Vis, quiet_in: bool) -> Vis {
     }
 }
 
-/// AppLive's `dotted()`: `dot`-sized squares every `step` px. One mesh of
-/// plain quads: egui draws a rect no wider than its feathering as a line,
-/// and a one-pixel square as nothing.
+/// `dot`-sized squares every `step` px. One mesh of plain quads: egui draws
+/// a rect no wider than its feathering as a line, and a one-pixel square as
+/// nothing.
 fn dotted(p: &Painter, start: Pos2, len: f32, c: Color32, dot: f32, step: f32) {
     let mut mesh = Mesh::default();
     let mut x = 0.0;
@@ -1422,12 +1404,12 @@ impl CallLine<'_> {
         if self.dark && !self.software {
             if let Some(tex) = self.tex {
                 // the glow strip under the core (additive), the same accent all
-                // along the line: it lies around the whole line (26 px, the
-                // rules sheet's glow), a blurred cap centred 4 px before its
-                // first pixel (drawn from GLOW_CAP before it), fades out over
-                // the last 40 px before the app glyph, and is white only
-                // while the light arrives (its front soft over 16 px). The
-                // core starts at full strength under it.
+                // along the line: it lies around the whole line (26 px), a
+                // blurred cap centred 4 px before its first pixel (drawn from
+                // GLOW_CAP before it), fades out over the last 40 px before
+                // the app glyph, and is white only while the light arrives
+                // (its front soft over 16 px). The core starts at full
+                // strength under it.
                 let base = GLOW * g * if a.unsettle { 1.0 - a.k } else { 1.0 };
                 let end = front.min(x1);
                 let along = |x: f32| {
@@ -1569,8 +1551,8 @@ mod gate_tests {
 
 #[cfg(test)]
 mod tests {
-    /// UX panel round 2, A13, A16: with nothing coming in, the call side
-    /// is silence in every audible state, and only then.
+    /// With nothing coming in, the call side is silence in every audible
+    /// state, and only then.
     #[test]
     fn nothing_coming_in_is_drawn_as_silence() {
         use super::{line_vis, Vis};
@@ -1595,7 +1577,7 @@ mod tests {
         assert_eq!(mic_label_room(600.0, None), 568.0);
         // Live at 960 (710 wide), "Zoom" at the app end
         assert_eq!(mic_label_room(710.0, Some(640.0)), 600.0);
-        // a long app name never squeezes it under the old 30 %
+        // a long app name never squeezes it under 30 %
         assert!((mic_label_room(710.0, Some(200.0)) - 213.0).abs() < 0.01);
     }
 
@@ -2158,7 +2140,7 @@ mod paint_tests {
 
     #[test]
     fn starting_draws_dotted_placeholders_before_its_stages() {
-        // AppLive's dotted(): one-pixel dots every 5 px on both sides
+        // one-pixel dots every 5 px on both sides
         let mut v = LiveView::new(LiveState::Starting, true);
         let dots: usize = shapes(&mut v)
             .iter()

@@ -1,6 +1,6 @@
 # Installation notes
 
-The [README](../README.md#install) has the install commands. This page covers the exceptions.
+The [README](../README.md#install) has the install commands. This page covers the exceptions, and [Windows (beta)](#windows).
 
 ## Debian and Ubuntu
 
@@ -83,15 +83,74 @@ This produces `target/release/hushmic` and `target/release/libdpdfnet_ladspa.so`
 
 A plain `cargo build` opens Opus recordings (Ogg, WebM, MKV) only through `ffmpeg`. The packages build with `--features hushmic/opus`, which decodes them through libopus (install its development package, `libopus-dev` or `opus-devel`, to build with it); the release builds (tarball, `.deb`, AppImage, `hushmic-bin`) link it in statically (`OPUS_LIB_STATIC=true`, with `OPUS_LIB_DIR` set to the folder that holds `libopus.a`), so they need no libopus at run time. Saving in the original's format and keeping a video's picture need the `ffmpeg` program at run time; without it, cleaned files are saved as FLAC (a WAV stays WAV), and videos as their sound only.
 
+On Windows the program and its setup are built with one script, see [below](#building-the-setup).
+
+## <a name="windows"></a>Windows (beta)
+
+HushMic needs Windows 11 24H2 or newer and an Intel or AMD processor with AVX2 and FMA (most since 2015). `hushmic-windows-x64-setup.exe` from the [latest release](https://github.com/Fovty/hushmic/releases/latest) installs it for the user who runs it, into `%LOCALAPPDATA%\Programs\HushMic` or a folder you choose. Run it as yourself, not as administrator. It adds HushMic to the Start menu and to *Open with* for recordings, and `hushmic` to new terminals. Nothing starts with Windows until you turn that on in Settings.
+
+It's a beta: if something doesn't work, please open an [issue](https://github.com/Fovty/hushmic/issues/new/choose).
+
+At the first start, click **Install microphone** and choose **Yes** when Windows asks for your permission. Then choose **HushMic** as the microphone in your app. More about it, and what to do if it doesn't work on your PC: [usage.md](usage.md#the-microphone-in-your-apps).
+
+The setup needs no administrator rights. **Install microphone** does, because it installs a driver: the signed one of the [usbip-win2](https://github.com/vadimgrn/usbip-win2) project, with which HushMic adds its microphone as a virtual USB device. Any other program on the computer can then add virtual USB devices too.
+
+### What Windows says before it starts
+
+The setup is not signed, so Windows does not know who made it. The browser may ask whether you want to keep the file, and **Windows protected your PC** can appear when you start it: choose **More info**, then **Run anyway**. If you want to be sure that you have the right file, compare what this prints in PowerShell with the line in `sha256sums.txt` on the [release page](https://github.com/Fovty/hushmic/releases):
+
+```powershell
+Get-FileHash .\hushmic-windows-x64-setup.exe
+```
+
+Where **Smart App Control** is on (Windows Security › App & browser control), Windows blocks programs it does not know and offers no way around it. HushMic can't be installed there for now.
+
+When you click **Install microphone**, Windows speaks of an **unknown publisher** for the same reason. Choose **Yes** there.
+
+### Without a setup
+
+`hushmic-X.Y.Z-windows-x64.zip` holds the same program folder. Unpack it where you like and start `hushmic.exe`. Windows then has no Start menu entry, no *Open with* and no `hushmic` in the terminal; the settings are in the same place as with the setup.
+
+### Updating
+
+Run the newer setup; HushMic can keep running. Setup closes it, replaces it where it is installed, and starts it again in the mode it was in: muted stays muted. Your settings and the driver stay. The HushMic microphone is gone for some seconds: if an app goes on with another one, which HushMic can't mute, choose **Microphone (HushMic)** in it again. While recordings are being cleaned or wait to be saved, Setup asks first.
+
+### Removing
+
+**Settings › Apps › Installed apps › HushMic › Uninstall** in Windows. It asks whether your settings and the driver of the HushMic microphone go too. Windows asks for administrator rights only for the driver. If you keep the driver, it can go later: install HushMic again and remove both. A VB-CABLE you installed yourself stays.
+
+### In scripts
+
+```text
+hushmic-X.Y.Z-windows-x64-setup.exe /S [/D=C:\another folder]
+%LOCALAPPDATA%\Programs\HushMic\uninstall.exe /S [/PURGE] [/DRIVERS]
+```
+
+`/S` asks nothing. `/D` counts for the first install only; it has to be the last switch and takes no quotes. A silent setup starts HushMic only if it ran before. Its exit codes: 0 done, 1 cancelled, 2 not possible on this computer, for this user or in this folder, or no room for it, 3 installed but Windows does not let it run, 5 HushMic is in use (recordings are not saved yet, it does not answer, or another program uses its files). In PowerShell, `& .\hushmic-X.Y.Z-windows-x64-setup.exe /S | Out-Null` waits for the setup and leaves the code in `$LASTEXITCODE`; `Start-Process -Wait` would also wait for the HushMic that an update starts again.
+
+`/PURGE` removes the settings too, `/DRIVERS` the drivers that HushMic installed; for those Windows asks for administrator rights if the script has none. The uninstaller goes on in the background: it returns at once, always with 0. PowerShell's `Start-Process -Wait` waits until it is done.
+
+### Building the setup
+
+With Rust, Visual Studio 2022 or its Build Tools ("Desktop development with C++") and LLVM:
+
+```powershell
+git clone https://github.com/Fovty/hushmic
+cd hushmic
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+```
+
+This makes the setup and the zip in `dist\windows`. The script says what is missing, and downloads the model weights and NSIS by checksum. For work on the program itself, `packaging\windows\weights.ps1` fetches the weights, and a plain `cargo build` does the rest.
+
 ## Upgrading
 
-Install the new package or AppImage over the old one, or run the install script again. The config in `~/.config/hushmic` is kept. If the systemd unit is enabled, restart it afterwards: `systemctl --user restart hushmic.service`.
+For Windows see [above](#updating). On Linux, install the new package or AppImage over the old one, or run the install script again. The config in `~/.config/hushmic` is kept. If the systemd unit is enabled, restart it afterwards: `systemctl --user restart hushmic.service`.
 
 What HushMic generates and nobody edits (the two PipeWire configs it runs, the note of your previous default microphone, the filter-chain log) lives in `~/.local/state/hushmic` (`$XDG_STATE_HOME`). Versions before 1.0 wrote the configs into `~/.config/hushmic`; the first start moves them.
 
 ## Uninstalling
 
-Stop what runs first:
+For Windows see [above](#removing). On Linux, stop what runs first:
 
 ```bash
 hushmic config set autostart false      # removes the login entry

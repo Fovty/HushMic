@@ -1,12 +1,16 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 hushmic
+
 //! Shared-memory layouts between the HushMic plugin and the app.
 //!
 //! - [`meter`]: the engine meter (per 10 ms hop, the level going into the
-//!   engine and the level leaving it), one page the plugin's DSP worker
-//!   writes and the app maps read-only.
+//!   engine and the level leaving it), a header page and a ring the
+//!   plugin's DSP worker writes and the app maps read-only.
 //! - [`tap`]: the Mic check tap (the raw and the clean audio of the same
-//!   hops), a ring that exists only while the Mic check page is visible.
-//! - [`control`]: the mode and strength the app wants, one page the app
-//!   writes and the plugin reads every cycle in place of its ports.
+//!   hops), a ring that exists only while the app listens.
+//! - [`control`]: the mode, the strength and the noise gate the app wants,
+//!   one page the app writes and the plugin reads every cycle, the first
+//!   two in place of its ports.
 //!
 //! All are created only for HushMic's own chain (the app passes the paths
 //! in `HUSHMIC_METER` and `HUSHMIC_CONTROL`); other hosts of the plugin
@@ -15,6 +19,7 @@
 
 pub mod control;
 pub mod meter;
+#[cfg_attr(windows, path = "region_windows.rs")]
 mod region;
 pub mod tap;
 
