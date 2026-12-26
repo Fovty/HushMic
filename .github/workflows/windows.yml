@@ -1,0 +1,72 @@
+# The Windows files: the setup and the portable zip, built and tried on a
+# Windows machine. release.yml and ci.yml call this workflow once the
+# repository variable HUSHMIC_WINDOWS is "true" (Settings > Secrets and
+# variables > Actions > Variables); without it nothing here runs by itself.
+# By hand (Run workflow) it builds the branch or tag it is given: a trial,
+# nothing gets published.
+name: windows
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build and try the setup
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        # Windows PowerShell 5.1, which every Windows has
+        shell: powershell
+    steps:
+      # Actions are pinned to commit SHAs, see release.yml.
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      # What is given to others must not have an id that pid.codes keeps for
+      # tests. A tag stops here. Any other run then keeps no files: everybody
+      # with a GitHub account can download those.
+      - name: Is the HushMic microphone's USB id one for tests
+        run: |
+          $ids = Get-Content -Raw crates\hushmic-usbmic\src\device.rs
+          if ($ids -match '\bVENDOR: u16 = 0x1209;' -and $ids -match '\bPRODUCT: u16 = 0x0001;') {
+            if ($env:GITHUB_REF -like 'refs/tags/v*') { throw 'device.rs still has the id for tests' }
+            [IO.File]::AppendAllText($env:GITHUB_ENV, "ID_FOR_TESTS=true`n")
+          }
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master (pinned)
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .build-tools
+            target
+          key: ${{ runner.os }}-cargo-windows-${{ hashFiles('**/Cargo.lock') }}
+
+      # Rust, the weights, libopus, hushmic.exe, NSIS: the script checks and
+      # fetches what it needs. The older version is for the update test.
+      - name: Build the setup and the zip
+        run: .\packaging\windows\build.ps1 -ForTests
+
+      - name: Install, update and remove it
+        run: .\packaging\windows\test-setup.ps1
+
+      - name: Keep the files
+        if: env.ID_FOR_TESTS != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: |
+            dist/windows/hushmic-*
+            dist/windows/sha256sums.txt
+          if-no-files-found: error

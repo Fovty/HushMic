@@ -311,6 +311,6 @@ modules:
       # release tag; for the working tree use "type: dir, path: ../.." instead
       - type: git
         url: https://github.com/Fovty/hushmic.git
-        tag: v1.0.0
-        commit: 7199d0b21161dec31747ad7fa6c5e543d2c17f07
+        tag: v1.1.0
+        commit: 6bca8d0ae52174474515bfc1e01346a20f5cfd25
       - cargo-sources.json

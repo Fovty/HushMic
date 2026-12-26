@@ -321,7 +321,7 @@ const MIN_SHARE: f32 = 0.01;
 /// nothing changes, or `from` left too little of the model's output.
 pub fn restrength(from: f32, to: f32) -> Option<f32> {
     let (a, b) = (alpha(from), alpha(to));
-    (a != b && 1.0 - a >= MIN_SHARE).then(|| (1.0 - b) / (1.0 - a))
+    (a != b && 1.0 - a >= MIN_SHARE).then_some((1.0 - b) / (1.0 - a))
 }
 
 fn columns_of(raw: &[f32], clean: &[f32]) -> Vec<Column> {
