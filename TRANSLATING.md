@@ -1,7 +1,7 @@
 # Translating HushMic
 
-HushMic's interface (the window, the tray menu, desktop notifications) is
-translatable. Translations live in this repository as
+HushMic's interface (the window, the tray menu, desktop notifications, and on
+Windows its setup) is translatable. Translations live in this repository as
 [Fluent](https://projectfluent.org/) files under
 `crates/hushmic/i18n/<language>/hushmic.ftl` and are embedded into the binary
 at build time. English (`en`) is the complete reference catalog; anything a
@@ -22,7 +22,11 @@ set-version = Version { $version } · Real-time noise suppression for Linux
 ```
 
 Keep placeables like `{ $version }` unchanged; translate everything around
-them. Multi-line values continue on indented lines.
+them. Multi-line values continue on indented lines. Texts whose names end in
+`-win` are shown on Windows only. Those that begin with `setup-` are the
+Windows setup's. It knows nothing but plain text and the placeables of the
+English one. It speaks a language once all of them are translated; until then
+the whole setup is in English.
 
 ## What stays English
 
@@ -34,7 +38,9 @@ to read.
 ## Trying your translation
 
 `HUSHMIC_LANG=<code> hushmic --tray` forces a language regardless of the
-system locale. Otherwise HushMic follows `LANG`/`LC_MESSAGES`.
+system locale (in PowerShell: `$env:HUSHMIC_LANG = '<code>'; hushmic --tray`).
+Otherwise HushMic follows `LANG`/`LC_MESSAGES`, and on Windows the display
+language.
 
 ## Fonts
 
