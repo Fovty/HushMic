@@ -242,6 +242,32 @@ fn a_cut_m4a_is_damaged_where_it_stops() {
     assert!((44_100..66_150).contains(&at), "read {at} frames");
 }
 
+/// Whatever a file of an unknown kind has inside, it is no sound of ours: a
+/// camcorder's video holds bytes that look like MP3, and was read as one
+/// that breaks off at once. Under the name of a format that needs no header
+/// the same bytes are a recording that begins with something else.
+#[test]
+fn a_sound_inside_an_unknown_file_is_not_taken_for_it() {
+    let mut b = vec![0x47, 0x40, 0x11, 0x10];
+    b.resize(188 * 4, 0x55);
+    b.extend(std::fs::read(fixture("mp3_44k_stereo.mp3")).unwrap());
+    let open = |name: &str| {
+        let path = std::env::temp_dir().join(format!("hushmic-{}-{name}", std::process::id()));
+        std::fs::write(&path, &b).unwrap();
+        let opened = Decoder::open(&path, None);
+        let _ = std::fs::remove_file(&path);
+        opened
+    };
+    for name in ["camcorder.m2ts", "camcorder", "mp3"] {
+        let opened = open(name).map(|d| d.info().via);
+        assert!(
+            matches!(opened, Err(DecodeError::Unsupported(_))),
+            "{name}: {opened:?}"
+        );
+    }
+    assert_eq!(open("stream.MP3").unwrap().info().via, Via::Native);
+}
+
 /// An AAC track whose timescale is twice the rate it decodes at is HE-AAC
 /// with its SBR signalled in the stream alone (implicit): read without
 /// ffmpeg, it says the rate it plays at, which Save writes at. Made from

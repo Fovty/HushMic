@@ -225,6 +225,19 @@ fn is_executable(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// MP3 and AAC need no header, so a recording of a stream may begin with any
+/// bytes. In every other file whose beginning is unknown symphonia would look
+/// for one of its formats further in, and take a few bytes of a camcorder's
+/// picture for it: a sound that breaks off at once.
+fn headless(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str());
+    ext.is_some_and(|e| {
+        ["mp3", "mp2", "aac", "adts"]
+            .iter()
+            .any(|h| e.eq_ignore_ascii_case(h))
+    })
+}
+
 fn registry() -> CodecRegistry {
     let mut r = CodecRegistry::new();
     symphonia::default::register_enabled_codecs(&mut r);
@@ -259,7 +272,13 @@ impl Decoder {
             })?;
             return open_ffmpeg(path, ff, container, track);
         }
-        let native = open_native(path, container);
+        let native = if container != Container::Other || headless(path) {
+            open_native(path, container)
+        } else {
+            Err(DecodeError::Unsupported(
+                "not a format HushMic reads itself".into(),
+            ))
+        };
         // symphonia skipped a first track it can't decode: ffmpeg's first,
         // so the tracks keep their order
         if let (Ok(d), Some(ff)) = (&native, ffmpeg) {
