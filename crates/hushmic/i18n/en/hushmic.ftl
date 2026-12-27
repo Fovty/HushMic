@@ -323,7 +323,7 @@ live-pipewire-title = HushMic can’t reach PipeWire.
 live-pipewire-body = PipeWire is the sound system HushMic works with. HushMic needs it running, with its command line tools.
 live-down-title = The HushMic microphone isn’t running.
 live-down-body = HushMic keeps trying. If it doesn’t come back, the diagnostics show what is missing.
-# HushMic from Flathub, on a system whose PipeWire is older. $version is the
+# HushMic as a Flatpak, on a system whose PipeWire is older. $version is the
 # system's, for example 0.3.65. The button opens the list of packages on
 # HushMic's website.
 live-old-pipewire = PipeWire on this system is too old for the Flatpak.

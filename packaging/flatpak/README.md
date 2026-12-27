@@ -59,10 +59,10 @@ and the clicks on them (`application.rs`), the version of the host's PipeWire
 `$XDG_RUNTIME_DIR/app/$FLATPAK_ID` (`lock.rs`).
 
 Files needs nothing beyond the runtime: Opus decodes through its libopus, Save
-writes through its `ffmpeg` (the codecs-extra extension adds AAC and MP3).
-The files come and go through the file chooser portal. A sandbox sees only the
-files it was given, so cleaned files go into a folder the user chooses once
-(`files_folder` in the config) rather than next to the original.
+writes through its `ffmpeg`. The files come and go through the file chooser
+portal. A sandbox sees only the files it was given, so cleaned files go into a
+folder the user chooses once (`files_folder` in the config) rather than next to
+the original.
 
 ## Host compatibility
 
@@ -80,3 +80,6 @@ files it was given, so cleaned files go into a folder the user chooses once
 - Don't run a native install and the Flatpak at the same time: each has a lock
   of its own, and both would fight over `hushmic_source`.
 - Global shortcuts need Plasma 6 or another desktop with the portal for them.
+- Notifications and the file chooser need a desktop portal that has them
+  (GNOME's, KDE's or GTK's). On sway, Hyprland and the like install
+  `xdg-desktop-portal-gtk`.

@@ -29,8 +29,9 @@ English one. It speaks a language once all of them are translated; until then
 the whole setup is in English.
 
 HushMic speaks a language by itself once 80 % of its texts are translated;
-until then it stays in English, so that nobody gets a window with both. You can
-look at your translation at any time, see below.
+until then it stays in English, so that nobody gets a window that is mostly
+English with a few words of the language in between. You can look at your
+translation at any time, see below.
 
 ## What stays English
 

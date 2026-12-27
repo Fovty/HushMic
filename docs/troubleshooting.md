@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with `hushmic --doctor`, or **Copy diagnostics** in Settings › About (Live shows the same button while the HushMic microphone is down). The report lists versions, install paths and assets, the PipeWire version and default source, the capture devices by name, the current settings, latency and quantum facts, and the last lines of the filter-chain log. It contains no audio. Read it over before pasting it into an [issue](https://github.com/Fovty/hushmic/issues) and add what you expected and what happened.
+Start with `hushmic --doctor`, or **Copy diagnostics** in Settings › About (Live shows the same button while HushMic tries to bring its microphone back). The report lists versions, install paths and assets, the PipeWire version and default source, the capture devices by name, the current settings, latency and quantum facts, and the last lines of the filter-chain log. It contains no audio. Read it over before pasting it into an [issue](https://github.com/Fovty/hushmic/issues) and add what you expected and what happened.
 
 ## No tray icon
 
@@ -54,7 +54,7 @@ While the window shows Live, HushMic reads your microphone to draw it and to kee
 
 ## Cleaned files are FLAC, or a video lost its picture
 
-Save writes the original's format, and keeps a video's picture, through the `ffmpeg` program. Without it, Save writes FLAC (a WAV stays WAV) and a video as its sound alone, in FLAC; with an `ffmpeg` that has no encoder for the original's codec, that file is saved as FLAC too. The `.deb` and the Fedora package recommend `ffmpeg`, so it comes along unless weak dependencies are turned off; the AUR packages list it as optional (`pacman -S ffmpeg`). With the install script or the AppImage, install your distribution's `ffmpeg` package (the install script says when it is missing). The Flatpak uses the one in its runtime; the codecs-extra extension adds AAC and MP3.
+Save writes the original's format, and keeps a video's picture, through the `ffmpeg` program. Without it, Save writes FLAC (a WAV stays WAV) and a video as its sound alone, in FLAC; with an `ffmpeg` that has no encoder for the original's codec, that file is saved as FLAC too. The `.deb` and the Fedora package recommend `ffmpeg`, so it comes along unless weak dependencies are turned off; the AUR packages list it as optional (`pacman -S ffmpeg`). With the install script or the AppImage, install your distribution's `ffmpeg` package (the install script says when it is missing). The Flatpak uses the one in its runtime, which writes AAC and MP3 too.
 
 ## Clean with HushMic does nothing
 
