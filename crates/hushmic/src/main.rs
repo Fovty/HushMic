@@ -2590,7 +2590,7 @@ fn main() {
     // goes first.
     let files_root = hushmic::files::cache::root_or_temp();
     hushmic::files::jobs::sweep(&files_root);
-    let files_base = hushmic::files::jobs::EngineChoice {
+    let mut files_base = hushmic::files::jobs::EngineChoice {
         model: String::new(),
         inference: hushmic_denoiser::Inference::Auto,
         ffmpeg: hushmic::files::decode::which("ffmpeg"),
@@ -3375,6 +3375,13 @@ fn main() {
                                 control::encode_err("no such file")
                             }
                         };
+                        // ffmpeg may have come, or moved, since the last look.
+                        if matches!(r, F::Add(_) | F::Retry(_))
+                            && !files_base.ffmpeg.as_ref().is_some_and(|p| p.is_file())
+                        {
+                            files_base.ffmpeg = hushmic::files::decode::which("ffmpeg");
+                            jobs.set_engine(files_engine(&cfg, &files_base));
+                        }
                         let msg = match r {
                             F::Add(path) => {
                                 let path = control::files_add_path(&req.line).unwrap_or(path);

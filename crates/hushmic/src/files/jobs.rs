@@ -171,6 +171,8 @@ struct Job {
     probe: Option<Live>,
     /// The file was looked at (or opened by its pass): no first look.
     looked: bool,
+    /// Its pass had an ffmpeg.
+    had_ffmpeg: bool,
 }
 
 impl Job {
@@ -179,6 +181,7 @@ impl Job {
             wire,
             probe: None,
             looked: false,
+            had_ffmpeg: false,
             worker: None,
             front: None,
             saver: None,
@@ -194,6 +197,13 @@ impl Job {
     fn want(&self) -> Option<f32> {
         (self.wire.state == JobState::Done)
             .then(|| self.save.as_ref().map_or(self.wire.db, |s| s.0))
+    }
+
+    /// Something ffmpeg has to do was left out, for there was none.
+    fn lacks_ffmpeg(&self) -> bool {
+        let w = &self.wire;
+        let short = w.reduced || w.dropped > 0 || w.sound_only || !w.same_format;
+        !self.had_ffmpeg && w.state == JobState::Done && !w.saving && short
     }
 
     /// It needs preparing at `want`.
@@ -899,8 +909,14 @@ impl Jobs {
     /// Add a file; a file already on the page keeps its job. Its id.
     pub fn add(&mut self, path: &str) -> Result<u64, String> {
         absolute(path)?;
-        if let Some(j) = self.list.iter().find(|j| j.wire.path == path) {
-            return Ok(j.wire.id);
+        if let Some(j) = self.list.iter_mut().find(|j| j.wire.path == path) {
+            let id = j.wire.id;
+            if self.engine.ffmpeg.is_some() && j.lacks_ffmpeg() {
+                end(j);
+                *j = j.renewed(path.to_string(), 0);
+                self.reconcile();
+            }
+            return Ok(id);
         }
         match std::fs::metadata(path) {
             Ok(m) if m.is_file() => {}
@@ -1686,6 +1702,7 @@ impl Jobs {
             probe: false,
             prepare: None,
         };
+        j.had_ffmpeg = args.ffmpeg.is_some();
         match self.spawner.spawn(&args, j.wire.id, serial) {
             Ok(mut w) => {
                 if let Some(at) = j.front.take() {
@@ -2469,6 +2486,54 @@ mod tests {
         j.shutdown();
         assert_eq!(take(&log), ["end 2"]);
         assert!(j.state().jobs.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The page says "install ffmpeg and add the file again".
+    #[test]
+    fn a_file_added_again_is_cleaned_anew_once_ffmpeg_is_there() {
+        let (mut j, log, f, dir) = setup("ffmpeg-came");
+        let a = j.add(&f[0]).unwrap();
+        j.heard(said(
+            a,
+            1,
+            Msg::Opened {
+                rate: 48_000,
+                channels: 1,
+                stored: 1,
+                frames: Some(48_000),
+                video: false,
+                codec: "aac".into(),
+                ffmpeg: false,
+                reduced: true,
+                tracks: 1,
+                cleaning: 1,
+                dropped: 0,
+                track: 0,
+                titles: Vec::new(),
+            },
+        ));
+        cleaned(&mut j, a, 1);
+        assert_eq!(states(&j), [Done]);
+        take(&log);
+        // still none: it stays as it is
+        assert_eq!(j.add(&f[0]), Ok(a));
+        assert_eq!((states(&j), take(&log).len()), (vec![Done], 0));
+        // it came
+        j.set_engine(EngineChoice {
+            ffmpeg: Some("ffmpeg".into()),
+            ..engine()
+        });
+        assert_eq!(j.add(&f[0]), Ok(a));
+        assert_eq!(states(&j), [Cleaning]);
+        assert!(!j.state().jobs[0].reduced);
+        // with it, once is enough
+        let serial = j.list[0].worker.as_ref().unwrap().serial;
+        cleaned(&mut j, a, serial);
+        j.list[0].wire.dropped = 1;
+        assert_eq!(j.add(&f[0]), Ok(a));
+        assert_eq!(states(&j), [Done]);
+        j.shutdown();
         let _ = std::fs::remove_dir_all(dir);
     }
 
