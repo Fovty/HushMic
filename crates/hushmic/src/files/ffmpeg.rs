@@ -74,6 +74,12 @@ pub struct Sound {
     pub title: String,
 }
 
+/// `path` as ffmpeg takes it. A relative one with a colon in it
+/// ("2026-12-27T12:30:45.mp3") would name a protocol.
+pub fn input(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.into())
+}
+
 impl Ffmpeg {
     /// The one on PATH, with its ffprobe next to it.
     pub fn find() -> Option<Ffmpeg> {
@@ -121,7 +127,7 @@ impl Ffmpeg {
                  :stream_disposition=attached_pic:stream_tags=title:format=bit_rate",
             )
             .args(["-of", "default=nw=1"])
-            .arg(path)
+            .arg(input(path))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -176,7 +182,7 @@ impl Ffmpeg {
             probe.args(["-flags2:a:0", "+skip_manual"]);
         }
         let out = probe
-            .arg(path)
+            .arg(input(path))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()

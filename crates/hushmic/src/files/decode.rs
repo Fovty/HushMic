@@ -904,7 +904,7 @@ fn open_ffmpeg(
     let probe = ffmpeg.with_file_name("ffprobe");
     let out = Command::new(&probe)
         .args(["-v", "error", "-show_entries", "stream=index,codec_type,codec_name,sample_rate,channels:stream_disposition=attached_pic", "-of", "default=nw=1"])
-        .arg(path)
+        .arg(super::ffmpeg::input(path))
         .stdin(Stdio::null())
         .output()
         .map_err(|e| DecodeError::Ffmpeg(format!("{}: {e}", probe.display())))?;
@@ -982,7 +982,7 @@ fn spawn_ffmpeg(
     let mut cmd = Command::new(exe);
     cmd.args(["-nostdin", "-v", "error"]);
     cmd.arg("-i")
-        .arg(path)
+        .arg(super::ffmpeg::input(path))
         .args(["-map", &format!("0:a:{track}")]);
     // Exact to the sample: decode from the start and trim (an input seek
     // lands where the demuxer's timestamps say, up to a packet off).

@@ -890,7 +890,7 @@ fn ffmpeg_args(
         add(&mut a, &["-itsoffset", t]);
     }
     a.push("-i".into());
-    a.push(original.as_os_str().to_owned());
+    a.push(super::ffmpeg::input(original).into_os_string());
     if *video && starts.as_ref().is_some_and(|st| st.jumps) {
         // `file_at` holds while the original's sound is used as well: else
         // ffmpeg would move a picture that begins after the sound. So that
