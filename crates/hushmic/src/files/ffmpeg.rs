@@ -140,8 +140,9 @@ impl Ffmpeg {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Starts {
     pub file: f64,
-    /// Each sound track's first decoded sample (None: none in its first
-    /// second, or no time stated), in the probe's order.
+    /// Each sound track's first decoded sample (None: it begins more than a
+    /// second after the first one and is not cleaned, or no time stated),
+    /// in the probe's order.
     pub sounds: Vec<Option<f64>>,
     /// Its times may jump (MPEG-TS, a DVD's VOB): ffmpeg counts such a file
     /// from the first moment of what is used of it, not of the whole file.
@@ -149,13 +150,26 @@ pub struct Starts {
 }
 
 impl Ffmpeg {
-    /// [`Starts`]: the file's first second of sound decoded. With `delay`
-    /// the first track counts from its encoder's delay on, which newer
-    /// ffmpeg leaves out where the container states it.
-    pub fn starts(&self, path: &Path, delay: bool) -> Option<Starts> {
+    /// [`Starts`]: the file's first second of sound decoded, and of each
+    /// track in `cleaned` that begins later. With `delay` the first track
+    /// counts from its encoder's delay on, which newer ffmpeg leaves out
+    /// where the container states it.
+    pub fn starts(&self, path: &Path, delay: bool, cleaned: &[usize]) -> Option<Starts> {
+        let mut starts = self.starts_of(path, "a", delay)?;
+        for &n in cleaned {
+            if let Some(first @ None) = starts.sounds.get_mut(n) {
+                *first = self
+                    .starts_of(path, &format!("a:{n}"), delay && n == 0)
+                    .and_then(|s| s.sounds.first().copied().flatten());
+            }
+        }
+        Some(starts)
+    }
+
+    fn starts_of(&self, path: &Path, streams: &str, delay: bool) -> Option<Starts> {
         let mut probe = Command::new(self.ffprobe.as_ref()?);
         probe
-            .args(["-v", "error", "-select_streams", "a", "-show_entries"])
+            .args(["-v", "error", "-select_streams", streams, "-show_entries"])
             .arg("stream=index:frame=stream_index,best_effort_timestamp_time:format=start_time")
             .args(["-read_intervals", "%+1", "-of", "default=nw=1"]);
         if delay {

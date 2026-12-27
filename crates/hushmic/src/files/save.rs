@@ -362,15 +362,28 @@ fn layout_of(channels: usize) -> String {
     }
 }
 
+/// Where a file whose times may jump begins further from zero than this, in
+/// seconds, its copy begins at zero. A TV recording or a DVD's second part
+/// begins at any time; ffmpeg takes more than 10 s for a jump and moves the
+/// picture to zero, but not the cleaned sound.
+const LATE: f64 = 5.0;
+
 /// When the first sample of each sound track plays, as the tracks are read
 /// here. ffprobe answers for ffmpeg's reading; ours (`info`, the track
 /// cleaned: only the first can be ours) keeps the encoder's delay in
 /// Matroska, and begins an MP4 with the silence before a late sound.
-fn starts(ff: &Ffmpeg, path: &Path, info: &Info) -> Option<Starts> {
+/// `cleaned`: the tracks that need a time.
+fn starts(ff: &Ffmpeg, path: &Path, info: &Info, cleaned: &[usize]) -> Option<Starts> {
     let ours = |c| info.via == Via::Native && info.container == c;
     let delay = ours(Container::Matroska) && matches!(info.codec.as_str(), "aac" | "mp3");
-    let mut starts = ff.starts(path, delay)?;
+    let mut starts = ff.starts(path, delay, cleaned)?;
     starts.jumps = matches!(info.container, Container::Other | Container::Ogg);
+    if starts.jumps && starts.file.abs() > LATE {
+        let file = std::mem::take(&mut starts.file);
+        for first in starts.sounds.iter_mut().flatten() {
+            *first -= file;
+        }
+    }
     if ours(Container::Mp4) {
         let lead = std::fs::File::open(path)
             .ok()
@@ -445,7 +458,9 @@ pub fn plan(path: &Path, info: &Info, ff: Option<&Ffmpeg>, tracks: Tracks) -> Pl
         .map(|(at, s)| MoreTrack::of(s, at, tracks.all, ff))
         .collect();
     // what is copied (a picture, other tracks, chapters) keeps its time
-    let starts = starts(ff, path, info);
+    let mut cleaned = vec![main];
+    cleaned.extend(more.iter().filter(|t| t.cleaned()).map(|t| t.at));
+    let starts = starts(ff, path, info, &cleaned);
     let writer = |encoder: &str, same| Plan {
         writer: Writer::Ffmpeg {
             encoder: encoder.to_string(),

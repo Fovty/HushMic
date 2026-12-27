@@ -669,11 +669,21 @@ fn every_sample_and_chapter_keeps_its_time() {
             name,
         ]);
     };
-    let mut files = vec!["talk.mkv", "late.mkv", "late.mp4", "early.ts"];
+    let mut files = vec!["talk.mkv", "late.mkv", "late.mp4", "early.ts", "tv.ts"];
     video("0", "0", "talk.mkv");
     video("0.7", "0", "late.mkv");
     video("0.7", "0", "late.mp4");
     video("0", "0.7", "early.ts");
+    // a recording from TV begins at any time
+    run(&[
+        "-i",
+        "early.ts",
+        "-c",
+        "copy",
+        "-output_ts_offset",
+        "36000",
+        "tv.ts",
+    ]);
     if ff.has_encoder("libmp3lame") {
         std::fs::write(
             dir.join("chapters.txt"),
@@ -753,7 +763,8 @@ fn every_sample_and_chapter_keeps_its_time() {
         // an encoder adds a packet or two at most
         assert!(is[2] - is[1] < 0.05, "no more than it, {said}");
         for (streams, what) in [("v", "stream=start_time"), ("a", "chapter=start_time")] {
-            // (ffmpeg begins every MPEG-TS it writes 1.4 s later)
+            // (ffmpeg begins every MPEG-TS it writes 1.4 s later, the
+            // copy of one that begins late at zero)
             if ext != "ts" {
                 assert_eq!(
                     probe(&copy, streams, what),
@@ -763,5 +774,28 @@ fn every_sample_and_chapter_keeps_its_time() {
             }
         }
     }
+    // a second track that begins seconds after the first, cleaned
+    run(&[
+        "-i",
+        "talk.mkv",
+        "-itsoffset",
+        "2.5",
+        "-i",
+        "talk.mkv",
+        "-map",
+        "0",
+        "-map",
+        "1:a",
+        "-c",
+        "copy",
+        "two.mkv",
+    ]);
+    let out = clean(&dir, &["two.mkv", "--track", "2", "--strength", "gentle"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let [was, is] = ["two.mkv", "two (cleaned).mkv"].map(|f| start(f, "a:1").unwrap());
+    assert!(was > 2.4, "{was}");
+    // newer ffmpeg reads it without the encoder's delay, and then the copy
+    // begins with its second packet, 21 ms later
+    assert!((0.0..0.022).contains(&(is - was)), "{was}, the copy {is}");
     let _ = std::fs::remove_dir_all(dir);
 }
