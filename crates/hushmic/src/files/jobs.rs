@@ -4069,7 +4069,13 @@ mod tests {
         // One run ends without tidying (killed): its folder goes, the other's stays.
         drop(held_a);
         std::fs::create_dir_all(dir.join("job-2")).unwrap();
-        sweep_stale(&dir);
+        // (a process another test starts has the lock too, for the moment
+        // until it runs its program)
+        let end = Instant::now() + Duration::from_secs(5);
+        while a.exists() && Instant::now() < end {
+            sweep_stale(&dir);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(
             dir.join("job-2").exists(),
             "`hushmic clean` leaves the daemon's jobs"

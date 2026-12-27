@@ -1059,6 +1059,15 @@ pub fn new_engine_generation() -> u64 {
     new_engine_generation_of(Chain::Mic)
 }
 
+/// The tier slots are process-global: the tests that move them, or drop a
+/// [`crate::controller::Controller`] (which retires its chain's), run one at
+/// a time.
+#[cfg(test)]
+pub(crate) fn tier_tests() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// [`new_engine_generation`] for either chain: the two count apart.
 pub fn new_engine_generation_of(chain: Chain) -> u64 {
     let slot = tier_slot(chain);
@@ -2438,13 +2447,9 @@ mod tests {
         assert_eq!(parse_engine_line(b""), None);
     }
 
-    /// The tier slots are process-global: the tests that move them run
-    /// one at a time.
-    static TIER_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn a_retired_tee_cannot_overwrite_the_next_chain() {
-        let _g = TIER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = tier_tests();
         // Sequential, so it asserts the rule rather than racing on it:
         // the generation a tee reports under is the only thing that
         // decides, no matter when its line arrives.
@@ -2510,7 +2515,7 @@ mod tests {
 
     #[test]
     fn the_speakers_chain_reports_apart_from_the_mic() {
-        let _g = TIER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = tier_tests();
         let mic = engine_generation();
         let mic_tier = engine_tier();
         let dir = std::env::temp_dir().join(format!("hushmic-diag-spk-{}", std::process::id()));

@@ -348,13 +348,12 @@ fn two_runs_at_once_each_clean_in_a_scratch_folder_of_their_own() {
             .spawn()
             .unwrap()
     };
-    let a = start("master_48k_mono.wav");
-    let b = start("flac_44k_stereo.flac");
+    let mut a = start("master_48k_mono.wav");
+    let mut b = start("flac_44k_stereo.flac");
     // while both run, each holds a folder of its own
     let root_dir = dir.join("cache/hushmic/files");
     let mut most = 0;
-    let t = std::time::Instant::now();
-    while t.elapsed() < std::time::Duration::from_secs(5) {
+    while a.try_wait().unwrap().is_none() && b.try_wait().unwrap().is_none() {
         let n = std::fs::read_dir(&root_dir).map_or(0, |d| {
             d.flatten()
                 .filter(|e| {

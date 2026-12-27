@@ -2916,6 +2916,7 @@ mod tests {
     /// the device the chain captures from, not the one it started on.
     #[test]
     fn an_edit_goes_to_the_microphone_in_use() {
+        let _g = crate::diagnostics::tier_tests();
         let mut c = Controller::new(Paths {
             plugin_so: PathBuf::from("/nonexistent/plugin.so"),
             model_dir: PathBuf::from("/nonexistent/models"),
@@ -2957,6 +2958,7 @@ mod tests {
 
     #[test]
     fn logs_and_status_name_twins_as_the_window_does() {
+        let _g = crate::diagnostics::tier_tests();
         crate::i18n::pin_english();
         let mut c = Controller::new(Paths {
             plugin_so: PathBuf::from("/nonexistent/plugin.so"),
