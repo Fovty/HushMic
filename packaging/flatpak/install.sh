@@ -17,7 +17,7 @@ install -Dm644 "packaging/flatpak/$id.metainfo.xml" -t "$share/metainfo"
 
 entry() {
   install -Dm644 "packaging/$1" "$share/applications/$2"
-  sed -i "s/^Icon=hushmic$/Icon=$id/" "$share/applications/$2"
+  desktop-file-edit --set-icon="$id" "$share/applications/$2"
 }
 entry hushmic.desktop "$id.desktop"
 entry hushmic-clean.desktop "$id.Clean.desktop"
