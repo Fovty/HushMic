@@ -1452,11 +1452,7 @@ pub fn deliver_noted(
         }
     }
     let name = output_path_marked(original, &ext, &dir, mark);
-    let tmp = dir.join(format!(
-        ".{}.{}.partial",
-        name.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
+    let tmp = dir.join(hidden_name(&name));
     let note = journal.and_then(|j| note_partial(j, &tmp));
     let copied = (|| -> Result<(), SaveError> {
         let mut from = std::fs::File::open(file)?;
@@ -1502,6 +1498,18 @@ pub fn deliver_noted(
         drop(held);
     }
     res
+}
+
+/// What a copy that is to be `name` is called until it is whole:
+/// `.NAME.PID.partial` (see [`sweep_partials`]). A file's name has at most
+/// 255 bytes: a long one has no room for what is added.
+fn hidden_name(name: &Path) -> String {
+    let name = name.file_name().unwrap_or_default().to_string_lossy();
+    let name = match name.len() {
+        0..=220 => name,
+        _ => super::held::unique("").into(),
+    };
+    format!(".{name}.{}.partial", std::process::id())
 }
 
 /// Note `tmp` in `journal`; the note's path.
