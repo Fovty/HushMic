@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 Fovty -->
 <component type="desktop-application">
   <id>io.github.fovty.HushMic</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
 
   <name>HushMic</name>
-  <summary>Real-time mic noise suppression</summary>
+  <summary>Remove noise from your microphone</summary>
 
   <developer id="io.github.fovty">
     <name>Fovty</name>
@@ -13,23 +14,25 @@
 
   <description>
     <p>
-      HushMic runs DPDFNet deep-learning noise suppression on your microphone
-      and exposes the cleaned audio as a virtual PipeWire microphone, so any
-      call or recording app can simply select it. Keyboard clatter, fans and
-      street noise are removed while your voice stays natural.
+      HushMic removes background noise from your microphone while you talk:
+      keyboard clatter, fans, street noise. Your voice stays natural.
     </p>
     <p>
-      Processing is local and CPU-only: audio never leaves the machine and no
-      network connection is ever made. The HushMic window shows your voice
-      going in and the cleaned sound going out, which app is using HushMic,
-      and picks the microphone, the strength and the model. It keeps the
-      last 10 seconds while it is open, so you can replay them and hear your
-      original microphone and the cleaned voice at the same moment before a
-      call. A tray menu switches modes, the microphone and the strength.
+      It adds a microphone called HushMic to your system. Choose it in your
+      call, game or recording app, and the others hear you without the
+      noise.
     </p>
+    <p>In the window you can:</p>
+    <ul>
+      <li>see what your microphone hears and what the others get</li>
+      <li>play back the last 10 seconds, with and without the noise</li>
+      <li>choose the microphone and how strongly noise is removed</li>
+      <li>clean recordings and videos you already have</li>
+      <li>set keys for mute, push to talk and more</li>
+    </ul>
     <p>
-      Files cleans recordings you already have, audio or video, and saves a
-      cleaned copy in the original's format.
+      All of it happens on your computer. HushMic never connects to the
+      internet.
     </p>
     <p>
       The Flatpak needs PipeWire 0.3.72 or newer and an Intel or AMD
@@ -49,25 +52,27 @@
   <url type="homepage">https://hushmic.org</url>
   <url type="bugtracker">https://github.com/Fovty/HushMic/issues</url>
   <url type="vcs-browser">https://github.com/Fovty/HushMic</url>
+  <url type="translate">https://github.com/Fovty/HushMic/blob/main/TRANSLATING.md</url>
+  <url type="donation">https://ko-fi.com/fovty</url>
 
   <screenshots>
-    <!-- Keep pinned to a PUBLISHED release tag, not a branch: the CI lint
+    <!-- Keep pinned to a PUBLISHED commit or tag, not a branch: the CI lint
          fetches these URLs, so they must exist when a pipeline runs. -->
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/Fovty/HushMic/v1.0.0/docs/img/hushmic-live.png</image>
-      <caption>Live: the sound going in and coming out, the app using it, and a replay of the last 10 seconds</caption>
+      <image>https://raw.githubusercontent.com/Fovty/HushMic/b320f14d91a05eed6dc6425846635d44d47c7483/docs/img/store/live.png</image>
+      <caption>The noisy microphone above, and the clean voice that Firefox hears below</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/Fovty/HushMic/v1.0.0/docs/img/hushmic-files.png</image>
-      <caption>Files: clean recordings and videos, and hear the result before you save</caption>
+      <image>https://raw.githubusercontent.com/Fovty/HushMic/b320f14d91a05eed6dc6425846635d44d47c7483/docs/img/store/files.png</image>
+      <caption>Clean recordings and videos, and compare the sound before and after</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/Fovty/HushMic/v1.0.0/docs/img/hushmic-shortcuts.png</image>
-      <caption>Shortcuts in Settings: mute, bypass, push to talk and push to mute from any app</caption>
+      <image>https://raw.githubusercontent.com/Fovty/HushMic/b320f14d91a05eed6dc6425846635d44d47c7483/docs/img/store/shortcuts.png</image>
+      <caption>Shortcuts mute you, let you talk or switch the noise suppression from any app</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/Fovty/HushMic/v1.0.0/docs/img/hushmic-settings.png</image>
-      <caption>Settings: start on login, notifications, appearance and the default microphone</caption>
+      <image>https://raw.githubusercontent.com/Fovty/HushMic/b320f14d91a05eed6dc6425846635d44d47c7483/docs/img/store/settings.png</image>
+      <caption>Settings for the start at login, notifications, the appearance and the default microphone</caption>
     </screenshot>
   </screenshots>
 
@@ -76,9 +81,10 @@
       <description>
         <p>
           HushMic runs without ONNX Runtime on processors with AVX2, and the
-          Flatpak no longer brings it. Cleaned videos keep sound and picture
-          together with every version of ffmpeg, camcorder videos no longer
-          lose their sound, and the window is fully in German.
+          Flatpak no longer brings it. The sound of cleaned videos no longer
+          ends up in the wrong place with ffmpeg 8 and newer, camcorder
+          videos no longer lose their sound, and the window is fully in
+          German.
         </p>
       </description>
     </release>
@@ -305,8 +311,14 @@
     <keyword>microphone</keyword>
     <keyword>pipewire</keyword>
     <keyword>virtual microphone</keyword>
+    <keyword>voice</keyword>
+    <keyword>call</keyword>
+    <keyword>meeting</keyword>
   </keywords>
 
+  <requires>
+    <display_length compare="ge">600</display_length>
+  </requires>
   <supports>
     <control>pointing</control>
     <control>keyboard</control>
