@@ -206,7 +206,9 @@ impl DaemonFiles {
                     self.select(Some(id));
                 }
             }
-            self.out.extend(i.add.into_iter().map(Action::FilesAdd));
+            // one already there keeps its job, unless ffmpeg has come since
+            let paths = i.add.into_iter().chain(i.already);
+            self.out.extend(paths.map(Action::FilesAdd));
         }
     }
 
@@ -1725,12 +1727,8 @@ mod tests {
         );
         // a file already there: selected, and said
         d.note = None;
-        d.send(Cmd::Add(vec![a]));
-        let got = wait(&mut d);
-        assert!(
-            !got.iter().any(|a| matches!(a, Action::FilesAdd(_))),
-            "{got:?}"
-        );
+        d.send(Cmd::Add(vec![a.clone()]));
+        assert!(wait(&mut d).contains(&Action::FilesAdd(a)));
         let v = d.view(3.0);
         assert_eq!(v.selected, Some(1));
         assert_eq!(

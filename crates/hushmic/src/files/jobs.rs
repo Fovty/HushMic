@@ -199,11 +199,17 @@ impl Job {
             .then(|| self.save.as_ref().map_or(self.wire.db, |s| s.0))
     }
 
-    /// Something ffmpeg has to do was left out, for there was none.
+    /// Something ffmpeg has to do was left out, or the file did not open at
+    /// all, for there was none.
     fn lacks_ffmpeg(&self) -> bool {
         let w = &self.wire;
         let short = w.reduced || w.dropped > 0 || w.sound_only || !w.same_format;
-        !self.had_ffmpeg && w.state == JobState::Done && !w.saving && short
+        !self.had_ffmpeg
+            && match w.state {
+                JobState::Done => !w.saving && short,
+                JobState::NeedsAttention => w.problem == Some(Problem::Unsupported),
+                _ => false,
+            }
     }
 
     /// It needs preparing at `want`.
@@ -914,6 +920,9 @@ impl Jobs {
             if self.engine.ffmpeg.is_some() && j.lacks_ffmpeg() {
                 end(j);
                 *j = j.renewed(path.to_string(), 0);
+                self.cleaned.retain(|&c| c != id);
+                self.noting.retain(|&c| c != id);
+                self.waiting_folder.retain(|&c| c != id);
                 self.reconcile();
             }
             return Ok(id);
@@ -1662,7 +1671,9 @@ impl Jobs {
             cache: PathBuf::from(&w.cache),
             model: self.engine.model.clone(),
             inference: self.engine.inference,
-            ffmpeg: self.engine.ffmpeg.clone(),
+            // none for a file cleaned without one: what is in its cache may
+            // be another track than ffmpeg's first
+            ffmpeg: self.engine.ffmpeg.clone().filter(|_| j.had_ffmpeg),
             // the track its pass cleaned
             track: Pick::One(w.track),
             fake: self.engine.fake,
