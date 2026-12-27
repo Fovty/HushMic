@@ -3972,6 +3972,10 @@ fn main() {
                                 if cfg.enabled {
                                     off_note = notify_direct_after(&hub, false);
                                     watched.turned_off();
+                                    // A failure said before is over: once the
+                                    // gate below forgets it, nothing else
+                                    // takes it back.
+                                    notify::close(notify::Slot::Chain);
                                 }
                                 cfg.enabled = false;
                                 applied = apply(&mut controller, &cfg);
