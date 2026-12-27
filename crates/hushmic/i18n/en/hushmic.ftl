@@ -532,6 +532,9 @@ files-title-silent = There’s no sound in this file.
 files-help-silent = It is silent all the way through.
 files-title-engine = The cleaning engine didn’t start.
 files-help-engine = Nothing was written. Try again in a moment.
+# A file of HushMic's own is gone or changed, and nothing else can clean.
+files-title-engine-files = A part of HushMic is missing or damaged.
+files-help-engine-files = Nothing was written. Install HushMic again, then try once more.
 # Windows only (-win): no file can be cleaned on this computer. AVX2 and
 # FMA are names of what newer processors have.
 files-title-processor-win = HushMic can’t run on this processor.

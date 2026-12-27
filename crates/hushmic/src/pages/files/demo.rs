@@ -696,11 +696,13 @@ impl Default for DemoFiles {
 }
 
 /// States the daemon reports that have no board (PLAN §3 copy).
-pub const MORE_STATES: [&str; 13] = [
+pub const MORE_STATES: [&str; 15] = [
     "unreadable",
     "no-sound",
     "silent",
     "engine",
+    "processor",
+    "engine-files",
     "stopped",
     "stopped-again",
     "cache",
@@ -932,6 +934,16 @@ impl DemoFiles {
             "unreadable" => {
                 d.rows = vec![DRow {
                     att: Some(Reason::Unreadable),
+                    ..DRow::new(i1, "interview.m4a", 0.0)
+                }]
+            }
+            // said before the file's length is: only its name is known
+            "processor" | "engine-files" => {
+                d.rows = vec![DRow {
+                    att: Some(match name {
+                        "processor" => Reason::Processor,
+                        _ => Reason::EngineFiles,
+                    }),
                     ..DRow::new(i1, "interview.m4a", 0.0)
                 }]
             }

@@ -5,7 +5,7 @@
 //! gone) stops the pass like `stop`.
 
 use super::decode::{DecodeError, Info, Via};
-use super::engine::{init_runtime, EngineSpec};
+use super::engine::{init_runtime, EngineSpec, NoEngine};
 use super::ffmpeg::Ffmpeg;
 use super::mix::alpha;
 use super::pass::{clean_more, Event, More, Pass, PassError, RATE};
@@ -288,6 +288,10 @@ pub enum Problem {
     Unreadable,
     /// The model or the runtime would not load.
     Engine,
+    /// The Flatpak: the processor can't run its engine.
+    Processor,
+    /// The engine's files are missing or damaged, and there is no other one.
+    EngineFiles,
     /// The cache folder cannot be written.
     Cache,
     /// The pass stopped on an error of its own.
@@ -373,7 +377,9 @@ pub fn pass_problem(e: &PassError) -> Problem {
         PassError::Decode(DecodeError::NoSound) => Problem::NoSound,
         PassError::Decode(DecodeError::Unsupported(_)) => Problem::Unsupported,
         PassError::Decode(_) => Problem::Unreadable,
-        PassError::Engine(_) => Problem::Engine,
+        PassError::Engine(NoEngine::Processor(_)) => Problem::Processor,
+        PassError::Engine(NoEngine::Files(_)) => Problem::EngineFiles,
+        PassError::Engine(NoEngine::Failed(_)) => Problem::Engine,
         PassError::Cache(_) => Problem::Cache,
     }
 }
@@ -950,6 +956,21 @@ mod tests {
         };
         let s = serde_json::to_string(&f).unwrap();
         assert_eq!(s, r#"{"ev":"save_failed","kind":"moved","detail":"x"}"#);
+    }
+
+    /// The page says what helps, and `--json` the same word.
+    #[test]
+    fn a_missing_engine_says_what_kind_of_trouble_it_is() {
+        let why = || "why".to_string();
+        for (e, kind, word) in [
+            (NoEngine::Processor(why()), Problem::Processor, "processor"),
+            (NoEngine::Files(why()), Problem::EngineFiles, "engine_files"),
+            (NoEngine::Failed(why()), Problem::Engine, "engine"),
+        ] {
+            let said = start_problem(Path::new("a.wav"), &PassError::Engine(e), false);
+            assert_eq!(said, (kind, "engine: why".into()));
+            assert_eq!(serde_json::to_value(kind).unwrap(), word);
+        }
     }
 
     #[test]

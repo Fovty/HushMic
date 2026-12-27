@@ -1435,6 +1435,16 @@ fn attention(r: &Row, a: &Reason) -> (String, String, String) {
             tr!("files-help-engine"),
             tr!("files-row-engine"),
         ),
+        Reason::Processor => (
+            tr!("live-old-processor"),
+            tr!("live-old-processor-body"),
+            tr!("files-row-engine"),
+        ),
+        Reason::EngineFiles => (
+            tr!("files-title-engine-files"),
+            tr!("files-help-engine-files"),
+            tr!("files-row-engine"),
+        ),
         Reason::Cache { bytes: Some(b) } => {
             // GB with one decimal, at least 0.1
             let gb = format!("{:.1}", (*b as f64 / 1e9).max(0.1));
@@ -1507,9 +1517,11 @@ fn attention(r: &Row, a: &Reason) -> (String, String, String) {
 /// cleans again.
 fn next_step(r: &Row) -> Option<(String, Cmd)> {
     match r.attention()? {
-        Reason::Engine | Reason::Cache { .. } | Reason::Failed { .. } | Reason::Crashed { .. } => {
-            Some((tr!("files-try-again"), Cmd::Retry(r.id)))
-        }
+        Reason::Engine
+        | Reason::EngineFiles
+        | Reason::Cache { .. }
+        | Reason::Failed { .. }
+        | Reason::Crashed { .. } => Some((tr!("files-try-again"), Cmd::Retry(r.id))),
         Reason::Damaged => Some((
             tr!("files-clean-first", time = clock(r.damaged.unwrap_or(0.0))),
             Cmd::CleanFirst(r.id),
@@ -2512,6 +2524,18 @@ mod tests {
                 "engine",
                 "The cleaning engine didn’t start.",
                 "Nothing was written. Try again in a moment.",
+                "Didn’t start",
+            ),
+            (
+                "processor",
+                "This processor is too old for the Flatpak.",
+                "The Flatpak needs a processor with AVX2 and FMA. HushMic’s other packages work here.",
+                "Didn’t start",
+            ),
+            (
+                "engine-files",
+                "A part of HushMic is missing or damaged.",
+                "Nothing was written. Install HushMic again, then try once more.",
                 "Didn’t start",
             ),
             (
@@ -4323,6 +4347,12 @@ mod tests {
             "{:?}",
             log.borrow()
         );
+        // where no try helps, none is offered
+        for (name, tries) in [("engine-files", true), ("processor", false)] {
+            let (w, _) = files(name);
+            let again = w.harness.query_by_label("Try again: interview.m4a");
+            assert_eq!(again.is_some(), tries, "{name}");
+        }
         let (mut w, log) = files("damaged");
         // the readable part is what the row shows; the label names how
         // long the file says it is

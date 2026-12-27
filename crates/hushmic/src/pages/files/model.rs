@@ -109,6 +109,10 @@ pub enum Reason {
     Silent,
     /// The model or the runtime wouldn't load.
     Engine,
+    /// The Flatpak: the processor can't run its engine. No try helps.
+    Processor,
+    /// The engine's files are missing or damaged.
+    EngineFiles,
     /// The cleaned sound can't be kept while the file is open: its folder
     /// can't be written, or there's not enough free space (`bytes`: about
     /// what it needs, when known).

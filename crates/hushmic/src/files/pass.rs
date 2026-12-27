@@ -21,7 +21,7 @@
 
 use super::cache::Cache;
 use super::decode::{DecodeError, Decoder, Info, Via};
-use super::engine::EngineSpec;
+use super::engine::{EngineSpec, NoEngine};
 use super::picture;
 use super::resample::{converted_len, Converter};
 use crate::miccheck::spectrum::ROWS;
@@ -195,7 +195,7 @@ pub struct Pass {
 pub enum PassError {
     Decode(DecodeError),
     Cache(std::io::Error),
-    Engine(String),
+    Engine(NoEngine),
 }
 
 impl std::fmt::Display for PassError {
@@ -310,7 +310,7 @@ impl Pass {
         let read = std::thread::Builder::new()
             .name("hushmic-file-read".into())
             .spawn(move || full_read(&sh))
-            .map_err(|e| PassError::Engine(e.to_string()))?;
+            .map_err(|e| PassError::Engine(NoEngine::Failed(e.to_string())))?;
         shared.threads.lock().unwrap().push(read);
         spawn_front(&shared, 0, Kind::Seek);
         Ok(Pass { shared })
@@ -605,7 +605,7 @@ fn render(
     let cache = sh.cache.read().unwrap().clone();
     let mut conv = Converter::new(sh.rate, RATE, stored).ok_or("no converter for this rate")?;
     let mut engines = (0..stored)
-        .map(|_| sh.spec.build())
+        .map(|_| sh.spec.build().map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let latency = engines[0].denoiser().latency_samples() as u64;
     // Frames fed to the engines, and given back (after the latency).

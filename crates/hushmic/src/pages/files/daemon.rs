@@ -674,6 +674,8 @@ fn reason(j: &FileJob, gone: bool) -> Reason {
         Some(Problem::NotMedia) => Reason::NotMedia,
         Some(Problem::Empty) => Reason::Empty,
         Some(Problem::Engine) => Reason::Engine,
+        Some(Problem::Processor) => Reason::Processor,
+        Some(Problem::EngineFiles) => Reason::EngineFiles,
         Some(Problem::Cache) => Reason::Cache { bytes: None },
         // the daemon's check of the cache's free space
         Some(Problem::NoSpace) => Reason::Cache {
@@ -1278,6 +1280,8 @@ mod tests {
             ),
             (Problem::Unreadable, Reason::Unreadable),
             (Problem::Engine, Reason::Engine),
+            (Problem::Processor, Reason::Processor),
+            (Problem::EngineFiles, Reason::EngineFiles),
             (Problem::Cache, Reason::Cache { bytes: None }),
             (Problem::Failed, Reason::Failed { again: false }),
             (Problem::Crashed, Reason::Crashed { again: false }),
