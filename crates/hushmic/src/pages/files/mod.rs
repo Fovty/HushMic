@@ -479,7 +479,7 @@ impl FilesPage {
             return;
         };
         let help = attention(r, a).1;
-        let t = text::layout(&ctx, &help, Type::CAP, pal.ink_muted, w);
+        let t = text::layout(&ctx, &help, Type::CAP, pal.ink_muted, w).centered(&ctx);
         let s = t.size();
         let ty = text_at(ui, t, pos2(x + (w - s.x) / 2.0, y + FAILED_GAP.0)).bottom();
         let remove = tr!("files-remove");
@@ -742,7 +742,8 @@ impl FilesPage {
             .look(&hold, playable(r), v.original)
             .sm()
             .width(ctx);
-        let plan = replay::row_plan(room, leads, (play_width(ctx), replay::ROW_H), hw);
+        let short = Button::secondary("").sm().icon_only(Icon::Play).width(ctx);
+        let plan = replay::row_plan(room, leads, (play_width(ctx), short), hw);
         let pad = if plan.lead + 0.5 < leads.0 { 6.0 } else { 10.0 };
         // all its tracks kept (F1): which one is cleaned, and a menu to
         // clean another, under its long label (A109) where the row is

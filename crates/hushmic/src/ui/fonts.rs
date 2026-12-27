@@ -119,7 +119,8 @@ fn face(ty: Type) -> &'static ab_glyph::FontRef<'static> {
 pub fn line_width(text: &str, ty: Type) -> f32 {
     use ab_glyph::Font;
     let f = face(ty);
-    let k = ty.size / f.units_per_em().unwrap_or(1000.0);
+    let em = f.units_per_em().unwrap_or(1000.0);
+    let k = ty.size / em;
     let mut w = 0.0;
     let mut last = None;
     for c in text.chars() {
@@ -128,11 +129,19 @@ pub fn line_width(text: &str, ty: Type) -> f32 {
         } else {
             c
         };
-        let id = f.glyph_id(c);
+        // a thin space, which the fonts lack, is a narrower space to egui
+        let thin = c == '\u{2009}';
+        let id = f.glyph_id(if thin { ' ' } else { c });
+        let advance = f.h_advance_unscaled(id);
+        let advance = if thin {
+            (advance * 0.5).min(em / 6.0)
+        } else {
+            advance
+        };
         if let Some(prev) = last {
             w += f.kern_unscaled(prev, id) * k;
         }
-        w += f.h_advance_unscaled(id) * k + ty.tracking();
+        w += advance * k + ty.tracking();
         last = Some(id);
     }
     w

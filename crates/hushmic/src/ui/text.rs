@@ -35,7 +35,7 @@ pub struct TextBlock {
     /// readers get.
     source: String,
     /// Each line ends at the block's right edge ([`TextBlock::right`]).
-    right: bool,
+    align: egui::Align,
 }
 
 impl TextBlock {
@@ -65,7 +65,7 @@ impl TextBlock {
             ty,
             width,
             source,
-            right: false,
+            align: egui::Align::LEFT,
         }
     }
 
@@ -73,14 +73,23 @@ impl TextBlock {
     /// (`text-align: right`): a wrapped line under a right-anchored first
     /// one ends where it ends.
     pub fn right(self, ctx: &egui::Context) -> TextBlock {
-        if self.right {
+        self.aligned(ctx, egui::Align::RIGHT)
+    }
+
+    /// The same lines, each in the block's middle (`text-align: center`).
+    pub fn centered(self, ctx: &egui::Context) -> TextBlock {
+        self.aligned(ctx, egui::Align::Center)
+    }
+
+    fn aligned(self, ctx: &egui::Context, align: egui::Align) -> TextBlock {
+        if self.align == align {
             return self;
         }
         let mut job = (*self.galley.job).clone();
-        job.halign = egui::Align::RIGHT;
+        job.halign = align;
         TextBlock {
             galley: ctx.fonts_mut(|f| f.layout_job(job)),
-            right: true,
+            align,
             ..self
         }
     }
@@ -112,8 +121,9 @@ impl TextBlock {
 
     /// Paint with the line boxes' top-left at `top_left`.
     pub fn paint(&self, painter: &Painter, top_left: Pos2) -> Rect {
-        // right-aligned rows end at the galley's x = 0
-        let x = if self.right { self.width } else { 0.0 };
+        // the galley's x = 0 is where its rows end (right-aligned) or
+        // have their middle (centred)
+        let x = self.width * self.align.to_factor();
         let pos = top_left + egui::vec2(x, self.ty.half_leading_at(painter.pixels_per_point()));
         painter.galley(pos, self.galley.clone(), Color32::PLACEHOLDER);
         Rect::from_min_size(top_left, self.size())
