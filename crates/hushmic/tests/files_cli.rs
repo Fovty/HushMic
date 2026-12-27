@@ -27,8 +27,12 @@ fn assets() -> bool {
 /// `hushmic clean ARGS` in `dir`, with the repo's models and a config and
 /// cache of its own there.
 fn clean(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_hushmic"))
-        .arg("clean")
+    command(dir, args).output().unwrap()
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_hushmic"));
+    run.arg("clean")
         .args(args)
         .current_dir(dir)
         .env("HUSHMIC_MODEL_DIR", root().join("assets/models"))
@@ -37,9 +41,8 @@ fn clean(dir: &Path, args: &[&str]) -> Output {
             root().join("assets/lib/libonnxruntime.so"),
         )
         .env("XDG_CONFIG_HOME", dir.join("config"))
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .output()
-        .unwrap()
+        .env("XDG_CACHE_HOME", dir.join("cache"));
+    run
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -245,8 +248,49 @@ fn a_damaged_file_is_cleaned_as_far_as_it_reads_and_exits_1() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// [`clean`] on a computer that has no ffmpeg.
+fn clean_without_ffmpeg(dir: &Path, args: &[&str]) -> Output {
+    let empty = dir.join("no-tools");
+    std::fs::create_dir_all(&empty).unwrap();
+    command(dir, args)
+        .env("PATH", empty)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_video_without_ffmpeg_is_said_to_lose_its_picture() {
+    if !assets() {
+        return;
+    }
+    let dir = scratch("sound-only");
+    let video = root().join("tests/fixtures/files/video_h264_aac.mp4");
+    std::fs::copy(video, dir.join("talk.mp4")).unwrap();
+    let out = clean_without_ffmpeg(&dir, &["talk.mp4"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim(), "talk.mp4 → talk (cleaned).flac");
+    assert_eq!(
+        text(&out.stderr).trim(),
+        "talk.mp4: only its sound is saved, not the picture. Install ffmpeg to keep the picture."
+    );
+    let out = clean_without_ffmpeg(&dir, &["talk.mp4", "--json"]);
+    let line: serde_json::Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
+    assert_eq!(
+        (&line["sound_only"], &line["same_format"]),
+        (&true.into(), &false.into())
+    );
+    // a file without a picture says nothing of the kind
+    let out = clean_without_ffmpeg(&dir, &["flac_44k_stereo.flac", "--json"]);
+    assert!(
+        !text(&out.stdout).contains("sound_only"),
+        "{}",
+        text(&out.stdout)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// HE-AAC without ffmpeg (the AAC fixture with its timescale doubled, as
-/// implicit SBR looks; PATH holds no ffmpeg): cleaned, exit 0, and said to
+/// implicit SBR looks): cleaned, exit 0, and said to
 /// be reduced, in JSON and as a note on stderr.
 #[test]
 fn he_aac_without_ffmpeg_is_said_to_be_reduced() {
@@ -259,24 +303,7 @@ fn he_aac_without_ffmpeg_is_said_to_be_reduced() {
     let scale = u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
     b[at..at + 4].copy_from_slice(&(scale * 2).to_be_bytes());
     std::fs::write(dir.join("core.m4a"), &b).unwrap();
-    let empty = dir.join("no-tools");
-    std::fs::create_dir_all(&empty).unwrap();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_hushmic"))
-            .arg("clean")
-            .args(args)
-            .current_dir(&dir)
-            .env("PATH", &empty)
-            .env("HUSHMIC_MODEL_DIR", root().join("assets/models"))
-            .env(
-                "ORT_DYLIB_PATH",
-                root().join("assets/lib/libonnxruntime.so"),
-            )
-            .env("XDG_CONFIG_HOME", dir.join("config"))
-            .env("XDG_CACHE_HOME", dir.join("cache"))
-            .output()
-            .unwrap()
-    };
+    let run = |args: &[&str]| clean_without_ffmpeg(&dir, args);
     let out = run(&["core.m4a", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let line: serde_json::Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
@@ -534,26 +561,11 @@ fn every_sound_track_of_a_recording_is_kept() {
         assert_eq!(out.status.code(), Some(1), "{bad:?}");
         assert!(text(&out.stderr).contains("--track: a number from 1, or all"));
     }
-    // without ffmpeg on PATH: the first track only, said on stderr
-    let out = Command::new(env!("CARGO_BIN_EXE_hushmic"))
-        .args(["clean", "obs.mkv", "--model", "light"])
-        .current_dir(&dir)
-        .env("PATH", "/nonexistent")
-        .env("HUSHMIC_MODEL_DIR", root().join("assets/models"))
-        .env(
-            "ORT_DYLIB_PATH",
-            root().join("assets/lib/libonnxruntime.so"),
-        )
-        .env("XDG_CONFIG_HOME", dir.join("config"))
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .output()
-        .unwrap();
+    // without ffmpeg: the sound of the first track only, said on stderr
+    let out = clean_without_ffmpeg(&dir, &["obs.mkv", "--model", "light"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert!(
-        text(&out.stderr).contains("only the first of its 2 sound tracks is kept"),
-        "{}",
-        text(&out.stderr)
-    );
+    let lost = "only the first of its 2 sound tracks is saved, and not the picture";
+    assert!(text(&out.stderr).contains(lost), "{}", text(&out.stderr));
     let _ = std::fs::remove_dir_all(dir);
 }
 

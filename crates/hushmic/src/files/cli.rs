@@ -220,6 +220,9 @@ pub struct Outcome {
     /// Written in the original's own format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub same_format: Option<bool>,
+    /// A video saved as its sound alone (no ffmpeg).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sound_only: bool,
     /// The file is damaged: only this much was cleaned, in seconds to the
     /// millisecond.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -287,13 +290,22 @@ impl Outcome {
                 self.file
             ));
         }
-        if self.tracks_dropped > 0 {
-            n.push(format!(
-                "{}: only the first of its {} sound tracks is kept. Install ffmpeg to keep them all.",
-                self.file,
-                self.tracks + self.tracks_dropped
-            ));
-        }
+        let all = self.tracks + self.tracks_dropped;
+        let lost = match (self.sound_only, self.tracks_dropped > 0) {
+            (true, true) => Some(format!(
+                "only the first of its {all} sound tracks is saved, and not the picture. \
+                 Install ffmpeg to keep everything."
+            )),
+            (true, false) => Some(
+                "only its sound is saved, not the picture. Install ffmpeg to keep the picture."
+                    .into(),
+            ),
+            (false, true) => Some(format!(
+                "only the first of its {all} sound tracks is kept. Install ffmpeg to keep them all."
+            )),
+            (false, false) => None,
+        };
+        n.extend(lost.map(|l| format!("{}: {l}", self.file)));
         n
     }
 }
@@ -407,6 +419,7 @@ fn failed(file: &Path, problem: Problem, detail: String) -> Outcome {
         file: file.display().to_string(),
         output: None,
         same_format: None,
+        sound_only: false,
         damaged_at: None,
         reduced_quality: false,
         problem: Some(Why::Problem(problem)),
@@ -609,6 +622,7 @@ fn clean_tracks(file: &Path, s: &Setup, scratch: &Path, show: &mut Progress) -> 
             file: file.display().to_string(),
             output: Some(out.display().to_string()),
             same_format: Some(p.plan.same_format),
+            sound_only: p.plan.sound_only,
             damaged_at: damaged.map(|f| (f as f64 / 48.0).round() / 1000.0),
             reduced_quality: reduced,
             problem: None,
@@ -1014,6 +1028,7 @@ mod tests {
             file: "talk.m4a".into(),
             output: Some("talk (cleaned).m4a".into()),
             same_format: Some(true),
+            sound_only: false,
             damaged_at: None,
             reduced_quality: false,
             problem: None,
@@ -1028,6 +1043,7 @@ mod tests {
         assert!(o.notes().is_empty());
         let json = serde_json::to_string(&o).unwrap();
         assert!(!json.contains("reduced"), "{json}");
+        assert!(!json.contains("sound_only"), "{json}");
         // the track fields always, defaults too (a stable schema)
         assert!(
             json.ends_with(
@@ -1052,7 +1068,22 @@ mod tests {
             o.notes(),
             ["talk.m4a: only the first of its 2 sound tracks is kept. Install ffmpeg to keep them all."]
         );
+        // and a video's sound alone (no ffmpeg either)
+        o.sound_only = true;
+        assert_eq!(
+            o.notes(),
+            ["talk.m4a: only the first of its 2 sound tracks is saved, and not the picture. Install ffmpeg to keep everything."]
+        );
         o.tracks_dropped = 0;
+        assert_eq!(
+            o.notes(),
+            ["talk.m4a: only its sound is saved, not the picture. Install ffmpeg to keep the picture."]
+        );
+        assert!(serde_json::to_string(&o)
+            .unwrap()
+            .contains(r#""sound_only":true"#));
+        o.sound_only = false;
+        assert!(o.notes().is_empty());
         o.damaged_at = Some(192.4);
         assert_eq!(
             o.line(),
