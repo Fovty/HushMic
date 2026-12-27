@@ -135,15 +135,18 @@ impl Paths {
         }
     }
 
-    /// The file model `id` is known by here, there or not: the one ONNX
-    /// Runtime runs where that is installed, else (or without it) the
-    /// native engine's.
+    /// The file model `id` is known by here: the one that is missing
+    /// ([`Paths::lacks`]), else the one ONNX Runtime runs where that is
+    /// installed, else the native engine's.
     pub fn model_file(&self, id: &str) -> PathBuf {
-        let weights = self.file_of(id, WEIGHTS);
-        if self.onnx_runs(id) || self.has_onnx() && !weights.is_file() {
-            self.file_of(id, ONNX)
-        } else {
-            weights
+        self.model_file_on(id, hushmic_denoiser::native_supported())
+    }
+
+    fn model_file_on(&self, id: &str, native: bool) -> PathBuf {
+        match self.lacks_on(id, native) {
+            Some(Lacks::File(missing)) => missing,
+            _ if self.onnx_runs(id) => self.file_of(id, ONNX),
+            _ => self.file_of(id, WEIGHTS),
         }
     }
 
@@ -2531,9 +2534,15 @@ mod tests {
             assert_eq!(paths.lacks_on("m", false), old_cpu, "{there:?}, old");
             assert_eq!(paths.has_onnx(), there[0]);
             assert_eq!(paths.onnx_runs("m"), there[0] && there[1], "{there:?}");
-            // a model that can run is known by a file that is there
-            let known = paths.model_file("m").is_file();
-            assert_eq!(known, new_cpu.is_none(), "{there:?}");
+            // a model that can run is known by a file that is there, one
+            // that can't for want of a file by that file
+            let known = |native| paths.model_file_on("m", native);
+            assert_eq!(known(true).is_file(), new_cpu.is_none(), "{there:?}");
+            for (native, lacks) in [(true, &new_cpu), (false, &old_cpu)] {
+                if let Some(Lacks::File(p)) = lacks {
+                    assert_eq!(&known(native), p, "{there:?}, {native}");
+                }
+            }
         }
 
         // the error says it: a missing file with its path, or the processor
