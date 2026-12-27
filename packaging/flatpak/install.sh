@@ -22,9 +22,20 @@ entry() {
 entry hushmic.desktop "$id.desktop"
 entry hushmic-clean.desktop "$id.Clean.desktop"
 
-icons=packaging/tray/hicolor
-find "$icons" -type f -name 'hushmic*' | while read -r icon; do
-  name=${icon##*/}
-  dir=${icon%/*}
-  install -Dm644 "$icon" "$share/icons/hicolor/${dir#"$icons"/}/$id${name#hushmic}"
+# The app's icon, then the tray's five states: in colour, and symbolic for the
+# desktops that colour them. The tray has none in 128x128: 256x256 serves it.
+icon() {
+  install -Dm644 "packaging/tray/hicolor/$1/hushmic$2" "$share/icons/hicolor/$1/$id$2"
+}
+for size in 16 22 24 32 48 64 128 256 512; do
+  icon "${size}x$size/apps" .png
+done
+icon scalable/apps .svg
+for state in '' -off -bypass -mute -error; do
+  for size in 16 22 24 32 48 64 256; do
+    icon "${size}x$size/status" "-tray$state.png"
+  done
+  for dir in 16x16 16x16@2 22x22 22x22@2 24x24 24x24@2 scalable; do
+    icon "$dir/status" "-mono$state-symbolic.svg"
+  done
 done
