@@ -652,6 +652,10 @@ impl FirstRunPage {
     // ---------------------------------------------------------------- 3 · use it in your apps
 
     fn step_apps(&mut self, ui: &mut Ui, cx: &mut Cx<'_>, x: f32, y: f32, w: f32) -> f32 {
+        if super::status::no_engine(cx.state).is_some() {
+            // no app will hear anything: what is wrong instead
+            return super::live::attention(ui, cx, x, y, w);
+        }
         let ctx = ui.ctx().clone();
         let pal = crate::ui::kit(&ctx).pal;
         let s = cx.state;
@@ -1454,6 +1458,21 @@ mod tests {
                 w.harness.run_steps(2);
                 assert!(w.link.sent().contains(&Action::Retry), "{sc:?} step {step}");
             }
+        }
+        // no try helps a processor
+        crate::i18n::pin_english();
+        for step in [1, 2, 3] {
+            let mut s = state(Scenario::OldProcessor);
+            s.ui.first_run_step = Some(step);
+            let w = testing::window(s, Page::FirstRun, egui::vec2(960.0, 900.0));
+            let said = w
+                .harness
+                .query_by_label_contains("can’t run on this processor");
+            assert!(said.is_some(), "step {step}");
+            assert!(
+                w.harness.query_by_label("Try again").is_none(),
+                "step {step}"
+            );
         }
     }
 

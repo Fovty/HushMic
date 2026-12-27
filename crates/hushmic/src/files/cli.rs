@@ -16,6 +16,7 @@ use super::resample::converted_len;
 use super::save;
 use super::worker::{save_problem, start_problem, Problem};
 use crate::appstate::{Model, Strength};
+use crate::controller::Paths;
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -399,7 +400,8 @@ impl Progress {
 
 /// What every file is cleaned with.
 struct Setup {
-    model_dir: PathBuf,
+    /// The engines and models installed.
+    paths: Paths,
     model: String,
     /// Its word for the JSON ("quality", "light").
     model_word: String,
@@ -473,7 +475,7 @@ fn clean_one(file: &Path, s: &Setup, scratch: &Path, show: &mut Progress) -> Out
 /// [`clean_one`]: the sound track it cleans, any other one it cleans too
 /// (`--track all`), then the copy (how far each is on `show`).
 fn clean_tracks(file: &Path, s: &Setup, scratch: &Path, show: &mut Progress) -> Outcome {
-    let spec = EngineSpec::new(&s.model_dir, &s.model, s.inference);
+    let spec = EngineSpec::new(&s.paths, &s.model, s.inference);
     let ff = s.ffmpeg.as_deref().and_then(Ffmpeg::at);
     let tracks = match s.track.resolve(&save::track_titles(file, ff.as_ref())) {
         Ok(t) => t,
@@ -665,13 +667,13 @@ pub fn main(args: &[String]) -> i32 {
     // daemon's workers (C-1): idle priority, the efficiency cores.
     super::worker::step_aside();
     let cfg = crate::config::Config::load();
-    let paths = crate::controller::Paths::resolve();
+    let paths = Paths::resolve();
     // The native engine needs no runtime; the load error says when one is
     // missing.
-    let _ = init_runtime(&paths.dylib);
+    let _ = init_runtime(&paths);
     let model = o.model.unwrap_or_else(|| Model::from_id(&cfg.model));
     let setup = Setup {
-        model_dir: paths.model_dir,
+        paths,
         model: o.model.map_or(cfg.model.clone(), |m| m.id().to_string()),
         model_word: match model {
             Model::Quality => "quality".into(),
@@ -1158,7 +1160,11 @@ mod tests {
         }
         let root = std::env::temp_dir().join(format!("hushmic-cli-room-{}", std::process::id()));
         let setup = Setup {
-            model_dir: models,
+            paths: Paths {
+                plugin_so: PathBuf::new(),
+                model_dir: models,
+                dylib: repo.join("assets/lib/libonnxruntime.so"),
+            },
             model: crate::controller::LIGHT_MODEL.into(),
             model_word: "light".into(),
             inference: hushmic_denoiser::Inference::Auto,

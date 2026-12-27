@@ -4,6 +4,7 @@
 //! HUSHMIC_ASSERT_ASSETS=1.
 
 use hushmic::appstate::Strength;
+use hushmic::controller::Paths;
 use hushmic::files::decode::Decoder;
 use hushmic::files::engine::{init_runtime, EngineSpec};
 use hushmic::files::mix::{alpha, Blend};
@@ -30,9 +31,13 @@ fn render(spec: &EngineSpec, x: &[f32], attn_db: Option<f32>) -> Vec<f32> {
 
 #[test]
 fn the_maximum_pass_mixed_with_the_original_is_every_strength() {
-    let models = root().join("assets/models");
-    let rt = root().join("assets/lib/libonnxruntime.so");
-    if !(models.join("dpdfnet2_48khz_hr.onnx").exists() && rt.exists()) {
+    let paths = Paths {
+        plugin_so: Default::default(),
+        model_dir: root().join("assets/models"),
+        dylib: root().join("assets/lib/libonnxruntime.so"),
+    };
+    let there = paths.model_path("dpdfnet2_48khz_hr").exists();
+    if !(there && paths.has_onnx()) {
         assert!(
             std::env::var("HUSHMIC_ASSERT_ASSETS").as_deref() != Ok("1"),
             "assets missing"
@@ -40,9 +45,9 @@ fn the_maximum_pass_mixed_with_the_original_is_every_strength() {
         eprintln!("SKIP: models not provisioned");
         return;
     }
-    init_runtime(&rt).unwrap();
+    init_runtime(&paths).unwrap();
     let spec = EngineSpec::new(
-        &models,
+        &paths,
         "dpdfnet2_48khz_hr",
         hushmic_denoiser::Inference::Auto,
     );

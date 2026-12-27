@@ -1000,7 +1000,8 @@ fn files(g: &mut GroupUi<'_>, cx: &mut Cx<'_>, place: &mut FilesPlace) {
     }
 }
 
-fn advanced(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
+/// Which engine cleans the sound, where there are two.
+fn engine_choice(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
     let s = cx.state;
     let (a, o) = (tr!("set-engine-auto"), tr!("set-engine-onnx"));
     let opts = [(Inference::Auto, a.as_str()), (Inference::Onnx, o.as_str())];
@@ -1016,6 +1017,12 @@ fn advanced(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
     });
     if changed {
         cx.send(Action::SetInference(v));
+    }
+}
+
+fn advanced(g: &mut GroupUi<'_>, cx: &mut Cx<'_>) {
+    if !cx.state.engine.native_only {
+        engine_choice(g, cx);
     }
     g.row(|ui| {
         // the links' own line, not the kit's 32 px interaction height
@@ -1242,12 +1249,14 @@ fn license_blocks(
     })
 }
 
-/// What About › Licenses lists: the fonts and icons, then the Rust crates
-/// (names, licence, where the source is for MPL, the texts), as (text,
-/// style, muted, space after).
+/// What About › Licenses lists: the fonts and icons, the engines, then the
+/// Rust crates (names, licence, where the source is for MPL, the texts), as
+/// (text, style, muted, space after).
 fn license_entries() -> Vec<(String, Type, bool, f32)> {
+    let onnx = crate::controller::Paths::resolve().has_onnx();
     let mut out = Vec::new();
-    for l in crate::ui::licenses::LICENSES {
+    let all = crate::ui::licenses::LICENSES.iter();
+    for l in all.filter(|l| onnx || !l.is_of_onnx()) {
         out.push((l.name.to_owned(), Type::LABEL, false, 6.0));
         out.push((l.text.to_owned(), Type::MONO, true, 16.0));
     }
@@ -1392,6 +1401,17 @@ mod tests {
                 Action::SetInference(Inference::Onnx),
             ]
         );
+    }
+
+    #[test]
+    fn without_onnx_runtime_there_is_no_engine_to_choose() {
+        let mut s = state(Scenario::OnInCall);
+        s.engine.native_only = true;
+        let w = testing::window(s, Page::Settings, egui::vec2(960.0, 2000.0));
+        assert!(w.harness.query_by_label("ONNX Runtime").is_none());
+        assert!(w.harness.query_by_label("Model engine").is_none());
+        // the rest of Advanced stays
+        w.harness.get_by_label("Use HushMic from a terminal");
     }
 
     fn gate_window(on: bool) -> testing::Window {

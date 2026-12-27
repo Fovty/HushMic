@@ -2,6 +2,7 @@
 //! the same validation the daemon applies. Drives the real binary with a
 //! private HOME/XDG tree, so no socket, no PipeWire, no real config.
 
+use hushmic::controller::Paths;
 use std::path::Path;
 use std::process::Command;
 
@@ -12,6 +13,7 @@ fn run(home: &Path, args: &[&str]) -> (i32, String, String) {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_RUNTIME_DIR", home.join("run"))
         .env("HUSHMIC_MODEL_DIR", home.join("models"))
+        .env("ORT_DYLIB_PATH", home.join("libonnxruntime.so"))
         .env_remove("APPIMAGE")
         .output()
         .unwrap();
@@ -22,13 +24,22 @@ fn run(home: &Path, args: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// What is installed in that tree.
+fn paths_in(home: &Path) -> Paths {
+    Paths {
+        plugin_so: home.join("libdpdfnet_ladspa.so"),
+        model_dir: home.join("models"),
+        dylib: home.join("libonnxruntime.so"),
+    }
+}
+
 #[test]
 fn config_set_and_get_work_on_the_file_without_a_daemon() {
     let home = std::env::temp_dir().join(format!("hushmic-offline-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(home.join("run")).unwrap();
     std::fs::create_dir_all(home.join("models")).unwrap();
-    std::fs::write(home.join("models/dpdfnet2_48khz_hr.onnx"), b"x").unwrap();
+    std::fs::write(paths_in(&home).model_file("dpdfnet2_48khz_hr"), b"x").unwrap();
 
     let (code, out, err) = run(&home, &["config", "set", "attn_limit", "strong"]);
     assert_eq!(code, 0, "{out}{err}");
@@ -60,7 +71,8 @@ fn config_set_and_get_work_on_the_file_without_a_daemon() {
 
     let (code, _, err) = run(&home, &["config", "set", "model", "nope"]);
     assert_eq!(code, 1);
-    assert!(err.contains("nope.onnx"), "{err}");
+    let nope = paths_in(&home).model_file("nope");
+    assert!(err.contains(&*nope.to_string_lossy()), "{err}");
     let (code, out, err) = run(&home, &["config", "set", "model", "dpdfnet2_48khz_hr"]);
     assert_eq!(code, 0, "{out}{err}");
     // the window's word for it, said back as typed (F13); the id is what
@@ -97,21 +109,7 @@ fn config_set_and_get_work_on_the_file_without_a_daemon() {
     let (code, out, _) = run(&home, &["config", "set", "tray", "off"]);
     assert_eq!(code, 0);
     assert!(out.starts_with("tray = false"), "{out}");
-    // inference: auto | onnx; the native engines are not settings.
-    let (code, _, err) = run(&home, &["config", "set", "inference", "native"]);
-    assert_eq!(code, 1);
-    assert!(err.contains("auto or onnx"), "{err}");
-    let (code, out, err) = run(&home, &["config", "set", "inference", "onnx"]);
-    assert_eq!(code, 0, "{out}{err}");
-    assert!(out.starts_with("inference = onnx"), "{out}");
-    let text = std::fs::read_to_string(&cfg_path).unwrap();
-    assert!(text.contains("inference = \"onnx\""), "{text}");
-    let (code, out, _) = run(&home, &["config", "get", "inference"]);
-    assert_eq!((code, out.trim()), (0, "onnx"));
-    let (code, _, _) = run(&home, &["config", "set", "inference", "auto"]);
-    assert_eq!(code, 0);
-    let text = std::fs::read_to_string(&cfg_path).unwrap();
-    assert!(!text.contains("inference"), "auto is not written: {text}");
+    inference_is_auto_or_onnx(&home, &cfg_path);
     // autostart is the one offline key with a side effect: the entry.
     let entry = home.join(".config/autostart/hushmic.desktop");
     let (code, out, err) = run(&home, &["config", "set", "autostart", "true"]);
@@ -137,6 +135,29 @@ fn config_set_and_get_work_on_the_file_without_a_daemon() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// inference: auto | onnx, the latter where ONNX Runtime is installed; the
+/// native engines are not settings.
+fn inference_is_auto_or_onnx(home: &Path, cfg_path: &Path) {
+    let (code, _, err) = run(home, &["config", "set", "inference", "native"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("auto or onnx"), "{err}");
+    let (code, _, err) = run(home, &["config", "set", "inference", "onnx"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("ONNX Runtime is not installed"), "{err}");
+    std::fs::write(paths_in(home).dylib, b"").unwrap();
+    let (code, out, err) = run(home, &["config", "set", "inference", "onnx"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.starts_with("inference = onnx"), "{out}");
+    let text = std::fs::read_to_string(cfg_path).unwrap();
+    assert!(text.contains("inference = \"onnx\""), "{text}");
+    let (code, out, _) = run(home, &["config", "get", "inference"]);
+    assert_eq!((code, out.trim()), (0, "onnx"));
+    let (code, _, _) = run(home, &["config", "set", "inference", "auto"]);
+    assert_eq!(code, 0);
+    let text = std::fs::read_to_string(cfg_path).unwrap();
+    assert!(!text.contains("inference"), "auto is not written: {text}");
+}
+
 /// F13 / A106 N-T1: with a microphone of its own settings, `set` saves
 /// model and strength for it; `--defaults` sets the defaults and leaves
 /// the microphone's own alone. One parenthesis says both (N-C1); no value
@@ -149,7 +170,7 @@ fn config_set_defaults_leaves_a_microphones_own_alone() {
     std::fs::create_dir_all(home.join("run")).unwrap();
     std::fs::create_dir_all(home.join(".config/hushmic")).unwrap();
     std::fs::create_dir_all(home.join("models")).unwrap();
-    std::fs::write(home.join("models/dpdfnet2_48khz_hr.onnx"), b"x").unwrap();
+    std::fs::write(paths_in(&home).model_file("dpdfnet2_48khz_hr"), b"x").unwrap();
     let cfg_path = home.join(".config/hushmic/config.toml");
     std::fs::write(
         &cfg_path,

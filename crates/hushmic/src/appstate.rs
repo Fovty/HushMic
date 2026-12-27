@@ -150,6 +150,14 @@ pub enum StartReason {
     Recovery,
 }
 
+/// What keeps HushMic from working at all, where nothing helps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "kebab-case")]
+pub enum Fault {
+    /// The processor lacks what the engine needs (AVX2 and FMA).
+    Processor,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Engine {
@@ -168,6 +176,14 @@ pub struct Engine {
     /// The last start failure, in English (for diagnostics; the window
     /// words the state itself). Cleared when the chain comes up.
     pub error: Option<String>,
+    /// What keeps HushMic from working at all, where nothing helps. None:
+    /// nothing, or nothing known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<Fault>,
+    /// ONNX Runtime can't run the model here, so there is no choice of
+    /// engines.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub native_only: bool,
     /// The chain keeps restarting: from the moment the daemon says so
     /// (the flapping notification) until it has been stable for a while,
     /// or fails outright instead.
@@ -1353,6 +1369,25 @@ mod tests {
         }
     }
 
+    /// `hushmic watch` prints this state: what only an install without ONNX
+    /// Runtime has is left out while it says nothing, so its lines have the
+    /// keys they always had.
+    #[test]
+    fn a_state_leaves_out_what_only_an_install_without_onnx_has() {
+        for sc in mock::Scenario::ALL {
+            if sc == mock::Scenario::OldProcessor {
+                continue;
+            }
+            let v = serde_json::to_value(mock::state(sc)).unwrap();
+            for key in ["/engine/fault", "/engine/native_only"] {
+                assert_eq!(v.pointer(key), None, "{sc:?} {key}");
+            }
+        }
+        let v = serde_json::to_value(mock::state(mock::Scenario::OldProcessor)).unwrap();
+        assert_eq!(v["engine"]["fault"]["what"], "processor");
+        assert_eq!(v["engine"]["native_only"], true);
+    }
+
     #[test]
     fn readers_tolerate_missing_and_unknown_fields() {
         // An older daemon (missing fields) and a newer one (extra fields)
@@ -1491,7 +1526,7 @@ mod tests {
         assert!(crate::config_cli::parse_value(
             crate::config_cli::Key::AttnLimit,
             "custom",
-            std::path::Path::new("/nonexistent")
+            &crate::controller::Paths::resolve()
         )
         .is_err());
         #[cfg(feature = "speakers")]

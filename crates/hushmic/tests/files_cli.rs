@@ -252,10 +252,7 @@ fn a_damaged_file_is_cleaned_as_far_as_it_reads_and_exits_1() {
 fn clean_without_ffmpeg(dir: &Path, args: &[&str]) -> Output {
     let empty = dir.join("no-tools");
     std::fs::create_dir_all(&empty).unwrap();
-    command(dir, args)
-        .env("PATH", empty)
-        .output()
-        .unwrap()
+    command(dir, args).env("PATH", empty).output().unwrap()
 }
 
 #[test]

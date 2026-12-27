@@ -4,6 +4,7 @@
 //! without the repo's models (scripts/setup-assets.sh), unless
 //! HUSHMIC_ASSERT_ASSETS=1.
 
+use hushmic::controller::Paths;
 use hushmic::files::decode::Decoder;
 use hushmic::files::save::Pick;
 use hushmic::files::worker::{prepare, serve, Args, Command, Msg, Prepare, Problem};
@@ -18,11 +19,15 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn assets() -> Option<(PathBuf, PathBuf)> {
-    let models = root().join("assets/models");
-    let rt = root().join("assets/lib/libonnxruntime.so");
-    if models.join("dpdfnet2_48khz_hr.onnx").exists() && rt.exists() {
-        return Some((models, rt));
+fn assets() -> Option<Paths> {
+    let paths = Paths {
+        plugin_so: PathBuf::new(),
+        model_dir: root().join("assets/models"),
+        dylib: root().join("assets/lib/libonnxruntime.so"),
+    };
+    let there = paths.model_path("dpdfnet2_48khz_hr").exists();
+    if there && paths.has_onnx() {
+        return Some(paths);
     }
     assert!(
         std::env::var("HUSHMIC_ASSERT_ASSETS").as_deref() != Ok("1"),
@@ -91,7 +96,7 @@ fn until_end(rx: &Receiver<String>) -> Vec<Msg> {
 
 #[test]
 fn a_file_opens_lights_and_finishes_then_stops_on_command() {
-    let Some((models, rt)) = assets() else { return };
+    let Some(paths) = assets() else { return };
     let dir = scratch("serve");
     let a = args("flac_44k_same.flac", &dir);
     let (cmd_r, mut cmd_w) = std::io::pipe().unwrap();
@@ -99,8 +104,7 @@ fn a_file_opens_lights_and_finishes_then_stops_on_command() {
     let t = std::thread::spawn(move || {
         serve(
             &a,
-            &models,
-            &rt,
+            &paths,
             BufReader::new(cmd_r),
             &mut Lines(Vec::new(), tx),
         )
@@ -201,13 +205,12 @@ fn a_file_opens_lights_and_finishes_then_stops_on_command() {
 
 #[test]
 fn a_silent_video_ends_in_one_error() {
-    let Some((models, rt)) = assets() else { return };
+    let Some(paths) = assets() else { return };
     let dir = scratch("silent");
     let (tx, rx) = channel();
     let code = serve(
         &args("video_only.mp4", &dir),
-        &models,
-        &rt,
+        &paths,
         std::io::empty(),
         &mut Lines(Vec::new(), tx),
     );
@@ -220,15 +223,40 @@ fn a_silent_video_ends_in_one_error() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// No models where they should be: one error that names the file.
+#[test]
+fn without_its_models_the_worker_ends_in_one_error() {
+    let Some(mut paths) = assets() else { return };
+    let dir = scratch("no-models");
+    paths.model_dir = dir.join("models");
+    let (tx, rx) = channel();
+    let code = serve(
+        &args("flac_44k_same.flac", &dir),
+        &paths,
+        std::io::empty(),
+        &mut Lines(Vec::new(), tx),
+    );
+    assert_eq!(code, 1);
+    match next(&rx) {
+        Msg::Error { kind, detail } => {
+            assert_eq!(kind, Problem::Engine);
+            assert!(detail.contains("dpdfnet2_48khz_hr.onnx"), "{detail}");
+        }
+        m => panic!("{m:?}"),
+    }
+    assert!(rx.try_recv().is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn the_binary_runs_a_worker_and_stops_when_its_input_ends() {
-    let Some((models, rt)) = assets() else { return };
+    let Some(paths) = assets() else { return };
     let dir = scratch("bin");
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hushmic"))
         .args(["clean", "--worker"])
         .args(args("flac_44k_stereo.flac", &dir).to_args())
-        .env("HUSHMIC_MODEL_DIR", &models)
-        .env("ORT_DYLIB_PATH", &rt)
+        .env("HUSHMIC_MODEL_DIR", &paths.model_dir)
+        .env("ORT_DYLIB_PATH", &paths.dylib)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -320,7 +348,7 @@ fn a_first_look_names_what_is_wrong() {
 /// first.
 #[test]
 fn the_voice_track_is_cleaned_and_every_track_kept() {
-    let Some((models, rt)) = assets() else { return };
+    let Some(paths) = assets() else { return };
     let Some(ff) = hushmic::files::ffmpeg::Ffmpeg::find().filter(|f| f.ffprobe.is_some()) else {
         eprintln!("SKIP: no ffmpeg");
         return;
@@ -389,15 +417,9 @@ fn the_voice_track_is_cleaned_and_every_track_kept() {
         let (tx, rx) = channel();
         let (cmd_r, mut cmd_w) = std::io::pipe().unwrap();
         let a2 = a.clone();
-        let (m2, rt2) = (models.clone(), rt.clone());
+        let p2 = paths.clone();
         let t = std::thread::spawn(move || {
-            serve(
-                &a2,
-                &m2,
-                &rt2,
-                BufReader::new(cmd_r),
-                &mut Lines(Vec::new(), tx),
-            )
+            serve(&a2, &p2, BufReader::new(cmd_r), &mut Lines(Vec::new(), tx))
         });
         let main = match next(&rx) {
             Msg::Opened {

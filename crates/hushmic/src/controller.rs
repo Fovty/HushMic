@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 
 /// Filesystem locations the controller needs to spawn the filter-chain host.
 ///
-/// `plugin_so` is the LADSPA `.so`, `model_dir` holds the `<model>.onnx`
-/// files, and `dylib` is the ONNX Runtime shared object that the plugin
-/// `dlopen`s via the `ORT_DYLIB_PATH` env var.
+/// `plugin_so` is the LADSPA `.so`, `model_dir` holds the models' files
+/// (`<model>.weights.f32` for the native engine, `<model>.onnx` for ONNX
+/// Runtime), and `dylib` is the ONNX Runtime shared object that the plugin
+/// `dlopen`s via the `ORT_DYLIB_PATH` env var. An install may come without
+/// ONNX Runtime ([`Paths::has_onnx`]): then `dylib` is where it would be.
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub plugin_so: PathBuf,
@@ -71,6 +73,114 @@ impl Paths {
             model_dir,
             dylib,
         }
+    }
+}
+
+/// What the engines read of a model: the native one its weights, ONNX
+/// Runtime the model itself.
+pub const WEIGHTS: &str = ".weights.f32";
+pub const ONNX: &str = ".onnx";
+
+/// Why no engine here can run a model ([`Paths::lacks`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lacks {
+    /// This file is not there.
+    File(PathBuf),
+    /// None that is installed runs on this processor
+    /// ([`Paths::fits_processor`]).
+    Processor,
+}
+
+impl Paths {
+    /// ONNX Runtime is installed. HushMic comes without it as a Flatpak.
+    pub fn has_onnx(&self) -> bool {
+        self.dylib.exists()
+    }
+
+    /// The processor can run an engine that is installed here: ONNX Runtime
+    /// runs on every one, the native engine needs AVX2 and FMA.
+    pub fn fits_processor(&self) -> bool {
+        self.has_onnx() || hushmic_denoiser::native_supported()
+    }
+
+    /// ONNX Runtime can run model `id`. Where it can't, the wish for it
+    /// (`inference = onnx`) has no effect.
+    pub fn onnx_runs(&self, id: &str) -> bool {
+        self.has_onnx() && self.file_of(id, ONNX).is_file()
+    }
+
+    /// Why model `id` can't run here; None: it can. One engine is enough:
+    /// the native one reads the weights, ONNX Runtime its own file.
+    pub fn lacks(&self, id: &str) -> Option<Lacks> {
+        self.lacks_on(id, hushmic_denoiser::native_supported())
+    }
+
+    /// `native`: the processor can run the native engine.
+    fn lacks_on(&self, id: &str, native: bool) -> Option<Lacks> {
+        if self.onnx_runs(id) || native && self.file_of(id, WEIGHTS).is_file() {
+            None
+        } else if self.has_onnx() {
+            Some(Lacks::File(self.file_of(id, ONNX)))
+        } else if native {
+            Some(Lacks::File(self.file_of(id, WEIGHTS)))
+        } else {
+            Some(Lacks::Processor)
+        }
+    }
+
+    /// The file model `id` is known by here, there or not: the one ONNX
+    /// Runtime runs where that is installed, else (or without it) the
+    /// native engine's.
+    pub fn model_file(&self, id: &str) -> PathBuf {
+        let weights = self.file_of(id, WEIGHTS);
+        if self.onnx_runs(id) || self.has_onnx() && !weights.is_file() {
+            self.file_of(id, ONNX)
+        } else {
+            weights
+        }
+    }
+
+    /// What an engine is told to load for model `id`. The native one takes
+    /// the weights next to it and does without the file itself.
+    pub fn model_path(&self, id: &str) -> PathBuf {
+        self.file_of(id, ONNX)
+    }
+
+    fn file_of(&self, id: &str, ending: &str) -> PathBuf {
+        self.model_dir.join(format!("{id}{ending}"))
+    }
+}
+
+/// A chain that runs model `id` finds all it needs, else the error that says
+/// what is wrong. A missing file otherwise fails INSIDE the child, where
+/// `flags = [ nofail ]` hides it completely: the child stays alive,
+/// `is_running()` reports healthy, no node appears, and the user gets a
+/// generic error icon with no message anywhere.
+pub(crate) fn check_assets(paths: &Paths, id: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let missing = |what: &str, p: &Path| {
+        let text = format!(
+            "{what} not found at {} — for a source build run \
+             scripts/setup-assets.sh; for a non-/usr install export \
+             the HUSHMIC_*/ORT_DYLIB_PATH variables install.sh printed",
+            p.display()
+        );
+        Err(Error::new(ErrorKind::NotFound, text))
+    };
+    if !paths.plugin_so.exists() {
+        return missing("LADSPA plugin", &paths.plugin_so);
+    }
+    match paths.lacks(id) {
+        None => Ok(()),
+        Some(Lacks::File(p)) => missing("model file", &p),
+        Some(Lacks::Processor) => Err(Error::new(
+            ErrorKind::Unsupported,
+            format!(
+                "this processor lacks AVX2 or FMA, which HushMic's native engine needs, \
+                 and ONNX Runtime, which does without them, is not installed at {}",
+                paths.dylib.display()
+            ),
+        )),
     }
 }
 
@@ -957,15 +1067,15 @@ pub fn spawn_chain(paths: &Paths, spec: &SpawnSpec) -> std::io::Result<SpawnedCh
         command.env(NOISE_GATE_ENV, db.to_string());
     }
     let inherited = std::env::var_os("HUSHMIC_INFERENCE").is_some_and(|v| !v.is_empty());
-    if let Some(word) = plugin_inference(spec.inference, inherited) {
+    let wish = plugin_inference(spec.inference, inherited);
+    if let Some(word) = wish.filter(|_| paths.onnx_runs(spec.model_id)) {
         command.env("HUSHMIC_INFERENCE", word);
     }
     // The light model is the plugin's fallback tier under CPU pressure
     // (issue #14); a chain already on it, or a stripped install, gets no
     // fallback model and the plugin degrades to raw audio instead.
-    let light = paths.model_dir.join(format!("{LIGHT_MODEL}.onnx"));
-    if spec.model_id != LIGHT_MODEL && light.exists() {
-        command.env("HUSHMIC_FALLBACK_MODEL_PATH", &light);
+    if spec.model_id != LIGHT_MODEL && paths.lacks(LIGHT_MODEL).is_none() {
+        command.env("HUSHMIC_FALLBACK_MODEL_PATH", paths.model_path(LIGHT_MODEL));
     }
     // Every chain reports its engine tier under its own generation:
     // the previous chain's tee may still be draining, and its last
@@ -1732,6 +1842,11 @@ impl Controller {
         self.spawned_at.map(|t| t.elapsed().as_secs())
     }
 
+    /// What this install has to run a chain with.
+    pub fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
     /// True only if a spawned child is still alive (reaps it on exit).
     pub fn is_running(&mut self) -> bool {
         match self.child.as_mut() {
@@ -1825,30 +1940,9 @@ impl Controller {
         let (eff_model, eff_attn) = (profile.model.clone(), profile.attn_limit);
         let eff_gate = profile.gate_db();
 
-        // Preflight the assets. A missing plugin/model/runtime otherwise fails
-        // INSIDE the child where `flags = [ nofail ]` hides it completely: the
-        // child stays alive, `is_running()` reports healthy, no node appears,
-        // and the user gets a generic error icon with no message anywhere.
         // The model checked is the EFFECTIVE one — the profile the conf will
         // actually name.
-        let model = self.paths.model_dir.join(format!("{eff_model}.onnx"));
-        for (what, p) in [
-            ("LADSPA plugin", &self.paths.plugin_so),
-            ("model file", &model),
-            ("ONNX Runtime library", &self.paths.dylib),
-        ] {
-            if !p.exists() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!(
-                        "{what} not found at {} — for a source build run \
-                         scripts/setup-assets.sh; for a non-/usr install export \
-                         the HUSHMIC_*/ORT_DYLIB_PATH variables install.sh printed",
-                        p.display()
-                    ),
-                ));
-            }
-        }
+        check_assets(&self.paths, &eff_model)?;
 
         if effective_mic.as_deref() != cfg.mic.as_deref() {
             eprintln!(
@@ -1883,7 +1977,7 @@ impl Controller {
             &SpawnSpec {
                 chain: crate::diagnostics::Chain::Mic,
                 conf: &path,
-                model: &model,
+                model: &self.paths.model_path(&adjusted.model),
                 model_id: &adjusted.model,
                 inference: adjusted.inference,
                 mode: self.mode.control_value() as u32,
@@ -2342,6 +2436,69 @@ impl Drop for Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_can_run_a_model_with_one_engine_or_the_other() {
+        let root = std::env::temp_dir().join(format!("hushmic-lacks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths {
+            plugin_so: root.join("plugin.so"),
+            model_dir: root.clone(),
+            dylib: root.join("libonnxruntime.so"),
+        };
+        let (onnx, weights) = (root.join("m.onnx"), root.join("m.weights.f32"));
+        let put = |there: [bool; 3]| {
+            for (p, there) in [&paths.dylib, &onnx, &weights].into_iter().zip(there) {
+                let _ = std::fs::remove_file(p);
+                if there {
+                    std::fs::write(p, b"").unwrap();
+                }
+            }
+        };
+        let gone = |p: &Path| Some(Lacks::File(p.to_path_buf()));
+        let old = Some(Lacks::Processor);
+        // what is installed (ONNX Runtime, its model, the weights), what is
+        // wrong on a processor with AVX2 and on one without
+        for (there, new_cpu, old_cpu) in [
+            // the packages: ONNX Runtime and the weights
+            ([true, true, true], None, None),
+            // older packages, a model only ONNX Runtime can run
+            ([true, true, false], None, None),
+            // the Flatpak
+            ([false, false, true], None, old.clone()),
+            ([false, true, true], None, old.clone()),
+            // the system has an ONNX Runtime, HushMic brought no model for it
+            ([true, false, true], None, gone(&onnx)),
+            // nothing to run, and which file would help
+            ([true, false, false], gone(&onnx), gone(&onnx)),
+            ([false, true, false], gone(&weights), old.clone()),
+            ([false, false, false], gone(&weights), old),
+        ] {
+            put(there);
+            assert_eq!(paths.lacks_on("m", true), new_cpu, "{there:?}");
+            assert_eq!(paths.lacks_on("m", false), old_cpu, "{there:?}, old");
+            assert_eq!(paths.has_onnx(), there[0]);
+            assert_eq!(paths.onnx_runs("m"), there[0] && there[1], "{there:?}");
+            // a model that can run is known by a file that is there
+            let known = paths.model_file("m").is_file();
+            assert_eq!(known, new_cpu.is_none(), "{there:?}");
+        }
+
+        // the error says it: a missing file with its path, or the processor
+        put([false, false, false]);
+        let e = check_assets(&paths, "m").unwrap_err();
+        assert!(e.to_string().starts_with("LADSPA plugin not found"), "{e}");
+        std::fs::write(&paths.plugin_so, b"").unwrap();
+        let e = check_assets(&paths, "m").unwrap_err().to_string();
+        match hushmic_denoiser::native_supported() {
+            true => assert!(e.starts_with("model file not found") && e.contains("m.weights.f32")),
+            false => assert!(e.contains("AVX2") && e.contains("ONNX Runtime"), "{e}"),
+        }
+        put([true, true, false]);
+        check_assets(&paths, "m").unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_restore_is_tried_again_only_while_there_is_no_answer() {

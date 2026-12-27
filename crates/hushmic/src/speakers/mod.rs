@@ -1683,19 +1683,7 @@ impl Speakers {
         attn: f32,
         inference: Inference,
     ) -> std::io::Result<Running> {
-        let model = self.paths.model_dir.join(format!("{MODEL}.onnx"));
-        for (what, p) in [
-            ("LADSPA plugin", &self.paths.plugin_so),
-            ("model file", &model),
-            ("ONNX Runtime library", &self.paths.dylib),
-        ] {
-            if !p.exists() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("{what} not found at {}", p.display()),
-                ));
-            }
-        }
+        crate::controller::check_assets(&self.paths, MODEL)?;
         let text = conf::render(
             &conf::ConfSpec {
                 target,
@@ -1715,7 +1703,7 @@ impl Speakers {
             &SpawnSpec {
                 chain: Chain::Speakers,
                 conf: &path,
-                model: &model,
+                model: &self.paths.model_path(MODEL),
                 model_id: MODEL,
                 inference,
                 mode: if self.bypass { 1 } else { 0 },

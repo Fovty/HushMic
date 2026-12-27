@@ -2,7 +2,8 @@
 //! `pipewire` that records its arguments and environment: the mode and
 //! strength the control file opens with (a microphone started muted whose
 //! file said 0 would be a hot mic), each chain's own meter, control and log
-//! files and generation, the plugin environment, and the light fallback.
+//! files and generation, the plugin environment, and the light fallback,
+//! also where ONNX Runtime is not installed (the Flatpak).
 //!
 //! One test: it sets PATH and the XDG directories for this process.
 
@@ -84,6 +85,7 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
         model_dir: models.clone(),
         dylib: root.join("libonnxruntime.so"),
     };
+    std::fs::write(&paths.dylib, b"").unwrap();
     let quality = models.join("dpdfnet8_48khz_hr.onnx");
     let light = models.join("dpdfnet2_48khz_hr.onnx");
 
@@ -202,7 +204,39 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
     assert!(!has("filter-chain.log", &spk_conf));
     assert!(!has("filter-chain-speakers.log", &mic_conf));
 
-    for c in [&mut mic, &mut spk] {
+    // Without ONNX Runtime and its files nothing asks for it, whatever the
+    // setting says; the light model is there if the processor can run it.
+    std::fs::remove_file(&paths.dylib).unwrap();
+    for m in [&quality, &light] {
+        std::fs::remove_file(m).unwrap();
+        std::fs::write(m.with_extension("weights.f32"), b"").unwrap();
+    }
+    let bare_conf = root.join("filter-chain-bare.conf");
+    let mut bare = spawn_chain(
+        &paths,
+        &SpawnSpec {
+            chain: Chain::Mic,
+            conf: &bare_conf,
+            model: &quality,
+            model_id: "dpdfnet8_48khz_hr",
+            inference: Inference::Onnx,
+            mode: 0,
+            attn_db: 100.0,
+            gate_db: None,
+            env: &[],
+        },
+    )
+    .expect("the chain starts");
+    let env = env_of(&bare_conf);
+    assert!(!env.contains_key("HUSHMIC_INFERENCE"), "{env:?}");
+    assert_eq!(
+        env.get("HUSHMIC_FALLBACK_MODEL_PATH"),
+        hushmic_denoiser::native_supported()
+            .then(|| light.display().to_string())
+            .as_ref()
+    );
+
+    for c in [&mut mic, &mut spk, &mut bare] {
         let _ = c.child.kill();
         let _ = c.child.wait();
     }

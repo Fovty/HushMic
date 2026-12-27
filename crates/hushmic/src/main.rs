@@ -1,4 +1,4 @@
-use hushmic::appstate::{AppRef, DirectUse, ShortcutsBackend, ShortcutsState, TrayHost};
+use hushmic::appstate::{AppRef, DirectUse, Fault, ShortcutsBackend, ShortcutsState, TrayHost};
 use hushmic::config::Config;
 use hushmic::control;
 use hushmic::controller::{self, Controller, Paths, RunMode};
@@ -104,7 +104,19 @@ fn files_engine(
 /// Notification summary for enable/watchdog failures (the body carries the
 /// actionable enable() error).
 fn fail_summary() -> String {
-    tr!("notify-chain-failed-summary")
+    match Paths::resolve().fits_processor() {
+        true => tr!("notify-chain-failed-summary"),
+        false => tr!("notify-processor-title-win"),
+    }
+}
+
+/// Its body: the enable() error, which says what helps. (Nothing does for
+/// an old processor: that is said in the user's language.)
+fn fail_body(e: &str) -> String {
+    match Paths::resolve().fits_processor() {
+        true => e.to_string(),
+        false => tr!("notify-processor-body-win"),
+    }
 }
 
 /// How long a freshly spawned filter-chain host gets to register its node
@@ -1045,13 +1057,8 @@ fn cli_dispatch(args: &[String]) -> (i32, String) {
                 let (code, out) = control::client_run(&set);
                 let line = match code {
                     0 => out,
-                    2 => config_cli::offline_set(
-                        "autostart",
-                        "false",
-                        &Paths::resolve().model_dir,
-                        false,
-                    )
-                    .unwrap_or_else(|e| e),
+                    2 => config_cli::offline_set("autostart", "false", &Paths::resolve(), false)
+                        .unwrap_or_else(|e| e),
                     _ => out,
                 };
                 msg.push_str(&format!(
@@ -1129,7 +1136,7 @@ fn cli_config_fallback(args: &[String], words: &[&str]) -> (i32, String) {
         return (code, out);
     }
     // No daemon: the file is the truth.
-    let model_dir = Paths::resolve().model_dir;
+    let paths = Paths::resolve();
     let cfg = Config::load();
     // model/attn_limit are the ones the device a start would use runs with.
     let device = || config_cli::offline_device(&cfg);
@@ -1141,10 +1148,10 @@ fn cli_config_fallback(args: &[String], words: &[&str]) -> (i32, String) {
             config_cli::offline_get(&cfg, Some(k), true, device().as_deref())
         }
         ["config", "set", "--defaults", k, rest @ ..] if !rest.is_empty() => {
-            config_cli::offline_set(k, &rest.join(" "), &model_dir, true)
+            config_cli::offline_set(k, &rest.join(" "), &paths, true)
         }
         ["config", "set", k, rest @ ..] if !rest.is_empty() && !k.starts_with("--") => {
-            config_cli::offline_set(k, &rest.join(" "), &model_dir, false)
+            config_cli::offline_set(k, &rest.join(" "), &paths, false)
         }
         _ => Err(out),
     };
@@ -1223,7 +1230,12 @@ fn apply_config(
     if let Err(e) = &chain_result {
         eprintln!("hushmic: enable failed: {e}");
         if gate.on_enable_error(e, true) {
-            notify::send_problem(notify::Problem::Failure, "dialog-error", &fail_summary(), e);
+            notify::send_problem(
+                notify::Problem::Failure,
+                "dialog-error",
+                &fail_summary(),
+                &fail_body(e),
+            );
         }
         errors.push(format!("the microphone could not restart: {e}"));
     }
@@ -1679,6 +1691,8 @@ fn app_state(
         live_capture: None,
         ui: &w.ui,
         desktop: w.desktop,
+        fault: (!controller.paths().fits_processor()).then_some(&Fault::Processor),
+        native_only: !controller.paths().onnx_runs(&profile.model),
     })
 }
 
@@ -2317,8 +2331,8 @@ fn main() {
     // The speakers cleaner's last asked-for look.
     #[cfg(feature = "speakers")]
     let mut speakers_wake: Option<Instant> = None;
-    // For `config set model` validation: the same directory enable() reads.
-    let model_dir = Paths::resolve().model_dir;
+    // For `config set` validation: the same install enable() starts from.
+    let paths = Paths::resolve();
 
     // A previous run that died mid-mic-test never got to delete its
     // recordings — the user's voice must not linger on disk.
@@ -2696,7 +2710,7 @@ fn main() {
                         notify::Problem::Failure,
                         "dialog-error",
                         &fail_summary(),
-                        &e.to_string(),
+                        &fail_body(&e.to_string()),
                     );
                 }
             }
@@ -3116,7 +3130,7 @@ fn main() {
                         // Validate before touching anything: a rejected
                         // value leaves cfg, the chain and the file alone.
                         let parsed = cc::parse_settable_key(&key)
-                            .and_then(|k| cc::parse_value(k, &value, &model_dir).map(|v| (k, v)));
+                            .and_then(|k| cc::parse_value(k, &value, &paths).map(|v| (k, v)));
                         let (k, v) = match parsed {
                             Ok(kv) => kv,
                             Err(e) => {
@@ -4003,7 +4017,7 @@ fn main() {
                             notify::Problem::Failure,
                             "dialog-error",
                             &fail_summary(),
-                            e,
+                            &fail_body(e),
                         );
                     }
                 } else if !cfg.enabled {
@@ -4654,7 +4668,7 @@ fn main() {
                                         notify::Problem::Failure,
                                         "dialog-error",
                                         &fail_summary(),
-                                        &e.to_string(),
+                                        &fail_body(&e.to_string()),
                                     );
                                 }
                                 false
@@ -4831,7 +4845,7 @@ fn main() {
                                         notify::Problem::Failure,
                                         "dialog-error",
                                         &fail_summary(),
-                                        &e.to_string(),
+                                        &fail_body(&e.to_string()),
                                     );
                                 }
                             }
@@ -5010,7 +5024,7 @@ fn main() {
                                             notify::Problem::Failure,
                                             "dialog-error",
                                             &fail_summary(),
-                                            &e.to_string(),
+                                            &fail_body(&e.to_string()),
                                         );
                                     }
                                 }
@@ -5083,7 +5097,7 @@ fn main() {
                                     notify::Problem::Failure,
                                     "dialog-error",
                                     &fail_summary(),
-                                    &e,
+                                    &fail_body(&e),
                                 );
                             }
                         }

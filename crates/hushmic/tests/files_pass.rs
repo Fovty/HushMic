@@ -6,6 +6,7 @@
 //! without the repo's models (scripts/setup-assets.sh), unless
 //! HUSHMIC_ASSERT_ASSETS=1.
 
+use hushmic::controller::Paths;
 use hushmic::files::cache::Cache;
 use hushmic::files::decode::Decoder;
 use hushmic::files::engine::{init_runtime, EngineSpec};
@@ -26,10 +27,13 @@ fn spec() -> Option<EngineSpec> {
 }
 
 fn spec_of(model: &str) -> Option<EngineSpec> {
-    let models = root().join("assets/models");
-    let rt = root().join("assets/lib/libonnxruntime.so");
-    let ok = models.join("dpdfnet2_48khz_hr.onnx").exists() && rt.exists();
-    if !ok {
+    let paths = Paths {
+        plugin_so: PathBuf::new(),
+        model_dir: root().join("assets/models"),
+        dylib: root().join("assets/lib/libonnxruntime.so"),
+    };
+    let there = paths.model_path("dpdfnet2_48khz_hr").exists();
+    if !(there && paths.has_onnx()) {
         assert!(
             std::env::var("HUSHMIC_ASSERT_ASSETS").as_deref() != Ok("1"),
             "assets missing"
@@ -37,9 +41,9 @@ fn spec_of(model: &str) -> Option<EngineSpec> {
         eprintln!("SKIP: models not provisioned");
         return None;
     }
-    init_runtime(&rt).unwrap();
+    init_runtime(&paths).unwrap();
     Some(EngineSpec::new(
-        &models,
+        &paths,
         model,
         hushmic_denoiser::Inference::Auto,
     ))

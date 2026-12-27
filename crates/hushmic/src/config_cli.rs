@@ -5,7 +5,7 @@
 //! whether or not HushMic is running.
 
 use crate::config::{Appearance, Config, Inference, TrayIcon};
-use std::path::Path;
+use crate::controller::{Paths, ONNX, WEIGHTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
@@ -167,10 +167,10 @@ const ATTN_WORDS: [(&str, f32); 5] = [
 ];
 
 /// Validate a value for `key` exactly as the daemon will accept it. A
-/// model must exist as `<model_dir>/<id>.onnx` NOW: `Controller::enable`
-/// tears the chain down before its own preflight, so letting it discover
-/// a typo would leave the mic dead and the typo in the file.
-pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, String> {
+/// model must be installed NOW ([`Paths::model_file`]): `Controller::enable`
+/// tears the chain down before its own preflight, so letting it discover a
+/// typo would leave the mic dead and the typo in the file.
+pub fn parse_value(key: Key, raw: &str, paths: &Paths) -> Result<Value, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(format!("{} needs a value", key.name()));
@@ -191,11 +191,11 @@ pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, Strin
             };
             if raw.contains('/') || raw.contains("..") {
                 return Err(format!(
-                    "'{raw}' is not a model id (a file name without .onnx under {})",
-                    model_dir.display()
+                    "'{raw}' is not a model id (a file name without {ONNX} or {WEIGHTS} under {})",
+                    paths.model_dir.display()
                 ));
             }
-            let p = model_dir.join(format!("{raw}.onnx"));
+            let p = paths.model_file(raw);
             if !p.exists() {
                 if typed != raw {
                     return Err(format!(
@@ -207,7 +207,7 @@ pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, Strin
                 return Err(format!(
                     "model must be quality or light, not '{raw}' (or the id of an installed \
                      model file: {}; {} is not there)",
-                    installed_models(model_dir).join(" "),
+                    installed_models(paths).join(" "),
                     p.display(),
                 ));
             }
@@ -243,14 +243,17 @@ pub fn parse_value(key: Key, raw: &str, model_dir: &Path) -> Result<Value, Strin
                     TrayIcon::VALUES.join(" or ")
                 )
             }),
-        Key::Inference => Inference::parse(&raw.to_ascii_lowercase())
-            .map(Value::Inference)
-            .ok_or_else(|| {
-                format!(
-                    "inference must be {}, not '{raw}'",
-                    Inference::VALUES.join(" or ")
-                )
-            }),
+        Key::Inference => match Inference::parse(&raw.to_ascii_lowercase()) {
+            Some(Inference::Onnx) if !paths.has_onnx() => Err(format!(
+                "inference can't be onnx here: ONNX Runtime is not installed at {}",
+                paths.dylib.display()
+            )),
+            Some(v) => Ok(Value::Inference(v)),
+            None => Err(format!(
+                "inference must be {}, not '{raw}'",
+                Inference::VALUES.join(" or ")
+            )),
+        },
         Key::Appearance => Appearance::parse(&raw.to_ascii_lowercase())
             .map(Value::Appearance)
             .ok_or_else(|| {
@@ -303,18 +306,20 @@ fn parse_bool(key: Key, raw: &str) -> Result<Value, String> {
     }
 }
 
-fn installed_models(model_dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(model_dir)
+fn installed_models(paths: &Paths) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(&paths.model_dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter_map(|e| {
                     let n = e.file_name().to_string_lossy().into_owned();
-                    n.strip_suffix(".onnx").map(str::to_string)
+                    let id = n.strip_suffix(ONNX).or(n.strip_suffix(WEIGHTS))?;
+                    paths.model_file(id).is_file().then(|| id.to_string())
                 })
                 .collect()
         })
         .unwrap_or_default();
     v.sort();
+    v.dedup();
     if v.is_empty() {
         v.push("none".into());
     }
@@ -601,14 +606,9 @@ pub fn offline_device(cfg: &Config) -> Option<String> {
 
 /// The no-daemon path: validate exactly like the daemon, write the file,
 /// and do the autostart side effect (the entry IS what "autostart" means).
-pub fn offline_set(
-    key: &str,
-    raw: &str,
-    model_dir: &Path,
-    defaults: bool,
-) -> Result<String, String> {
+pub fn offline_set(key: &str, raw: &str, paths: &Paths, defaults: bool) -> Result<String, String> {
     let k = parse_settable_key(key)?;
-    let v = parse_value(k, raw, model_dir)?;
+    let v = parse_value(k, raw, paths)?;
     let mut cfg = Config::load();
     let device = offline_device(&cfg).filter(|_| !defaults);
     apply(&mut cfg, k, v, device.as_deref());
@@ -700,22 +700,28 @@ pub fn render_devices(
 mod tests {
     use super::*;
 
-    /// A throwaway model dir, removed on drop.
-    struct ModelDir(std::path::PathBuf);
-    impl Drop for ModelDir {
+    /// A throwaway install with the light model, removed on drop.
+    struct Install(Paths);
+    impl Drop for Install {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_dir_all(&self.0.model_dir);
         }
     }
-    fn model_dir() -> ModelDir {
+    fn install() -> Install {
         let d = std::env::temp_dir().join(format!(
             "hushmic-cfgcli-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("dpdfnet2_48khz_hr.onnx"), b"x").unwrap();
-        ModelDir(d)
+        let paths = Paths {
+            plugin_so: Default::default(),
+            dylib: d.join("libonnxruntime.so"),
+            model_dir: d,
+        };
+        std::fs::write(&paths.dylib, b"x").unwrap();
+        std::fs::write(paths.model_file("dpdfnet2_48khz_hr"), b"x").unwrap();
+        Install(paths)
     }
 
     #[test]
@@ -754,7 +760,7 @@ mod tests {
     #[cfg(feature = "speakers")]
     #[test]
     fn the_speakers_keys_set_their_own_section() {
-        let md = model_dir();
+        let md = install();
         let mut cfg = Config::default();
         assert_eq!(get(&cfg, Key::SpeakersEnabled, None), "false");
         assert_eq!(get(&cfg, Key::SpeakersOutput, None), "default");
@@ -803,7 +809,7 @@ mod tests {
 
     #[test]
     fn values_validate_and_out_of_range_is_refused() {
-        let md_guard = model_dir();
+        let md_guard = install();
         let md = md_guard.0.clone();
         assert_eq!(parse_value(Key::Mic, "default", &md), Ok(Value::Mic(None)));
         assert_eq!(
@@ -821,7 +827,7 @@ mod tests {
             light_only.starts_with("the quality model is not installed"),
             "{light_only}"
         );
-        std::fs::write(md.join("dpdfnet8_48khz_hr.onnx"), b"x").unwrap();
+        std::fs::write(md.model_file("dpdfnet8_48khz_hr"), b"x").unwrap();
         for (w, id) in [
             ("quality", "dpdfnet8_48khz_hr"),
             ("light", "dpdfnet2_48khz_hr"),
@@ -835,7 +841,7 @@ mod tests {
         }
         let e = parse_value(Key::Model, "nope", &md).unwrap_err();
         assert!(e.contains("quality or light"), "{e}");
-        assert!(e.contains("nope.onnx"), "{e}");
+        assert!(e.contains(&*md.model_file("nope").to_string_lossy()), "{e}");
         assert!(e.contains("dpdfnet2_48khz_hr"), "lists installed: {e}");
         assert!(parse_value(Key::Model, "../etc", &md).is_err());
         assert!(parse_value(Key::Model, "a/b", &md).is_err());
@@ -919,6 +925,35 @@ mod tests {
         let e = parse_value(Key::Inference, "native", &md).unwrap_err();
         assert!(e.contains("auto or onnx"), "{e}");
         assert!(parse_value(Key::Enabled, "true", &md).is_err());
+    }
+
+    /// The Flatpak: the models are known by the native engine's files, and
+    /// there is no other engine to choose.
+    #[test]
+    fn without_onnx_runtime_the_weights_are_the_models() {
+        let Install(paths) = &install();
+        std::fs::remove_file(&paths.dylib).unwrap();
+        let quality = parse_value(Key::Model, "quality", paths).unwrap_err();
+        assert!(
+            quality.contains("dpdfnet8_48khz_hr.weights.f32"),
+            "{quality}"
+        );
+        for id in ["dpdfnet8_48khz_hr", "dpdfnet2_48khz_hr"] {
+            std::fs::write(paths.model_file(id), b"x").unwrap();
+        }
+        assert_eq!(
+            parse_value(Key::Model, "quality", paths),
+            Ok(Value::Model("dpdfnet8_48khz_hr".into()))
+        );
+        let e = parse_value(Key::Model, "nope", paths).unwrap_err();
+        assert!(e.contains("dpdfnet2_48khz_hr dpdfnet8_48khz_hr"), "{e}");
+        assert!(e.contains("nope.weights.f32"), "{e}");
+        assert_eq!(
+            parse_value(Key::Inference, "auto", paths),
+            Ok(Value::Inference(Inference::Auto))
+        );
+        let e = parse_value(Key::Inference, "onnx", paths).unwrap_err();
+        assert!(e.contains("not installed"), "{e}");
     }
 
     #[test]

@@ -37,6 +37,9 @@ pub enum Scenario {
     Off,
     /// Not on the board: the chain is down and retried ("Needs attention").
     NeedsAttention,
+    /// HushMic without ONNX Runtime (the Flatpak) on a processor without
+    /// AVX2: no engine runs.
+    OldProcessor,
     /// Not on the board: the watchdog is bringing the node back.
     Reconnecting,
     // App-Shortcuts ("Keys set" is every scenario above)
@@ -57,7 +60,7 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 26] = [
+    pub const ALL: [Scenario; 27] = [
         Scenario::OnInCall,
         Scenario::OnNoApp,
         Scenario::MicSilent,
@@ -73,6 +76,7 @@ impl Scenario {
         Scenario::PipewireUnreachable,
         Scenario::Off,
         Scenario::NeedsAttention,
+        Scenario::OldProcessor,
         Scenario::Reconnecting,
         Scenario::ShortcutsNotSetUp,
         Scenario::KeysNotReported,
@@ -104,6 +108,7 @@ impl Scenario {
             Scenario::PipewireUnreachable => "pipewire-unreachable",
             Scenario::Off => "off",
             Scenario::NeedsAttention => "needs-attention",
+            Scenario::OldProcessor => "old-processor",
             Scenario::Reconnecting => "reconnecting",
             Scenario::ShortcutsNotSetUp => "shortcuts-not-set-up",
             Scenario::KeysNotReported => "keys-not-reported",
@@ -177,6 +182,8 @@ fn base() -> AppState {
             configured_light: false,
             generation: 7,
             error: None,
+            fault: None,
+            native_only: false,
             flapping: false,
             recovered: 0,
             meter: None,
@@ -561,6 +568,14 @@ pub fn state(sc: Scenario) -> AppState {
             s.engine.phase = Phase::Down;
             s.engine.tier = None;
             s.engine.error = Some("the filter chain exited during startup".into());
+            s.apps.using.clear();
+        }
+        Scenario::OldProcessor => {
+            s.engine.phase = Phase::Down;
+            s.engine.tier = None;
+            s.engine.error = Some("this processor lacks AVX2 or FMA".into());
+            s.engine.fault = Some(Fault::Processor);
+            s.engine.native_only = true;
             s.apps.using.clear();
         }
         Scenario::Reconnecting => {

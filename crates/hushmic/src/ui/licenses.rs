@@ -7,6 +7,13 @@ pub struct License {
     pub text: &'static str,
 }
 
+impl License {
+    /// ONNX Runtime's: it is a file of its own, and not in every install.
+    pub fn is_of_onnx(&self) -> bool {
+        self.name.starts_with("ONNX Runtime")
+    }
+}
+
 pub const LICENSES: &[License] = &[
     License {
         name: "Geist and Geist Mono (SIL Open Font License 1.1)",

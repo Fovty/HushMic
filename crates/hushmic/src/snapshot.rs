@@ -3,9 +3,9 @@
 //! is in its life ([`Lifecycle`]). Pure: main.rs gathers, this decides.
 
 use crate::appstate::{
-    AppRef, AppState, AppsState, DaemonInfo, DesktopLook, DirectUse, Engine, MicDevice, MicProfile,
-    MicState, Mode, Phase, PipeWireState, Prefs, ShortcutsState, Sound, SoundState, StartReason,
-    Theme, TrayHost, UiState,
+    AppRef, AppState, AppsState, DaemonInfo, DesktopLook, DirectUse, Engine, Fault, MicDevice,
+    MicProfile, MicState, Mode, Phase, PipeWireState, Prefs, ShortcutsState, Sound, SoundState,
+    StartReason, Theme, TrayHost, UiState,
 };
 use crate::config::{ActiveProfile, Config};
 use crate::controller::RunMode;
@@ -204,6 +204,10 @@ pub struct Facts<'a> {
     pub ui: &'a UiState,
     /// What the desktop said about its look (the settings portal).
     pub desktop: Look,
+    /// What keeps HushMic from working at all, and that there is no engine to
+    /// choose.
+    pub fault: Option<&'a Fault>,
+    pub native_only: bool,
 }
 
 fn audible(m: RunMode) -> Mode {
@@ -336,6 +340,8 @@ pub fn build(f: &Facts) -> AppState {
             configured_light: f.configured_light,
             generation: f.generation,
             error: f.error.map(str::to_string),
+            fault: f.fault.cloned(),
+            native_only: f.native_only,
             flapping: f.flapping,
             recovered: f.recovered,
             meter: f.meter.map(str::to_string),
@@ -635,6 +641,8 @@ mod tests {
             live_capture: Some(true),
             ui,
             desktop: Look::default(),
+            fault: None,
+            native_only: false,
         }
     }
 

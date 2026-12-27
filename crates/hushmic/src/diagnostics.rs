@@ -12,6 +12,8 @@ pub struct AssetFact {
     pub what: &'static str,
     pub path: String,
     pub exists: bool,
+    /// HushMic does without it here: missing is no problem.
+    pub spare: bool,
 }
 
 /// Every fact the report prints. `Option` = the probe could not run
@@ -64,6 +66,8 @@ pub struct Report {
     /// runs or it did not answer.
     pub instance_version: Option<String>,
     pub assets: Vec<AssetFact>,
+    /// An engine that is installed runs on this processor.
+    pub processor_fits: bool,
     /// (command, on PATH). Missing = problem.
     pub commands: Vec<(&'static str, bool)>,
     /// Tail of the filter-chain log; None = no log file yet.
@@ -154,7 +158,12 @@ pub fn collect() -> Report {
                 .unwrap_or(d)
                 .to_string()
         });
-    let model_path = paths.model_dir.join(format!("{}.onnx", profile.model));
+    let asset = |what, path: std::path::PathBuf| AssetFact {
+        what,
+        exists: path.exists(),
+        path: path.display().to_string(),
+        spare: false,
+    };
     let capture_feeders =
         crate::pipewire::pw_dump().map(|d| crate::pipewire::parse_feeders(&d, "hushmic_input"));
     // the mic in use, by name: what feeds the capture, else what a chain
@@ -241,22 +250,14 @@ pub fn collect() -> Report {
         instance_running,
         instance_version: status_json.as_deref().and_then(instance_version_of),
         assets: vec![
+            asset("LADSPA plugin", paths.plugin_so.clone()),
+            asset("model file", paths.model_file(&profile.model)),
             AssetFact {
-                what: "LADSPA plugin",
-                path: paths.plugin_so.display().to_string(),
-                exists: paths.plugin_so.exists(),
-            },
-            AssetFact {
-                what: "model file",
-                path: model_path.display().to_string(),
-                exists: model_path.exists(),
-            },
-            AssetFact {
-                what: "ONNX Runtime",
-                path: paths.dylib.display().to_string(),
-                exists: paths.dylib.exists(),
+                spare: paths.fits_processor(),
+                ..asset("ONNX Runtime", paths.dylib.clone())
             },
         ],
+        processor_fits: paths.fits_processor(),
         commands: ["pw-dump", "pw-cli", "pw-metadata", "pw-record", "pw-play"]
             .into_iter()
             .map(|c| (c, on_path(c)))
@@ -801,15 +802,21 @@ pub fn render(r: &Report) -> (String, usize) {
     }
     out.push_str("assets:\n");
     for a in &r.assets {
+        let state = match (a.exists, a.spare) {
+            (true, _) => "ok",
+            (false, true) => "not installed, not needed here",
+            (false, false) => "MISSING",
+        };
         line(
             &mut out,
-            !a.exists,
-            format!(
-                "  {}: {} ({})",
-                a.what,
-                a.path,
-                if a.exists { "ok" } else { "MISSING" }
-            ),
+            !a.exists && !a.spare,
+            format!("  {}: {} ({state})", a.what, a.path),
+        );
+    }
+    if !r.processor_fits {
+        out.push_str(
+            "  this processor lacks AVX2 or FMA: HushMic's native engine can't run on it, \
+             ONNX Runtime could\n",
         );
     }
     for (cmd, found) in &r.commands {
@@ -1446,7 +1453,9 @@ mod tests {
                 what: "LADSPA plugin",
                 path: "/usr/lib/ladspa/libdpdfnet_ladspa.so".into(),
                 exists: true,
+                spare: false,
             }],
+            processor_fits: true,
             commands: vec![("pw-dump", true), ("pw-cli", true)],
             log_tail: Some("[hushmic] chain up\n".into()),
             latency_supported: true,
@@ -2161,6 +2170,31 @@ mod tests {
             .find(|l| l.contains("libdpdfnet_ladspa.so"))
             .unwrap();
         assert!(line.starts_with("!!"), "{line}");
+    }
+
+    #[test]
+    fn a_missing_onnx_runtime_is_a_problem_only_for_an_old_processor() {
+        let mut r = healthy();
+        r.assets.push(AssetFact {
+            what: "ONNX Runtime",
+            path: "/app/lib/hushmic/libonnxruntime.so".into(),
+            exists: false,
+            spare: true,
+        });
+        let (text, problems) = render(&r);
+        assert_eq!(problems, 0, "{text}");
+        assert!(
+            text.contains("libonnxruntime.so (not installed, not needed here)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("AVX2"), "{text}");
+
+        r.assets.last_mut().unwrap().spare = false;
+        r.processor_fits = false;
+        let (text, problems) = render(&r);
+        assert_eq!(problems, 1, "{text}");
+        assert!(text.contains("libonnxruntime.so (MISSING)\n"), "{text}");
+        assert!(text.contains("this processor lacks AVX2"), "{text}");
     }
 
     #[test]

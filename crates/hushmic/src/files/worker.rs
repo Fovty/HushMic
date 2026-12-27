@@ -11,6 +11,7 @@ use super::mix::alpha;
 use super::pass::{clean_more, Event, More, Pass, PassError, RATE};
 use super::resample::converted_len;
 use super::save::{self, Pick, SaveError, Tracks};
+use crate::controller::Paths;
 use hushmic_denoiser::Inference;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
@@ -433,15 +434,14 @@ fn say(out: &mut impl Write, m: &Msg) -> bool {
 /// code: 0 when stopped (cleaned or not), 1 after an `error` line.
 pub fn serve(
     args: &Args,
-    model_dir: &Path,
-    runtime: &Path,
+    paths: &Paths,
     input: impl BufRead + Send + 'static,
     out: &mut impl Write,
 ) -> i32 {
-    // The native engine runs without ONNX Runtime; a missing runtime only
-    // matters when the engine needs it, and then the load error says so.
-    let runtime_note = init_runtime(runtime).err();
-    let spec = EngineSpec::new(model_dir, &args.model, args.inference);
+    // The native engine runs without ONNX Runtime; one that does not come up
+    // only matters when the engine needs it, and then the load error says so.
+    let runtime_note = init_runtime(paths).err();
+    let spec = EngineSpec::new(paths, &args.model, args.inference);
     let ff = args.ffmpeg.as_deref().and_then(Ffmpeg::at);
     let titles = save::track_titles(&args.file, ff.as_ref());
     let tracks = match args.track.resolve(&titles) {
@@ -536,7 +536,7 @@ pub fn serve(
                 if let Some(r) = lit.take() {
                     say(out, &Msg::Lit { ranges: r });
                 }
-                let spec = EngineSpec::new(model_dir, &args.model, args.inference);
+                let spec = EngineSpec::new(paths, &args.model, args.inference);
                 let q = quit.clone();
                 let mut said = Instant::now() - LIT_EVERY;
                 let done = clean_more(
@@ -645,14 +645,7 @@ pub fn main(args: &[String]) -> i32 {
     if let Some(p) = a.prepare.clone() {
         return prepare(&a, p, stdin, &mut std::io::stdout().lock());
     }
-    let paths = crate::controller::Paths::resolve();
-    serve(
-        &a,
-        &paths.model_dir,
-        &paths.dylib,
-        stdin,
-        &mut std::io::stdout().lock(),
-    )
+    serve(&a, &Paths::resolve(), stdin, &mut std::io::stdout().lock())
 }
 
 /// `--prepare`: write the output for Save into the cache, then say where.

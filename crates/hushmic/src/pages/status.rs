@@ -1,7 +1,7 @@
 //! What HushMic does now, in the rail's words: the Mark's state glyph and
 //! the word that names it (its tooltip and screen-reader name).
 
-use crate::appstate::{AppState, Mode, Phase};
+use crate::appstate::{AppState, Fault, Mode, Phase};
 use crate::diagnostics::EngineTier;
 use crate::tr;
 use crate::ui::paint::mark::MarkState;
@@ -28,6 +28,23 @@ impl Status {
 /// and not coming back by itself right now ("Needs attention").
 pub fn stopped(s: &AppState) -> bool {
     !s.pipewire.reachable || (s.mode != Mode::Off && s.engine.phase == Phase::Down)
+}
+
+/// Why the engine can't run here, where nothing helps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoEngine {
+    /// Not on this computer's processor.
+    Processor,
+}
+
+pub fn no_engine(s: &AppState) -> Option<NoEngine> {
+    if s.mode == Mode::Off {
+        return None;
+    }
+    match &s.engine.fault {
+        Some(Fault::Processor) => Some(NoEngine::Processor),
+        None => None,
+    }
 }
 
 pub fn status(s: &AppState) -> Status {
@@ -91,6 +108,7 @@ mod tests {
             (Scenario::Reconnecting, "Reconnecting", MarkState::Bypass),
             (Scenario::PipewireUnreachable, "Stopped", MarkState::Error),
             (Scenario::NeedsAttention, "Stopped", MarkState::Error),
+            (Scenario::OldProcessor, "Stopped", MarkState::Error),
             (Scenario::Off, "Off", MarkState::Off),
         ];
         for (sc, word, mark) in cases {

@@ -25,7 +25,7 @@ use std::time::Instant;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, Ui};
 
 use super::replay::{self, LevelShow, Replay};
-use super::status::{stopped, suppressing};
+use super::status::{no_engine, stopped, suppressing, NoEngine};
 use super::util::{self, child, rect, text_at};
 use super::{Cx, Feed};
 use crate::appstate::{Action, AppState, Mode, Model, Phase, Strength};
@@ -1304,6 +1304,14 @@ impl Problem {
     }
 }
 
+/// No engine here can run, and nothing helps.
+fn runs_nowhere(s: &AppState) -> Option<Problem> {
+    let (lead, body) = match no_engine(s)? {
+        NoEngine::Processor => (tr!("live-processor-win"), tr!("live-processor-body-win")),
+    };
+    Some(Problem::new(Tone::Error, lead, body, &[]).told(crate::notify::Problem::Failure))
+}
+
 /// The page's one problem, the most important first: HushMic
 /// can't work, the chain keeps restarting, it starts, it is off; then the
 /// microphone (not connecting, taken by another app, unplugged, silent),
@@ -1312,6 +1320,9 @@ impl Problem {
 fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Problem> {
     use crate::notify::Problem as N;
     use Fix::*;
+    if let Some(p) = runs_nowhere(s) {
+        return Some(p);
+    }
     let mic = mic_name(s);
     if !s.pipewire.reachable {
         return Some(
@@ -1882,7 +1893,9 @@ pub fn picture_name(s: &AppState) -> String {
 
 /// HushMic can't work: the attention block's title and body (first run).
 fn attention_words(s: &AppState) -> (String, String) {
-    if !s.pipewire.reachable {
+    if let Some(p) = runs_nowhere(s) {
+        (p.lead, p.body)
+    } else if !s.pipewire.reachable {
         (tr!("live-pipewire-title"), tr!("live-pipewire-body"))
     } else {
         (tr!("live-down-title"), tr!("live-down-body"))
@@ -1898,9 +1911,11 @@ pub(super) fn attention(ui: &mut Ui, cx: &mut Cx<'_>, x: f32, y: f32, w: f32) ->
 }
 
 /// The laid-out attention block: the title, body, Try again and Copy
-/// diagnostics, the troubleshooting guide.
+/// diagnostics, the troubleshooting guide. Only the words where nothing
+/// helps ([`runs_nowhere`]).
 struct Attention {
     w: f32,
+    helps: bool,
     title: Option<TextBlock>,
     body: TextBlock,
     try_label: String,
@@ -1921,6 +1936,7 @@ impl Attention {
         let buttons_wrap = try_w + 8.0 + diag_w > w;
         Attention {
             w,
+            helps: no_engine(cx.state).is_none(),
             title,
             body,
             try_label,
@@ -1934,7 +1950,11 @@ impl Attention {
         if let Some(title) = self.title {
             y = text_at(ui, title, pos2(x, y)).bottom() + 14.0;
         }
-        y = text_at(ui, self.body, pos2(x, y)).bottom() + 14.0 + 4.0;
+        y = text_at(ui, self.body, pos2(x, y)).bottom();
+        if !self.helps {
+            return y;
+        }
+        y += 14.0 + 4.0;
         let try_b = Button::primary(&self.try_label);
         let diag_b = Button::secondary(&self.diag_label).icon(Icon::Copy);
         let (try_w, diag_w) = (try_b.width(&ctx), diag_b.width(&ctx));
@@ -2160,6 +2180,7 @@ mod tests {
         vec![
             ("pipewire", state(Scenario::PipewireUnreachable), None, true),
             ("stopped", state(Scenario::NeedsAttention), None, true),
+            ("processor", state(Scenario::OldProcessor), None, true),
             ("flapping", with(|s| s.engine.flapping = true), None, true),
             ("off", state(Scenario::Off), None, false),
             ("starting", state(Scenario::Starting), None, false),
@@ -2264,6 +2285,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Nothing helps an old processor, so no button is offered.
+    #[test]
+    fn an_old_processor_is_said_without_a_button() {
+        crate::i18n::pin_english();
+        let s = state(Scenario::OldProcessor);
+        assert_eq!(no_engine(&s), Some(NoEngine::Processor));
+        let p = problem(&s, false, None).unwrap();
+        assert_eq!(p.lead, "HushMic can’t run on this processor.");
+        assert!(p.fixes.is_empty());
+        assert_eq!(head_copy(&s), "Noise suppression is stopped.");
+        // any other failure may pass
+        assert_eq!(no_engine(&state(Scenario::NeedsAttention)), None);
     }
 
     /// The card this window shows, and its controls' bottom.
@@ -4000,6 +4035,14 @@ mod tests {
         );
         let down = at(Scenario::NeedsAttention, false).unwrap();
         assert_eq!(down.tone, Tone::Error);
+        // no engine for this processor: nothing to press, and off is off
+        let mut s = state(Scenario::OldProcessor);
+        let old = problem(&s, true, None).unwrap();
+        assert_eq!(old.lead, "HushMic can’t run on this processor.");
+        assert_eq!((old.tone, old.fixes), (Tone::Error, vec![]));
+        assert_eq!(old.notify, Some(crate::notify::Problem::Failure));
+        s.mode = Mode::Off;
+        assert_eq!(problem(&s, false, None).unwrap().tone, Tone::Info);
         // a silent microphone outranks the step-down and Bypass
         let mut s = state(Scenario::LightForNow);
         let silent = problem(&s, true, None).unwrap();
@@ -4231,6 +4274,7 @@ mod tests {
                 state(Scenario::MicUnplugged),
                 state(Scenario::PipewireUnreachable),
                 state(Scenario::NeedsAttention),
+                state(Scenario::OldProcessor),
                 state(Scenario::Off),
             ] {
                 let w = testing::window(s.clone(), Page::Live, size);
