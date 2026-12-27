@@ -247,6 +247,15 @@ fn extracts_the_daemon_version_from_the_core_object() {
                   "props": { "module.version": "0.3.65", "object.id": 1 } } }
     ]"#;
     assert_eq!(parse_core_version(sandboxed).as_deref(), Some("0.3.65"));
+    // the Flatpak needs 0.3.72; a look without an answer changes nothing
+    use hushmic::pipewire::old_host_in;
+    let old = || Some("0.3.65".to_string());
+    assert_eq!(old_host_in(Some(sandboxed), None), old());
+    assert_eq!(old_host_in(None, old()), old());
+    assert_eq!(old_host_in(Some("[]"), old()), old());
+    assert_eq!(old_host_in(None, None), None);
+    let new = dump.replace("0.3.48", "1.0.5");
+    assert_eq!(old_host_in(Some(&new), old()), None);
     // garbage/missing core: unknown, caller stays optimistic
     assert_eq!(parse_core_version("[]"), None);
     assert_eq!(parse_core_version("not json"), None);

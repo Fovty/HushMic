@@ -4618,7 +4618,10 @@ fn main() {
                     || (graph.as_ref().is_some_and(|g| !g.host()) && !host_grace);
                 let chain_down = !controller.is_running()
                     || (graph.as_ref().is_some_and(|g| !g.chain()) && !in_grace);
-                let down = cfg.enabled && (host_down || chain_down);
+                // A start without an answer about the system's PipeWire took
+                // it for new enough: this look may know better.
+                let old_host = cfg.enabled && controller.runs_on_old_host(dump.as_deref());
+                let down = cfg.enabled && (host_down || chain_down || old_host);
                 if down {
                     if !logged_down {
                         eprintln!("[hushmic] node not running; attempting re-instantiation");
@@ -4640,7 +4643,7 @@ fn main() {
                         // The host gone (or its nodes, at a PipeWire
                         // restart): everything starts over. Else only the
                         // chain, and apps stay on hushmic_source.
-                        let started = if host_down {
+                        let started = if host_down || old_host {
                             controller.restart_all(&cfg)
                         } else {
                             controller.enable(&cfg)

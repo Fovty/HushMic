@@ -2136,13 +2136,21 @@ pub fn supports_target_object() -> bool {
 const FLATPAK_NEEDS: (u32, u32, u32) = (0, 3, 72);
 
 /// In a Flatpak: the PipeWire of this system, when it is too old for the one
-/// HushMic brings along. The other packages run the system's own.
-pub fn old_host() -> Option<String> {
+/// HushMic brings along. The other packages run the system's own. `known`:
+/// what the last look found, which one without an answer leaves as it is.
+pub fn old_host(known: Option<String>) -> Option<String> {
     if !crate::sandbox::is_flatpak() {
         return None;
     }
-    let version = parse_core_version(&pw_dump_within(CALL_BUDGET)?)?;
-    too_old_for_flatpak(&version).then_some(version)
+    old_host_in(pw_dump_within(CALL_BUDGET).as_deref(), known)
+}
+
+/// [`old_host`] in a graph read, None: there was no answer. Pure.
+pub fn old_host_in(dump: Option<&str>, known: Option<String>) -> Option<String> {
+    match dump.and_then(parse_core_version) {
+        Some(version) => too_old_for_flatpak(&version).then_some(version),
+        None => known,
+    }
 }
 
 pub fn too_old_for_flatpak(version: &str) -> bool {

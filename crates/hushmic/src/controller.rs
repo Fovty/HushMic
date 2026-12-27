@@ -1878,6 +1878,16 @@ impl Controller {
         self.old_host.as_deref()
     }
 
+    /// Whether what runs here runs on such a PipeWire: a start that got no
+    /// answer takes it for new enough, and `dump`, a later look, has one.
+    pub fn runs_on_old_host(&mut self, dump: Option<&str>) -> bool {
+        if !crate::sandbox::is_flatpak() || !self.is_running() {
+            return false;
+        }
+        self.old_host = pipewire::old_host_in(dump, self.old_host.take());
+        self.old_host.is_some()
+    }
+
     /// True only if a spawned child is still alive (reaps it on exit).
     pub fn is_running(&mut self) -> bool {
         match self.child.as_mut() {
@@ -1971,7 +1981,7 @@ impl Controller {
         let (eff_model, eff_attn) = (profile.model.clone(), profile.attn_limit);
         let eff_gate = profile.gate_db();
 
-        self.old_host = pipewire::old_host();
+        self.old_host = pipewire::old_host(self.old_host.take());
         if let Some(v) = &self.old_host {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
