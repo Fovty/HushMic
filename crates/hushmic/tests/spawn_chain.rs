@@ -205,7 +205,9 @@ fn each_chain_starts_with_its_own_files_mode_and_environment() {
     assert!(!has("filter-chain-speakers.log", &mic_conf));
 
     // Without ONNX Runtime and its files nothing asks for it, whatever the
-    // setting says; the light model is there if the processor can run it.
+    // setting and our own environment say; the light model is there if the
+    // processor can run it.
+    std::env::set_var("HUSHMIC_INFERENCE", "onnx");
     std::fs::remove_file(&paths.dylib).unwrap();
     for m in [&quality, &light] {
         std::fs::remove_file(m).unwrap();

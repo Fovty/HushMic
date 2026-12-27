@@ -3,7 +3,7 @@
 //! pass and the original (exact to float rounding, measured), so one pass
 //! serves every strength, the hold and Save.
 
-use crate::controller::Paths;
+use crate::controller::{takes_onnx, Paths};
 use hushmic_denoiser::{Denoiser, Inference, StreamDenoiser};
 use std::path::{Path, PathBuf};
 
@@ -36,19 +36,36 @@ impl EngineSpec {
             Denoiser::from_file_with(&self.model, self.inference)
                 .map_err(|e| format!("{}: {e}", self.model.display()))
         } else {
-            native_only(&self.model, hushmic_denoiser::native_supported)
+            native_only(
+                &self.model,
+                hushmic_denoiser::native_supported,
+                takes_onnx(),
+            )
         };
         engine.map(StreamDenoiser::new)
     }
 }
 
 /// The native engine or none: there is no ONNX Runtime to fall back to.
-/// `supported`: the processor can run the engine. The error is for a person.
-fn native_only(model: &Path, supported: fn() -> bool) -> Result<Denoiser, String> {
+/// `supported`: the processor can run the engine. `takes_onnx`: else ONNX
+/// Runtime helps, which could be installed. The error is for a person.
+fn native_only(
+    model: &Path,
+    supported: fn() -> bool,
+    takes_onnx: bool,
+) -> Result<Denoiser, String> {
     if !supported() {
-        return Err("this computer's processor has no AVX2 or no FMA, \
-                    and HushMic cannot clean sound without them"
-            .into());
+        return Err(match takes_onnx {
+            true => {
+                "this computer's processor has no AVX2 or no FMA: \
+                 HushMic needs ONNX Runtime there, which is not installed"
+            }
+            false => {
+                "this computer's processor has no AVX2 or no FMA, \
+                 and HushMic cannot clean sound without them"
+            }
+        }
+        .into());
     }
     Denoiser::native_from_file(model, Inference::NativeInt8).map_err(|e| match e {
         hushmic_denoiser::Error::Model(why) => {
@@ -90,13 +107,17 @@ mod tests {
     #[test]
     fn without_onnx_a_person_reads_what_is_wrong() {
         let spec = EngineSpec::new(&install(models()), "dpdfnet2_48khz_hr", Inference::Auto);
-        let e = native_only(&spec.model, || false).err().unwrap();
+        let e = native_only(&spec.model, || false, false).err().unwrap();
         assert!(e.contains("processor") && e.contains("AVX2"), "{e}");
         assert!(!e.contains("dpdfnet"), "no file is to blame: {e}");
+        assert!(!e.contains("ONNX"), "{e}");
+        // where it can be installed, ONNX Runtime is what is missing
+        let e = native_only(&spec.model, || false, true).err().unwrap();
+        assert!(e.contains("AVX2") && e.contains("ONNX Runtime"), "{e}");
 
         let nowhere = install(std::env::temp_dir().join("hushmic-no-models-here"));
         let spec = EngineSpec::new(&nowhere, "dpdfnet2_48khz_hr", Inference::Auto);
-        let e = native_only(&spec.model, || true).err().unwrap();
+        let e = native_only(&spec.model, || true, true).err().unwrap();
         assert!(e.contains("install HushMic again"), "{e}");
         assert!(e.contains("dpdfnet2_48khz_hr.weights.f32"), "{e}");
         assert!(!e.contains("ONNX"), "{e}");

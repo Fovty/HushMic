@@ -104,7 +104,7 @@ fn files_engine(
 /// Notification summary for enable/watchdog failures ([`fail_body`] has what
 /// to do about them).
 fn fail_summary(controller: &Controller) -> String {
-    if !controller.paths().fits_processor() {
+    if controller.paths().old_processor() {
         tr!("notify-processor-title-win")
     } else if controller.old_host().is_some() {
         tr!("notify-old-pipewire-title")
@@ -116,7 +116,7 @@ fn fail_summary(controller: &Controller) -> String {
 /// Its body: the enable() error, which says what helps. Where HushMic can't
 /// run at all, that is said in the user's language.
 fn fail_body(controller: &Controller, e: &str) -> String {
-    if !controller.paths().fits_processor() {
+    if controller.paths().old_processor() {
         tr!("notify-processor-body-win")
     } else if let Some(version) = controller.old_host() {
         tr!("live-old-pipewire-body", version = version)
@@ -1698,7 +1698,10 @@ fn app_state(
         old_host: controller.old_host(),
         ui: &w.ui,
         desktop: w.desktop,
-        fault: (!controller.paths().fits_processor()).then_some(&Fault::Processor),
+        fault: controller
+            .paths()
+            .old_processor()
+            .then_some(&Fault::Processor),
         native_only: !controller.paths().onnx_runs(&profile.model),
     })
 }

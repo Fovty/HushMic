@@ -2344,7 +2344,7 @@ pub fn read_default_source(budget: Duration) -> Option<Option<String>> {
 /// PipeWire 1.6 / WirePlumber 0.5.14); Manager-flagged clients get full
 /// `rwxm` (the sanctioned mechanism EasyEffects and pavucontrol use, also
 /// verified live). The path must stay in lockstep with
-/// packaging/flatpak/io.github.fovty.HushMic.yml.
+/// packaging/flatpak/install.sh.
 const FLATPAK_MANAGER_DROPIN: &str = "/app/share/pipewire/client.conf.d/50-hushmic-manager.conf";
 
 /// Whether this process is able to change the system default source.

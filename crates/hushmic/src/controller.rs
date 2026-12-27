@@ -103,6 +103,13 @@ impl Paths {
         self.has_onnx() || hushmic_denoiser::native_supported()
     }
 
+    /// The processor is too old for HushMic here, whatever gets installed.
+    /// Where it lacks only an ONNX Runtime that can be added, that is what
+    /// to say ([`takes_onnx`]).
+    pub fn old_processor(&self) -> bool {
+        !self.fits_processor() && !takes_onnx()
+    }
+
     /// ONNX Runtime can run model `id`. Where it can't, the wish for it
     /// (`inference = onnx`) has no effect.
     pub fn onnx_runs(&self, id: &str) -> bool {
@@ -149,6 +156,11 @@ impl Paths {
     fn file_of(&self, id: &str, ending: &str) -> PathBuf {
         self.model_dir.join(format!("{id}{ending}"))
     }
+}
+
+/// ONNX Runtime can be added where it is missing: not to a Flatpak.
+pub fn takes_onnx() -> bool {
+    !crate::sandbox::is_flatpak()
 }
 
 /// A chain that runs model `id` finds all it needs, else the error that says
@@ -862,7 +874,7 @@ pub const NOISE_GATE_ENV: &str = "HUSHMIC_NOISE_GATE";
 /// What the chain's `HUSHMIC_INFERENCE` should be set to for the
 /// configured engine choice (issue #18): only `onnx` needs saying, since
 /// the plugin's default is auto. A value already in our own environment is
-/// a debugging override and is inherited unchanged.
+/// a debugging override and is inherited unchanged (but see [`spawn_chain`]).
 pub fn plugin_inference(
     setting: crate::config::Inference,
     inherited: bool,
@@ -1066,10 +1078,15 @@ pub fn spawn_chain(paths: &Paths, spec: &SpawnSpec) -> std::io::Result<SpawnedCh
     if let Some(db) = spec.gate_db {
         command.env(NOISE_GATE_ENV, db.to_string());
     }
-    let inherited = std::env::var_os("HUSHMIC_INFERENCE").is_some_and(|v| !v.is_empty());
-    let wish = plugin_inference(spec.inference, inherited);
-    if let Some(word) = wish.filter(|_| paths.onnx_runs(spec.model_id)) {
-        command.env("HUSHMIC_INFERENCE", word);
+    if paths.onnx_runs(spec.model_id) {
+        let inherited = std::env::var_os("HUSHMIC_INFERENCE").is_some_and(|v| !v.is_empty());
+        if let Some(word) = plugin_inference(spec.inference, inherited) {
+            command.env("HUSHMIC_INFERENCE", word);
+        }
+    } else {
+        // The native engine is all there is: a plugin asked for another one
+        // would send silence.
+        command.env_remove("HUSHMIC_INFERENCE");
     }
     // The light model is the plugin's fallback tier under CPU pressure
     // (issue #14); a chain already on it, or a stripped install, gets no
