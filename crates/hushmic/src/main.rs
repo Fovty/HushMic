@@ -2655,6 +2655,18 @@ fn main() {
         });
     }
 
+    // From a Flatpak the desktop asks HushMic itself, by its app id.
+    let app_id = hushmic::sandbox::flatpak_app_id().filter(|_| !headless);
+    let _application = app_id.and_then(|id| {
+        let tx = tx.clone();
+        let ask = move |cmd| {
+            let _ = tx.send(Event::Cmd(cmd));
+        };
+        hushmic::application::serve(id, ask)
+            .inspect_err(|e| eprintln!("[hushmic] clicks on notifications won't arrive: {e}"))
+            .ok()
+    });
+
     // The v1 window (see open_companion).
     let mut companion: Option<Companion> = None;
     // Launch B: a plain launch opens the window at once and the window

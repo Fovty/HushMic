@@ -4009,7 +4009,7 @@ mod tests {
         s.apps.direct[1].app.name = None;
         assert_eq!(
             body(&s).unwrap(),
-            "Zoom and An app use your microphone directly and still hear you."
+            "An app and Zoom use your microphone directly and still hear you."
         );
         // nobody on the raw microphone: muted as ever
         s.apps.direct.clear();

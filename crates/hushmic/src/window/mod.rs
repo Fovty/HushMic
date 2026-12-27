@@ -585,7 +585,7 @@ pub fn run(opts: Options, make: MakeLayer) -> Result<(), String> {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("HushMic")
-        .with_app_id("hushmic")
+        .with_app_id(crate::sandbox::flatpak_app_id().unwrap_or("hushmic"))
         .with_inner_size(open_size(opts.size))
         .with_min_inner_size(MIN_SIZE)
         .with_resizable(true);

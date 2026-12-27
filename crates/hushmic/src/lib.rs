@@ -1,3 +1,4 @@
+pub mod application;
 pub mod apps;
 pub mod appstate;
 pub mod autostart;
