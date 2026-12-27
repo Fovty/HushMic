@@ -1,3 +1,7 @@
+// Its `eprintln!`, which nobody has to read.
+#[macro_use(eprintln)]
+extern crate hushmic;
+
 use hushmic::appstate::{AppRef, DirectUse, Fault, ShortcutsBackend, ShortcutsState, TrayHost};
 use hushmic::config::Config;
 use hushmic::control;

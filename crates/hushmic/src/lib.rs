@@ -1,3 +1,7 @@
+// First: its `eprintln!` is the one the modules below use.
+#[macro_use]
+pub mod print;
+
 pub mod application;
 pub mod apps;
 pub mod appstate;
