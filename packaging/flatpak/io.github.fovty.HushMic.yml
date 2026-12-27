@@ -1,258 +1,61 @@
-# HushMic flatpak. Build/install flow and sandbox architecture notes:
-# packaging/flatpak/README.md
-app-id: io.github.fovty.HushMic
+id: io.github.fovty.HushMic
 runtime: org.freedesktop.Platform
-runtime-version: '25.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
+command: hushmic
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-command: hushmic
-rename-desktop-file: hushmic.desktop
-rename-icon: hushmic
 
 finish-args:
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
-  # host PipeWire socket (ro mount, sockets stay connectable)
+  # records the microphone and adds the cleaned one
   - --filesystem=xdg-run/pipewire-0:ro
+  # tray icon
   - --talk-name=org.kde.StatusNotifierWatcher
-  - --talk-name=org.freedesktop.Notifications
 
 cleanup:
   - /include
   - /lib/pkgconfig
-  - /lib/cmake
-  - /share/man
-  - /share/doc
-  - /share/gir-1.0
-  - /share/cmake
-  # build tools installed by the ORT dependency modules
-  - /bin/protoc*
-  - /bin/flatc
-  - '*.la'
-  - '*.a'
 
 modules:
-  # bundled daemon + module-filter-chain; the runtime ships only the pw-* tools
+  # The runtime lacks the pipewire program and its filter-chain module,
+  # which the noise suppression runs in
   - name: pipewire
     buildsystem: meson
     config-opts:
-      - --libdir=lib
-      - -Dsession-managers=[]
+      - -Dauto_features=disabled
       - -Dexamples=disabled
       - -Dtests=disabled
-      - -Ddocs=disabled
-      - -Dman=disabled
-      - -Dsystemd=disabled
-      - -Dudev=disabled
-      - -Dudevrulesdir=/app/lib/udev/rules.d
-      - -Dalsa=disabled
-      - -Dpipewire-alsa=disabled
-      - -Djack=disabled
       - -Dpipewire-jack=disabled
-      - -Dbluez5=disabled
-      - -Dgstreamer=disabled
-      - -Dgstreamer-device-provider=disabled
-      - -Dlibcamera=disabled
-      - -Dvulkan=disabled
-      - -Dlibcanberra=disabled
-      - -Dlibpulse=disabled
+      - -Dpipewire-v4l2=disabled
+      - -Dsession-managers=[]
       - -Dsndfile=enabled
       - -Dpw-cat=enabled
-      - -Draop=disabled
-      - -Decho-cancel-webrtc=disabled
-      - -Dlibmysofa=disabled
-      - -Dselinux=disabled
-      - -Dreadline=disabled
-      - -Dcompress-offload=disabled
-      - -Dvolume=disabled
-      - -Daudiotestsrc=disabled
-      - -Dvideotestsrc=disabled
-    sources:
-      - type: archive
-        url: https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/1.4.9/pipewire-1.4.9.tar.gz
-        sha256: 8066a7b220069e4c6e3b02bd2b6ea303bba66df255023c07c99323449ba8fe3c
-      # capture fix for pre-0.3.72 host daemons, see README "Host compatibility"
-      - type: patch
-        path: pipewire-remote-node-old-server-compat.patch
-
-  # ONNX Runtime 1.27.0 from source; dependency versions follow its
-  # cmake/deps.txt, resolved via find_package (USE_VCPKG) since builds are offline
-  - name: abseil-cpp
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-      - -DCMAKE_CXX_STANDARD=17
-    sources:
-      - type: archive
-        url: https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip
-        sha256: b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff
-  - name: re2
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-      - -DRE2_BUILD_TESTING=OFF
     sources:
       - type: git
-        url: https://github.com/google/re2.git
-        tag: 2024-07-02
-        commit: 6dcd83d60f7944926bfd308cc13979fc53dd69ca
-  - name: protobuf
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-      - -Dprotobuf_BUILD_TESTS=OFF
-    sources:
-      - type: git
-        url: https://github.com/protocolbuffers/protobuf.git
-        tag: v21.12
-        commit: f0dc78d7e6e331b8c6bb2d5283e06aa26883ca7c
-  - name: date
-    buildsystem: cmake-ninja
-    sources:
-      - type: git
-        url: https://github.com/HowardHinnant/date.git
-        tag: v3.0.1
-        commit: 6e921e1b1d21e84a5c82416ba7ecd98e33a436d0
-  - name: boost
-    buildsystem: simple
-    build-commands:
-      - ./bootstrap.sh --prefix=${FLATPAK_DEST}
-      - ./b2 headers
-      - cp -r boost /app/include
-    sources:
-      - type: archive
-        url: https://archives.boost.io/release/1.82.0/source/boost_1_82_0.tar.bz2
-        sha256: a6e1ab9b0860e6a2881dd7b21fe9f737a095e5f33a3a874afc6a345228597ee6
-  - name: nlohmann_json
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DJSON_BuildTests=OFF
-    sources:
-      - type: git
-        url: https://github.com/nlohmann/json.git
-        tag: v3.11.3
-        commit: 9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03
-  - name: cpuinfo
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-      - -DCPUINFO_BUILD_TOOLS=OFF
-      - -DCPUINFO_BUILD_UNIT_TESTS=OFF
-      - -DCPUINFO_BUILD_MOCK_TESTS=OFF
-      - -DCPUINFO_BUILD_BENCHMARKS=OFF
-    sources:
-      - type: git
-        url: https://github.com/pytorch/cpuinfo.git
-        commit: 403d652dca4c1046e8145950b1c0997a9f748b57
-  - name: gsl
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-      - -DGSL_TEST=OFF
-    sources:
-      - type: archive
-        url: https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip
-        sha256: c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076
-  - name: safeint
-    buildsystem: simple
-    build-commands:
-      - install -Dm644 SafeInt.hpp /app/include/SafeInt.hpp
-      - install -Dm644 safe_math.h /app/include/safe_math.h
-      - install -Dm644 safe_math_impl.h /app/include/safe_math_impl.h
-    sources:
-      - type: git
-        url: https://github.com/dcleblanc/SafeInt.git
-        tag: 3.0.28
-        commit: 4cafc9196c4da9c817992b20f5253ef967685bf8
-  - name: flatbuffers
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-      - -DFLATBUFFERS_BUILD_TESTS=OFF
-    sources:
-      - type: git
-        url: https://github.com/google/flatbuffers.git
-        tag: v23.5.26
-        commit: 0100f6a5779831fa7a651e4b67ef389a8752bd9b
-  - name: onnx
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-      - -DONNX_BUILD_TESTS=OFF
-      # avoids duplicate schema registration noise, matches upstream ORT's vendored onnx
-      - -DONNX_DISABLE_STATIC_REGISTRATION=ON
-    sources:
-      - type: archive
-        url: https://github.com/onnx/onnx/archive/refs/tags/v1.21.0.zip
-        sha256: b8b56570d94ecce49fee94e6380db456bb42035722b967015c9dd6459359433e
-  - name: eigen3
-    buildsystem: cmake-ninja
-    builddir: true
-    config-opts:
-      - -DBUILD_TESTING=OFF
-      - -DEIGEN_BUILD_BLAS=OFF
-      - -DEIGEN_BUILD_LAPACK=OFF
-    sources:
-      # commit pinned by ORT 1.27.0 deps.txt
-      - type: archive
-        url: https://github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip
-        sha256: 6a60d76351f97132669daeeb721d6bf14b008101883ad2d687a3201c5c461eb0
-  - name: onnxruntime
-    buildsystem: cmake-ninja
-    subdir: cmake
-    build-options:
-      # -isystem for the header-only deps; free-nonheap-object is a GCC 15 false positive
-      cxxflags: -isystem /app/include -Wno-error=free-nonheap-object
-    config-opts:
-      - -DCMAKE_INSTALL_LIBDIR=lib
-      - -DFETCHCONTENT_FULLY_DISCONNECTED=ON
-      - -Donnxruntime_BUILD_UNIT_TESTS=OFF
-      - -Donnxruntime_BUILD_SHARED_LIB=ON
-      - -Donnxruntime_USE_VCPKG=ON
-    post-install:
-      # same lib/hushmic symlink layout as the native packages
-      - install -d /app/lib/hushmic
-      - ln -s ../libonnxruntime.so.1.27.0 /app/lib/hushmic/libonnxruntime.so.1.27.0
-      - ln -s libonnxruntime.so.1.27.0 /app/lib/hushmic/libonnxruntime.so.1
-      - ln -s libonnxruntime.so.1 /app/lib/hushmic/libonnxruntime.so
-    sources:
-      - type: git
-        url: https://github.com/microsoft/onnxruntime.git
-        tag: v1.27.0
-        commit: 8f0278c77bf44b0cc83c098c6c722b92a36ac4b5
+        url: https://gitlab.freedesktop.org/pipewire/pipewire.git
+        tag: 1.6.12
+        commit: d3069f761fe7d6e54980d55d59de22ce8cdf6bb4
 
   - name: dpdfnet-models
     buildsystem: simple
     build-commands:
-      - install -Dm644 dpdfnet8_48khz_hr.onnx /app/share/hushmic/models/dpdfnet8_48khz_hr.onnx
-      - install -Dm644 dpdfnet2_48khz_hr.onnx /app/share/hushmic/models/dpdfnet2_48khz_hr.onnx
-      # native engine weights, from the DPDFNet repository
-      - install -Dm644 dpdfnet8_48khz_hr.weights.f32 /app/share/hushmic/models/dpdfnet8_48khz_hr.weights.f32
-      - install -Dm644 dpdfnet2_48khz_hr.weights.f32 /app/share/hushmic/models/dpdfnet2_48khz_hr.weights.f32
+      - install -Dm644 *.weights.f32 -t /app/share/hushmic/models
     sources:
-      - type: file
-        url: https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet8_48khz_hr.onnx
-        sha256: 7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631
-      - type: file
-        url: https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet2_48khz_hr.onnx
-        sha256: 7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b
       - type: file
         url: https://raw.githubusercontent.com/ceva-ip/DPDFNet/afa8292f3b8083c3daadd06dbcfe4ff877dd3172/optimized_inference/models/dpdfnet8_48khz_hr/weights.f32
         sha256: 5a5bb67a8619090c54dc2793536fe813fe38123b236d445f3433aafe3075529d
-        # the same file attached to every HushMic release since 0.10
-        mirror-urls:
-          - https://github.com/Fovty/hushmic/releases/download/v0.10.0/dpdfnet8_48khz_hr.weights.f32
         dest-filename: dpdfnet8_48khz_hr.weights.f32
       - type: file
         url: https://raw.githubusercontent.com/ceva-ip/DPDFNet/afa8292f3b8083c3daadd06dbcfe4ff877dd3172/optimized_inference/models/dpdfnet2_48khz_hr/weights.f32
         sha256: cb7248b8fccbff7b32f254ec2ed0061e604514b2ccd98d997cd081a876424e7b
-        # the same file attached to every HushMic release since 0.10
-        mirror-urls:
-          - https://github.com/Fovty/hushmic/releases/download/v0.10.0/dpdfnet2_48khz_hr.weights.f32
         dest-filename: dpdfnet2_48khz_hr.weights.f32
+      - type: file
+        url: https://raw.githubusercontent.com/ceva-ip/DPDFNet/afa8292f3b8083c3daadd06dbcfe4ff877dd3172/LICENSE
+        sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
 
   - name: hushmic
     buildsystem: simple
@@ -260,57 +63,12 @@ modules:
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/hushmic/cargo
-        HUSHMIC_BUILD_MODEL: /app/share/hushmic/models/dpdfnet8_48khz_hr.onnx
-        HUSHMIC_BUILD_DYLIB: /app/lib/hushmic/libonnxruntime.so
     build-commands:
-      - cargo --offline fetch --manifest-path Cargo.toml
-      # Opus files decode through the runtime's libopus; everything else
-      # Save writes through the runtime's /usr/bin/ffmpeg
-      - cargo --offline build --release --features hushmic/opus
-      - install -Dm755 target/release/hushmic /app/bin/hushmic
-      - install -Dm644 target/release/libdpdfnet_ladspa.so /app/lib/ladspa/libdpdfnet_ladspa.so
-      - install -Dm644 packaging/hushmic.desktop /app/share/applications/hushmic.desktop
-      # "Open with": exported files must carry the app id, and so must its icon
-      - |
-        sed 's/^Icon=hushmic$/Icon=io.github.fovty.HushMic/' packaging/hushmic-clean.desktop \
-          > io.github.fovty.HushMic.Clean.desktop
-        install -Dm644 io.github.fovty.HushMic.Clean.desktop \
-          /app/share/applications/io.github.fovty.HushMic.Clean.desktop
-      # only ${FLATPAK_ID}-prefixed icon names get exported to the host theme
-      # (rename-icon does that for the app icon, at every size)
-      - |
-        set -e
-        # the app icon ladder exists from v1.0 on; drop the fallback once the
-        # source pin below is a v1.0 tag or later
-        if [ -d packaging/tray/hicolor/16x16/apps ]; then
-          for size in 16x16 22x22 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do
-            install -Dm644 "packaging/tray/hicolor/$size/apps/hushmic.png" \
-              "/app/share/icons/hicolor/$size/apps/hushmic.png"
-          done
-          install -Dm644 packaging/tray/hicolor/scalable/apps/hushmic.svg \
-            /app/share/icons/hicolor/scalable/apps/hushmic.svg
-        else
-          install -Dm644 packaging/hushmic-256.png /app/share/icons/hicolor/256x256/apps/hushmic.png
-        fi
-        for size in 16x16 22x22 24x24 32x32 48x48 64x64 128x128 256x256; do
-          for name in hushmic-tray hushmic-tray-off hushmic-tray-bypass hushmic-tray-mute hushmic-tray-error; do
-            install -Dm644 "packaging/tray/hicolor/$size/status/$name.png" \
-              "/app/share/icons/hicolor/$size/status/io.github.fovty.HushMic${name#hushmic}.png"
-          done
-        done
-        # the monochrome set the desktop recolors, exported the same way
-        for size in 16x16 16x16@2 22x22 22x22@2 24x24 24x24@2 scalable; do
-          for name in hushmic-tray hushmic-tray-off hushmic-tray-bypass hushmic-tray-mute hushmic-tray-error; do
-            install -Dm644 "packaging/tray/hicolor/$size/status/hushmic-mono${name#hushmic-tray}-symbolic.svg" \
-              "/app/share/icons/hicolor/$size/status/io.github.fovty.HushMic-mono${name#hushmic-tray}-symbolic.svg"
-          done
-        done
-      - install -Dm644 packaging/flatpak/50-hushmic-manager.conf /app/share/pipewire/client.conf.d/50-hushmic-manager.conf
-      - install -Dm644 packaging/flatpak/io.github.fovty.HushMic.metainfo.xml /app/share/metainfo/io.github.fovty.HushMic.metainfo.xml
+      - cargo build --release --offline --features hushmic/opus
+      - packaging/flatpak/install.sh
     sources:
-      # release tag; for the working tree use "type: dir, path: ../.." instead
       - type: git
-        url: https://github.com/Fovty/hushmic.git
+        url: https://github.com/Fovty/HushMic.git
         tag: v1.1.0
         commit: 6bca8d0ae52174474515bfc1e01346a20f5cfd25
       - cargo-sources.json

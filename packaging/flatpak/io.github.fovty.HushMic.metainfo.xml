@@ -31,6 +31,10 @@
       Files cleans recordings you already have, audio or video, and saves a
       cleaned copy in the original's format.
     </p>
+    <p>
+      The Flatpak needs PipeWire 0.3.72 or newer and an Intel or AMD
+      processor with AVX2 and FMA (most since 2015).
+    </p>
   </description>
 
   <launchable type="desktop-id">io.github.fovty.HushMic.desktop</launchable>
@@ -51,7 +55,7 @@
          fetches these URLs, so they must exist when a pipeline runs. -->
     <screenshot type="default">
       <image>https://raw.githubusercontent.com/Fovty/HushMic/v1.0.0/docs/img/hushmic-live.png</image>
-      <caption>Live: the sound going in and coming out, the app using it, and a replay of the last 10 seconds with the original at the same moment</caption>
+      <caption>Live: the sound going in and coming out, the app using it, and a replay of the last 10 seconds</caption>
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/Fovty/HushMic/v1.0.0/docs/img/hushmic-files.png</image>
@@ -63,11 +67,21 @@
     </screenshot>
     <screenshot>
       <image>https://raw.githubusercontent.com/Fovty/HushMic/v1.0.0/docs/img/hushmic-settings.png</image>
-      <caption>Settings: start on login, notifications, appearance and the tray icon</caption>
+      <caption>Settings: start on login, notifications, appearance and the default microphone</caption>
     </screenshot>
   </screenshots>
 
   <releases>
+    <release version="1.1.1" date="2026-12-27">
+      <description>
+        <p>
+          HushMic runs without ONNX Runtime on processors with AVX2, and the
+          Flatpak no longer brings it. Cleaned videos keep sound and picture
+          together with every version of ffmpeg, camcorder videos no longer
+          lose their sound, and the window is fully in German.
+        </p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-23">
       <description>
         <p>
