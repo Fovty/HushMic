@@ -38,7 +38,6 @@ modules:
       - -Daudiotestsrc=disabled
       - -Dvideotestsrc=disabled
       - -Dvideoconvert=disabled
-    # unused; HushMic does need the pw-* tools and client.conf
     cleanup:
       - /bin/pipewire-*
       - /bin/spa-*
@@ -88,6 +87,6 @@ modules:
     sources:
       - type: git
         url: https://github.com/Fovty/HushMic.git
-        tag: v1.1.0
-        commit: 6bca8d0ae52174474515bfc1e01346a20f5cfd25
+        tag: v1.1.1
+        commit: 3360193d08220956cfb4eab5784007bfeb6c04df
       - cargo-sources.json
