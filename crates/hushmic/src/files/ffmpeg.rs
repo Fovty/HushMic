@@ -143,6 +143,9 @@ pub struct Starts {
     /// Each sound track's first decoded sample (None: none in its first
     /// second, or no time stated), in the probe's order.
     pub sounds: Vec<Option<f64>>,
+    /// Its times may jump (MPEG-TS, a DVD's VOB): ffmpeg counts such a file
+    /// from the first moment of what is used of it, not of the whole file.
+    pub jumps: bool,
 }
 
 impl Ffmpeg {
@@ -204,6 +207,7 @@ fn parse_starts(text: &str) -> Option<Starts> {
     Some(Starts {
         file: file.filter(|f| f.is_finite())?,
         sounds,
+        jumps: false,
     })
 }
 
@@ -567,6 +571,7 @@ mod tests {
             Some(Starts {
                 file: -0.021,
                 sounds: vec![Some(-0.021), None, None],
+                jumps: false,
             })
         );
         assert_eq!(parse_starts("index=0\nstart_time=N/A\n"), None);

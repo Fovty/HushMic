@@ -370,6 +370,7 @@ fn starts(ff: &Ffmpeg, path: &Path, info: &Info) -> Option<Starts> {
     let ours = |c| info.via == Via::Native && info.container == c;
     let delay = ours(Container::Matroska) && matches!(info.codec.as_str(), "aac" | "mp3");
     let mut starts = ff.starts(path, delay)?;
+    starts.jumps = matches!(info.container, Container::Other | Container::Ogg);
     if ours(Container::Mp4) {
         let lead = std::fs::File::open(path)
             .ok()
@@ -875,13 +876,15 @@ fn ffmpeg_args(
     }
     a.push("-i".into());
     a.push(original.as_os_str().to_owned());
-    if *video {
-        // `file_at` holds while the original's sound is used as well: in an
-        // MPEG-TS ffmpeg counts from the first moment of what is used, and
-        // would move a picture that begins after the sound. So that goes
-        // nowhere.
+    if *video && starts.as_ref().is_some_and(|st| st.jumps) {
+        // `file_at` holds while the original's sound is used as well: else
+        // ffmpeg would move a picture that begins after the sound. So that
+        // goes nowhere, and only its first second: ffmpeg reads on until
+        // every output has something, and in a pause of the sound the
+        // picture would run far ahead of the cleaned one.
         let sound = format!("{o}:a");
-        add(&mut a, &["-map", &sound, "-c", "copy", "-f", "null", "-"]);
+        add(&mut a, &["-map", &sound, "-c", "copy", "-t", "1"]);
+        add(&mut a, &["-f", "null", "-"]);
     }
     // the sound tracks in their order: the main one's mix, each other one
     // cleaned, or the original's own
@@ -1667,8 +1670,7 @@ mod tests {
             .filter(|w| w[0] == "-map")
             .map(|w| w[1].as_str())
             .collect();
-        assert_eq!(maps, ["1:a", "1:v", "1:a:0", "0:a", "1:a:2", "1:s?"]);
-        assert_eq!(a[at("null") + 1], "-", "the first goes nowhere");
+        assert_eq!(maps, ["1:v", "1:a:0", "0:a", "1:a:2", "1:s?"]);
         assert_eq!(a[at("-c:a:1") + 1], "aac");
         assert_eq!(a[at("-b:a:1") + 1], "96000");
         assert_eq!(a[at("-c:a:0") + 1], "copy");
@@ -1684,6 +1686,7 @@ mod tests {
             *starts = Some(Starts {
                 file: -0.021,
                 sounds: vec![Some(-0.021), Some(0.5), None],
+                jumps: false,
             });
         }
         let a: Vec<String> = ffmpeg_args(&plan, 48_000, "-ch_layout", &[], Path::new("/o.mkv"))
@@ -1707,6 +1710,16 @@ mod tests {
         plan.ext = "m4a".into();
         let a = ffmpeg_args(&plan, 48_000, "-ch_layout", &[], Path::new("/o.m4a"));
         assert!(!a.iter().any(|x| x.to_string_lossy().contains("atrim")));
+        // where ffmpeg counts from what is used of a file, its sound is
+        // used too: a second of it, which goes nowhere
+        if let Writer::Ffmpeg { starts, .. } = &mut plan.writer {
+            starts.as_mut().unwrap().jumps = true;
+        }
+        plan.ext = "ts".into();
+        let a = ffmpeg_args(&plan, 48_000, "-ch_layout", &[], Path::new("/o.ts"));
+        let from = a.iter().position(|x| x == "/o.ts").unwrap() + 1;
+        let nowhere = ["-map", "1:a", "-c", "copy", "-t", "1", "-f", "null", "-"];
+        assert_eq!(a[from..from + nowhere.len()], nowhere);
     }
 
     #[test]
