@@ -1,11 +1,12 @@
 # HushMic as a Flatpak
 
-For immutable and Flatpak-first systems; the native packages remain the
-recommended install elsewhere.
+For everyone who gets their apps as Flatpaks, and for systems with a read-only
+`/usr` (Silverblue, Kinoite, Bazzite, SteamOS).
 
 - `io.github.fovty.HushMic.yml`: the manifest, pinned to the latest release
 - `cargo-sources.json`: the crates, for a build without a network
-- `install.sh`: puts what was built into the Flatpak (called by the manifest)
+- `install.sh`: puts what was built, the icons and the licences into the Flatpak
+  (called by the manifest)
 - `50-hushmic-manager.conf`: lets the sandbox set the default microphone
 - `io.github.fovty.HushMic.metainfo.xml`: the entry in app stores
 - `flathub.json`: for Flathub, x86-64 only
@@ -42,18 +43,19 @@ As a native install does: HushMic starts two `pipewire -c` programs, one that
 hosts the noise suppression (`module-filter-chain`) and one that carries
 `hushmic_source` through its restarts. They talk to the host's PipeWire over
 its socket. The runtime has neither the `pipewire` program nor that module, so
-the manifest builds PipeWire. `50-hushmic-manager.conf` gives the clients the
-`Manager` category; without it WirePlumber silently drops what a Flatpak
-writes, and HushMic could not become the default microphone.
+the manifest builds PipeWire, and removes what HushMic does not use of it
+(`cleanup`). `50-hushmic-manager.conf` gives the clients the `Manager`
+category; without it WirePlumber silently drops what a Flatpak writes, and
+HushMic could not become the default microphone.
 
 There is no ONNX Runtime in the Flatpak, only HushMic's native engine. It needs
 AVX2 and FMA; on an older processor HushMic says so.
 
-What the sandbox changes is documented where the code deals with it: tray icons
-(`tray.rs`, `main.rs`), autostart through the Background portal (`portal.rs`),
-notifications through their portal (`notify/portal.rs`) and the clicks on them
-(`application.rs`), the version of the
-host's PipeWire (`pipewire.rs`), and the lock and sockets in
+What the sandbox changes is documented where the code deals with it: the tray
+and its icons (`traylink.rs`, `tray.rs`), autostart through the Background
+portal (`portal.rs`), notifications through their portal (`notify/portal.rs`)
+and the clicks on them (`application.rs`), the version of the host's PipeWire
+(`pipewire.rs`), and the lock and sockets in
 `$XDG_RUNTIME_DIR/app/$FLATPAK_ID` (`lock.rs`).
 
 Files needs nothing beyond the runtime: Opus decodes through its libopus, Save
