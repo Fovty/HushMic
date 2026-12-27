@@ -935,8 +935,9 @@ fn trim_if_large(fd: libc::c_int, cap: u64) -> bool {
     }
 }
 
-/// `hushmic --tray` in a session of its own, so it outlives this process.
-/// Its output goes to [`start_log`], so a start that fails says why.
+/// `hushmic --tray` in a session of its own, so it outlives this process,
+/// and in no folder of the user's, which could not be unmounted while it
+/// runs. Its output goes to [`start_log`], so a start that fails says why.
 fn start_detached() -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
@@ -962,6 +963,7 @@ fn start_detached() -> std::io::Result<()> {
     };
     let mut c = crate::selfexe::command();
     c.arg("--tray")
+        .current_dir("/")
         .env(START_LOG_ENV, "1")
         .stdin(Stdio::null())
         .stdout(stdout)
