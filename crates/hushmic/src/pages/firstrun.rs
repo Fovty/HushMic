@@ -331,14 +331,13 @@ impl FirstRunPage {
             .mic
             .system_default
             .as_deref()
-            .and_then(|d| s.description_of(d))
-            .unwrap_or("")
-            .to_owned();
-        let mut options: Vec<(Option<String>, String, String)> = vec![(
-            None,
-            tr!("live-system-default"),
-            tr!("fr-mic-default-note", device = default_now),
-        )];
+            .and_then(|d| s.description_of(d));
+        let default_note = match default_now {
+            None => tr!("fr-mic-default-none"),
+            Some(now) => tr!("fr-mic-default-note", device = now.to_owned()),
+        };
+        let mut options: Vec<(Option<String>, String, String)> =
+            vec![(None, tr!("live-system-default"), default_note)];
         for d in s.mic.devices.iter().filter(|d| d.present) {
             options.push((
                 Some(d.name.clone()),

@@ -880,6 +880,7 @@ fn close_companion(win: &mut Option<Companion>) -> bool {
 /// (also notified).
 fn start_fallback_mictest(
     cfg: &Config,
+    controller: &Controller,
     testing: &mut bool,
     mictest_cancel: &mut Option<Arc<AtomicBool>>,
     tx: &mpsc::Sender<Event>,
@@ -887,7 +888,11 @@ fn start_fallback_mictest(
     let dump = pipewire::pw_dump_within(pipewire::CALL_BUDGET);
     let node_present = dump.as_deref().map(|d| pipewire::chain_graph(d).up());
     let start = mictest::precondition(cfg.enabled, node_present, *testing)
-        .map_err(|b| b.message())
+        .map_err(|b| match b {
+            // no waiting helps where HushMic can't run at all
+            mictest::Blocked::NodeMissing => fail_body(controller, &b.message()),
+            _ => b.message(),
+        })
         .and_then(|()| {
             let traced = dump
                 .as_deref()
@@ -3543,6 +3548,7 @@ fn main() {
                     Ok(control::Request::MicCheck) => {
                         let msg = match start_fallback_mictest(
                             &cfg,
+                            &controller,
                             &mut testing,
                             &mut mictest_cancel,
                             &tx,
