@@ -68,7 +68,7 @@ Keep the file at a stable path before turning on autostart or generating a syste
 
 ## Flatpak
 
-There is no Flathub listing yet. [packaging/flatpak/README.md](../packaging/flatpak/README.md) explains how to build and install the manifest with `flatpak-builder`. The host needs PipeWire 0.3.72 or newer (Debian 12 and Ubuntu 22.04 have an older one; the other packages work there) and an Intel or AMD processor with AVX2 and FMA (most since 2015): the Flatpak has only the native engine, not ONNX Runtime. Do not run a native install and the Flatpak at the same time; both would create `hushmic_source`.
+There is no Flathub listing yet. [packaging/flatpak/README.md](../packaging/flatpak/README.md) explains how to build and install the manifest with `flatpak-builder`. The host needs PipeWire 0.3.72 or newer (Debian 12 and Ubuntu 22.04 have an older one; the other packages work there) and an Intel or AMD processor with AVX2 and FMA (most since 2015): the Flatpak has only the native engine, not ONNX Runtime. It is for x86-64 only: that engine is C and assembly for it, and there is no ARM version yet. Do not run a native install and the Flatpak at the same time; both would create `hushmic_source`.
 
 ## Building from source
 
