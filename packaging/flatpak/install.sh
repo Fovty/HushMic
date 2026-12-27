@@ -15,6 +15,14 @@ install -Dm644 target/release/libdpdfnet_ladspa.so -t "$FLATPAK_DEST/lib/ladspa"
 install -Dm644 packaging/flatpak/50-hushmic-manager.conf -t "$share/pipewire/client.conf.d"
 install -Dm644 "packaging/flatpak/$id.metainfo.xml" -t "$share/metainfo"
 
+# The licences of what HushMic brings along: the noise engine, the clipboard
+# library, the font and the icons. Its own two are taken by flatpak-builder.
+licenses=$share/licenses/$id/hushmic
+install -Dm644 crates/hushmic-denoiser/native/LICENSE "$licenses/LICENSE-DPDFNet"
+install -Dm644 vendor/smithay-clipboard/LICENSE "$licenses/LICENSE-smithay-clipboard"
+install -Dm644 crates/hushmic/licenses/OFL-Geist.txt "$licenses/LICENSE-Geist"
+install -Dm644 crates/hushmic/licenses/ISC-Lucide.txt "$licenses/LICENSE-Lucide"
+
 entry() {
   install -Dm644 "packaging/$1" "$share/applications/$2"
   desktop-file-edit --set-icon="$id" "$share/applications/$2"
