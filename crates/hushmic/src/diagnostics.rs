@@ -70,6 +70,8 @@ pub struct Report {
     pub assets: Vec<AssetFact>,
     /// An engine that is installed runs on this processor.
     pub processor_fits: bool,
+    /// Else an ONNX Runtime helps, which can be installed (not in a Flatpak).
+    pub takes_onnx: bool,
     /// (command, on PATH). Missing = problem.
     pub commands: Vec<(&'static str, bool)>,
     /// Tail of the filter-chain log; None = no log file yet.
@@ -259,11 +261,12 @@ pub fn collect() -> Report {
             asset("LADSPA plugin", paths.plugin_so.clone()),
             asset("model file", paths.model_file(&profile.model)),
             AssetFact {
-                spare: paths.fits_processor(),
+                spare: paths.fits_processor() || !crate::controller::takes_onnx(),
                 ..asset("ONNX Runtime", paths.dylib.clone())
             },
         ],
         processor_fits: paths.fits_processor(),
+        takes_onnx: crate::controller::takes_onnx(),
         commands: ["pw-dump", "pw-cli", "pw-metadata", "pw-record", "pw-play"]
             .into_iter()
             .map(|c| (c, on_path(c)))
@@ -818,6 +821,7 @@ pub fn render(r: &Report) -> (String, usize) {
     for a in &r.assets {
         let state = match (a.exists, a.spare) {
             (true, _) => "ok",
+            (false, true) if !r.processor_fits => "not in the Flatpak",
             (false, true) => "not installed, not needed here",
             (false, false) => "MISSING",
         };
@@ -827,10 +831,18 @@ pub fn render(r: &Report) -> (String, usize) {
             format!("  {}: {} ({state})", a.what, a.path),
         );
     }
-    if !r.processor_fits {
+    if !r.processor_fits && r.takes_onnx {
         out.push_str(
             "  this processor lacks AVX2 or FMA: HushMic's native engine can't run on it, \
              ONNX Runtime could\n",
+        );
+    } else if !r.processor_fits {
+        line(
+            &mut out,
+            true,
+            "  this processor lacks AVX2 or FMA, which the Flatpak needs: use another \
+             package of HushMic"
+                .into(),
         );
     }
     for (cmd, found) in &r.commands {
@@ -1471,6 +1483,7 @@ mod tests {
                 spare: false,
             }],
             processor_fits: true,
+            takes_onnx: true,
             commands: vec![("pw-dump", true), ("pw-cli", true)],
             log_tail: Some("[hushmic] chain up\n".into()),
             latency_supported: true,
@@ -2210,6 +2223,18 @@ mod tests {
         assert_eq!(problems, 1, "{text}");
         assert!(text.contains("libonnxruntime.so (MISSING)\n"), "{text}");
         assert!(text.contains("this processor lacks AVX2"), "{text}");
+
+        // the Flatpak has none, and none can be added
+        r.assets.last_mut().unwrap().spare = true;
+        r.takes_onnx = false;
+        let (text, problems) = render(&r);
+        assert_eq!(problems, 1, "{text}");
+        assert!(
+            text.contains("libonnxruntime.so (not in the Flatpak)\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n!!   this processor lacks AVX2"), "{text}");
+        assert!(text.contains("use another package of HushMic\n"), "{text}");
     }
 
     #[test]

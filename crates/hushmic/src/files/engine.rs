@@ -62,7 +62,7 @@ fn native_only(
             }
             false => {
                 "this computer's processor has no AVX2 or no FMA, \
-                 and HushMic cannot clean sound without them"
+                 which the Flatpak needs: use another package of HushMic"
             }
         }
         .into());

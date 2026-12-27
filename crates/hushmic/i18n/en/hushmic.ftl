@@ -328,6 +328,10 @@ live-down-body = HushMic keeps trying. If it doesn’t come back, the diagnostic
 # HushMic's website.
 live-old-pipewire = PipeWire on this system is too old for the Flatpak.
 live-old-pipewire-body = The Flatpak needs PipeWire 0.3.72 or newer, and this system has { $version }. HushMic’s other packages work here.
+# The same for a processor without AVX2 and FMA (names of what newer
+# processors have).
+live-old-processor = This processor is too old for the Flatpak.
+live-old-processor-body = The Flatpak needs a processor with AVX2 and FMA. HushMic’s other packages work here.
 live-other-packages = Other packages
 live-try-again = Try again
 copy-diagnostics = Copy diagnostics
@@ -1216,7 +1220,7 @@ notify-no-tray-title = HushMic is running without a tray icon
 notify-no-tray-body = No system tray was found. Start HushMic again to open its window, or use hushmic status, mode and config in a terminal. On GNOME, the 'AppIndicator and KStatusNotifierItem Support' extension adds a tray.
 
 notify-chain-failed-summary = HushMic could not start the virtual microphone
-# Its text is live-old-pipewire-body.
+# Its text is live-old-pipewire-body or live-old-processor-body.
 notify-old-pipewire-title = HushMic’s Flatpak can’t run on this system
 notify-chain-stuck-summary = HushMic keeps losing the virtual microphone
 notify-chain-stuck-body = Re-creating it keeps failing — is PipeWire running? Run `hushmic --doctor` from a terminal for details.

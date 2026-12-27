@@ -187,11 +187,16 @@ pub(crate) fn check_assets(paths: &Paths, id: &str) -> std::io::Result<()> {
         Some(Lacks::File(p)) => missing("model file", &p),
         Some(Lacks::Processor) => Err(Error::new(
             ErrorKind::Unsupported,
-            format!(
-                "this processor lacks AVX2 or FMA, which HushMic's native engine needs, \
-                 and ONNX Runtime, which does without them, is not installed at {}",
-                paths.dylib.display()
-            ),
+            match takes_onnx() {
+                true => format!(
+                    "this processor lacks AVX2 or FMA, which HushMic's native engine needs, \
+                     and ONNX Runtime, which does without them, is not installed at {}",
+                    paths.dylib.display()
+                ),
+                false => "this processor lacks AVX2 or FMA, which the Flatpak needs: \
+                          use another package of HushMic"
+                    .into(),
+            },
         )),
     }
 }

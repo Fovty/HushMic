@@ -104,9 +104,7 @@ fn files_engine(
 /// Notification summary for enable/watchdog failures ([`fail_body`] has what
 /// to do about them).
 fn fail_summary(controller: &Controller) -> String {
-    if controller.paths().old_processor() {
-        tr!("notify-processor-title-win")
-    } else if controller.old_host().is_some() {
+    if controller.paths().old_processor() || controller.old_host().is_some() {
         tr!("notify-old-pipewire-title")
     } else {
         tr!("notify-chain-failed-summary")
@@ -117,7 +115,7 @@ fn fail_summary(controller: &Controller) -> String {
 /// run at all, that is said in the user's language.
 fn fail_body(controller: &Controller, e: &str) -> String {
     if controller.paths().old_processor() {
-        tr!("notify-processor-body-win")
+        tr!("live-old-processor-body")
     } else if let Some(version) = controller.old_host() {
         tr!("live-old-pipewire-body", version = version)
     } else {

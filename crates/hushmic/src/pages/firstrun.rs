@@ -1461,13 +1461,9 @@ mod tests {
         }
         // no try helps a processor, or a PipeWire too old for the Flatpak
         crate::i18n::pin_english();
-        for (sc, words, button) in [
-            (Scenario::OldProcessor, "can’t run on this processor", None),
-            (
-                Scenario::OldHost,
-                "is too old for the Flatpak",
-                Some("Other packages"),
-            ),
+        for (sc, words) in [
+            (Scenario::OldProcessor, "This processor is too old"),
+            (Scenario::OldHost, "PipeWire on this system is too old"),
         ] {
             for step in [1, 2, 3] {
                 let mut s = state(sc);
@@ -1477,7 +1473,7 @@ mod tests {
                 let said = w.harness.query_by_label_contains(words);
                 assert!(said.is_some(), "{sc:?} step {step}");
                 assert!(!has("Try again"), "{sc:?} step {step}");
-                assert!(button.is_none_or(has), "{sc:?} step {step}");
+                assert!(has("Other packages"), "{sc:?} step {step}");
             }
         }
     }

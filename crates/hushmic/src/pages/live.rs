@@ -1313,9 +1313,9 @@ fn cant_run(s: &AppState) -> Option<Problem> {
     let p = |lead, body, fixes: &[Fix]| Problem::new(Tone::Error, lead, body, fixes);
     let p = match no_engine(s)? {
         NoEngine::Processor => p(
-            tr!("live-processor-win"),
-            tr!("live-processor-body-win"),
-            &[],
+            tr!("live-old-processor"),
+            tr!("live-old-processor-body"),
+            &[Fix::Packages],
         ),
         NoEngine::OldHost => {
             let version = s.pipewire.too_old.clone().unwrap_or_default();
@@ -2312,15 +2312,15 @@ mod tests {
         }
     }
 
-    /// Nothing helps an old processor, so no button is offered.
+    /// No try helps an old processor in the Flatpak: the other packages do.
     #[test]
-    fn an_old_processor_is_said_without_a_button() {
+    fn an_old_processor_is_told_of_the_other_packages() {
         crate::i18n::pin_english();
         let s = state(Scenario::OldProcessor);
         assert_eq!(no_engine(&s), Some(NoEngine::Processor));
         let p = problem(&s, false, None).unwrap();
-        assert_eq!(p.lead, "HushMic can’t run on this processor.");
-        assert!(p.fixes.is_empty());
+        assert_eq!(p.lead, "This processor is too old for the Flatpak.");
+        assert_eq!(p.fixes, [Fix::Packages]);
         assert_eq!(head_copy(&s), "Noise suppression is stopped.");
         // any other failure may pass
         assert_eq!(no_engine(&state(Scenario::NeedsAttention)), None);
@@ -4060,11 +4060,11 @@ mod tests {
         );
         let down = at(Scenario::NeedsAttention, false).unwrap();
         assert_eq!(down.tone, Tone::Error);
-        // no engine for this processor: nothing to press, and off is off
+        // no engine for this processor: the other packages help, and off is off
         let mut s = state(Scenario::OldProcessor);
         let old = problem(&s, true, None).unwrap();
-        assert_eq!(old.lead, "HushMic can’t run on this processor.");
-        assert_eq!((old.tone, old.fixes), (Tone::Error, vec![]));
+        assert_eq!(old.lead, "This processor is too old for the Flatpak.");
+        assert_eq!((old.tone, old.fixes), (Tone::Error, vec![Fix::Packages]));
         assert_eq!(old.notify, Some(crate::notify::Problem::Failure));
         s.mode = Mode::Off;
         assert_eq!(problem(&s, false, None).unwrap().tone, Tone::Info);
