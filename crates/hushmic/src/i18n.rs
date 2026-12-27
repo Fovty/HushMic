@@ -1,20 +1,63 @@
 //! Runtime localization: Fluent catalogs embedded in the binary (no install
 //! paths to manage across packaging formats), language picked from the
 //! desktop environment (LANG/LC_*) at startup, English as the complete
-//! fallback catalog. A `HUSHMIC_LANG` environment variable overrides the
+//! fallback catalog, also where a translation has only just begun
+//! ([`Finished`]). A `HUSHMIC_LANG` environment variable overrides the
 //! desktop's locale (also how the test suites pin English). Diagnostics and
 //! CLI output stay English on purpose — bug reports must be readable
 //! upstream.
 
 use i18n_embed::fluent::{fluent_language_loader, FluentLanguageLoader};
 use i18n_embed::unic_langid::LanguageIdentifier;
-use i18n_embed::DesktopLanguageRequester;
+use i18n_embed::{DesktopLanguageRequester, I18nAssets};
 use rust_embed::RustEmbed;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 #[derive(RustEmbed)]
 #[folder = "i18n/"]
 struct Localizations;
+
+/// The languages the desktop's own may choose from: those that are nearly
+/// done. In the others most of the window would be English, with a word of
+/// the language here and there; it is all in English instead.
+struct Finished;
+
+impl I18nAssets for Finished {
+    fn get_files(&self, path: &str) -> Vec<Cow<'_, [u8]>> {
+        Localizations.get_files(path)
+    }
+
+    fn filenames_iter(&self) -> Box<dyn Iterator<Item = String> + '_> {
+        let all = texts(&catalog("en/hushmic.ftl"));
+        let done = move |path: &String| nearly_done(texts(&catalog(path)), all);
+        Box::new(Localizations.filenames_iter().filter(done))
+    }
+}
+
+/// 80 % of the texts.
+fn nearly_done(texts: usize, all: usize) -> bool {
+    texts * 10 >= all * 8
+}
+
+fn catalog(path: &str) -> String {
+    Localizations::get(path)
+        .map(|f| String::from_utf8_lossy(&f.data).into_owned())
+        .unwrap_or_default()
+}
+
+/// How many of a catalog's texts this system's window, tray and
+/// notifications can show.
+fn texts(catalog: &str) -> usize {
+    let name = |line: &str| Some(line.split_once('=')?.0.trim_end().to_string());
+    let shown = |name: &String| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !name.starts_with("setup-")
+            && (cfg!(windows) || !name.ends_with("-win"))
+    };
+    catalog.lines().filter_map(name).filter(shown).count()
+}
 
 /// `HUSHMIC_LANG` accepts both BCP-47 ("de", "de-DE") and POSIX locale
 /// spellings ("de_DE", "de_DE.UTF-8") — it is the documented knob for
@@ -39,11 +82,16 @@ fn parse_override(raw: &str) -> Option<LanguageIdentifier> {
 
 pub static LOADER: LazyLock<FluentLanguageLoader> = LazyLock::new(|| {
     let loader = fluent_language_loader!();
-    let mut requested: Vec<LanguageIdentifier> = override_language().into_iter().collect();
-    requested.extend(DesktopLanguageRequester::requested_languages());
     // Negotiation failures leave the loader on the embedded English
     // fallback; a missing translation must never take the tray down.
-    let _ = i18n_embed::select(&loader, &Localizations, &requested);
+    let _ = match override_language() {
+        // a translator looks at any of them, however little there is yet
+        Some(l) => i18n_embed::select(&loader, &Localizations, &[l]),
+        None => {
+            let desktop = DesktopLanguageRequester::requested_languages();
+            i18n_embed::select(&loader, &Finished, &desktop)
+        }
+    };
     // Fluent wraps placeables in Unicode isolation marks by default; they
     // surface as visible garbage in tray menus and notifications on some
     // hosts, and would break exact-label lookups in the UI tests.
@@ -91,6 +139,32 @@ mod tests {
             .expect("English catalog embeds");
         loader.set_use_isolating(false);
         assert_eq!(loader.get("tray-quit-hushmic"), "Quit HushMic");
+    }
+
+    #[test]
+    fn a_language_is_offered_once_most_of_it_is_translated() {
+        // a name counts once: not its value's further lines, a comment, a
+        // group's heading, or what this system doesn't show
+        let some = "# a = b\n### Setup = x\none = 1\ntwo-lines =\n    x = y\n    .a = b\n\
+                    setup-next = Next\nlive-gone-win = Gone\n";
+        assert_eq!(texts(some), 2 + cfg!(windows) as usize);
+        assert!(nearly_done(80, 100) && !nearly_done(79, 100));
+
+        let offered = |lang: &str| {
+            let loader = fluent_language_loader!();
+            let chosen = i18n_embed::select(&loader, &Finished, &[lang.parse().unwrap()]);
+            chosen.unwrap()[0].to_string()
+        };
+        assert_eq!(offered("en-GB"), "en");
+        assert_eq!(offered("de-AT"), "de");
+        // whatever the state of the translations is: never less than that
+        let all = texts(&catalog("en/hushmic.ftl"));
+        assert!(all > 500, "{all}");
+        for path in Localizations::iter() {
+            let done = nearly_done(texts(&catalog(&path)), all);
+            let lang = path.split('/').next().unwrap();
+            assert_eq!(offered(lang) == lang, done, "{lang}");
+        }
     }
 
     #[test]
