@@ -1016,7 +1016,7 @@ pub struct DemoCheck {
 }
 
 /// A board state picked on its own plays its replay from the start; the
-/// board's shot is taken this far in (`board-shot.mjs --at 3000`).
+/// board's shot is taken this far in.
 const PRESET_AT: f32 = 0.37;
 
 impl DemoCheck {

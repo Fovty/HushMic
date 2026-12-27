@@ -1,7 +1,6 @@
 //! Board replicas (dev only): app boards' states drawn with the kit at the
-//! boards' geometry (measured with `board-shot.mjs --measure`), as
-//! calibration sheets for widget parity. They are not the pages (pages build
-//! those); parity cases in `scripts/ui-parity/scenes.json` compare them.
+//! boards' geometry, as calibration sheets for widget parity. They are not
+//! the pages (pages build those).
 
 use eframe::egui::{self, pos2, vec2, Context, Painter, Pos2, Rect, Ui};
 
@@ -160,8 +159,8 @@ fn put(
 // ---------------------------------------------------------------- App-Main
 
 /// App-Main, "On · in a call", default and minimum size, drawn with the kit
-/// at the board's geometry (from `board-shot.mjs --measure`). This is a
-/// calibration sheet for the widgets, not the Live page (pages builds that).
+/// at the board's geometry. This is a calibration sheet for the widgets, not
+/// the Live page (pages builds that).
 struct MainReplica {
     view: LiveView,
     on: bool,

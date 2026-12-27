@@ -1,4 +1,4 @@
-//! Screenshots of the window's scenes (dev tool, see scripts/ui-parity/).
+//! Screenshots of the window's scenes (dev tool).
 //!
 //! usage: ui-shot --list
 //!        ui-shot [--software] [--hold SECS] SCENE THEME WxH OUT.png [key=value …]

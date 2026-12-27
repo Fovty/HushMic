@@ -510,8 +510,7 @@ fn a_light_tier_that_does_not_fit_leaves_audible_raw() {
 
 /// Prints the outcome of held overloads (realtime on and off), freezes
 /// (the panic path) and a light tier that does not fit, averaged over
-/// seeded cost noise: the numbers in
-/// docs/superpowers/ladder-rejoin-evaluation.md.
+/// seeded cost noise.
 /// `cargo test -p dpdfnet-ladspa --lib rejoin_sweep -- --ignored --nocapture`
 #[test]
 #[ignore]

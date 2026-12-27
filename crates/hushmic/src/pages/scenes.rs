@@ -1,8 +1,8 @@
-//! The pages as screenshot scenes (`ui-shot`, `scripts/ui-parity/`): every
-//! board state, built from the mock daemon states. Live's picture shows a
-//! synthetic take ([`crate::miccheck::demo`]), the same in every shot;
-//! first run's columns are prefilled from the boards' keyboard clip so a
-//! shot matches the board's same state.
+//! The pages as screenshot scenes (`ui-shot`): every board state, built from
+//! the mock daemon states. Live's picture shows a synthetic take
+//! ([`crate::miccheck::demo`]), the same in every shot; first run's columns
+//! are prefilled from the boards' keyboard clip so a shot matches the board's
+//! same state.
 //!
 //! `page/live state=on-no-app apps=none replay=result cols=200` ·
 //! `page/shortcuts state=keys-not-reported` · `page/settings state=no-tray

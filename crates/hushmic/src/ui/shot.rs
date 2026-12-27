@@ -1,8 +1,7 @@
 //! The screenshot harness: renders any registered scene (a page in a state,
 //! a gallery sheet, a painter frozen at a moment) in a real eframe window
-//! (glow, the app's renderer) and writes PNGs. It runs under Xvfb for the
-//! parity loop (`scripts/ui-parity/`); the scale comes from the X server
-//! (`WINIT_X11_SCALE_FACTOR=2` for 2x).
+//! (glow, the app's renderer) and writes PNGs. It runs under Xvfb; the scale
+//! comes from the X server (`WINIT_X11_SCALE_FACTOR=2` for 2x).
 //!
 //! A scene is deterministic: no wall-clock input, live levels prefilled from
 //! the demo clips, moments frozen with `scrub`. Pages add their scenes to

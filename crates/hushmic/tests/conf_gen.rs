@@ -56,17 +56,16 @@ fn latency_constant_and_rendered_seconds_agree() {
     assert!(on.contains(&format!("\"latency\" = {secs}")), "{on}");
 }
 
-/// The free idle (docs/superpowers/idle-mode-design.md): with nothing
-/// recording from HushMic, PipeWire must not schedule the chain at all.
-/// That rests on the capture stream being passive (its link to the mic
-/// does not make the chain runnable) and on nothing forcing the chain to
-/// run without consumers. Measured on PipeWire 0.3.65, 1.0.5 and 1.6.9:
-/// 0 % CPU idle; a chain without `node.passive` would run whenever the
-/// mic does. Every rendering variant must keep both. The chain's output
-/// and the host's feed are passive too (the daemon links them passively):
-/// a non-passive output kept the mic open on every version measured
-/// (0.3.48 to 1.6.10). The shared link group changes none of it: with an
-/// app recording the mic directly the chain stays idle on 1.0.5 and
+/// The free idle: with nothing recording from HushMic, PipeWire must not
+/// schedule the chain at all. That rests on the capture stream being passive
+/// (its link to the mic does not make the chain runnable) and on nothing
+/// forcing the chain to run without consumers. Measured on PipeWire 0.3.65,
+/// 1.0.5 and 1.6.9: 0 % CPU idle; a chain without `node.passive` would run
+/// whenever the mic does. Every rendering variant must keep both. The
+/// chain's output and the host's feed are passive too (the daemon links them
+/// passively): a non-passive output kept the mic open on every version
+/// measured (0.3.48 to 1.6.10). The shared link group changes none of it:
+/// with an app recording the mic directly the chain stays idle on 1.0.5 and
 /// 1.6.10 and runs on 0.3.48 and 0.3.65, exactly as the single chain did.
 #[test]
 fn every_conf_lets_pipewire_idle_the_chain() {

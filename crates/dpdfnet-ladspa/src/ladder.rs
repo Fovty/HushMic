@@ -4,8 +4,7 @@
 //!
 //! Pure arithmetic over hop counts: no I/O, no clocks, no allocation after
 //! construction. Time is counted in hops (10 ms). Costs are fractions of the
-//! 10 ms budget. The design and every constant below are explained in
-//! `docs/superpowers/specs/2026-09-14-adaptive-engine-design.md`.
+//! 10 ms budget.
 
 /// EWMA window of the live cost, in hops.
 pub const LOAD_WINDOW: f32 = 50.0;
