@@ -146,12 +146,19 @@ pub struct Starts {
 }
 
 impl Ffmpeg {
-    /// [`Starts`]: the file's first second of sound decoded.
-    pub fn starts(&self, path: &Path) -> Option<Starts> {
-        let out = Command::new(self.ffprobe.as_ref()?)
+    /// [`Starts`]: the file's first second of sound decoded. With `delay`
+    /// the first track counts from its encoder's delay on, which newer
+    /// ffmpeg leaves out where the container states it.
+    pub fn starts(&self, path: &Path, delay: bool) -> Option<Starts> {
+        let mut probe = Command::new(self.ffprobe.as_ref()?);
+        probe
             .args(["-v", "error", "-select_streams", "a", "-show_entries"])
             .arg("stream=index:frame=stream_index,best_effort_timestamp_time:format=start_time")
-            .args(["-read_intervals", "%+1", "-of", "default=nw=1"])
+            .args(["-read_intervals", "%+1", "-of", "default=nw=1"]);
+        if delay {
+            probe.args(["-flags2:a:0", "+skip_manual"]);
+        }
+        let out = probe
             .arg(path)
             .stdin(Stdio::null())
             .stderr(Stdio::null())

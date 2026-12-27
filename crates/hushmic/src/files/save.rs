@@ -14,7 +14,7 @@
 //! so on, never over a file that is there.
 
 use super::cache::Cache;
-use super::decode::{Container, DecodeError, Decoder, Info};
+use super::decode::{Container, DecodeError, Decoder, Info, Via};
 use super::ffmpeg::{encoder_for, Counts, Ffmpeg, Sound, Starts};
 use super::mix::Blend;
 use super::resample::Converter;
@@ -362,6 +362,26 @@ fn layout_of(channels: usize) -> String {
     }
 }
 
+/// When the first sample of each sound track plays, as the tracks are read
+/// here. ffprobe answers for ffmpeg's reading; ours (`info`, the track
+/// cleaned: only the first can be ours) keeps the encoder's delay in
+/// Matroska, and begins an MP4 with the silence before a late sound.
+fn starts(ff: &Ffmpeg, path: &Path, info: &Info) -> Option<Starts> {
+    let ours = |c| info.via == Via::Native && info.container == c;
+    let delay = ours(Container::Matroska) && matches!(info.codec.as_str(), "aac" | "mp3");
+    let mut starts = ff.starts(path, delay)?;
+    if ours(Container::Mp4) {
+        let lead = std::fs::File::open(path)
+            .ok()
+            .and_then(|mut f| super::mp4::sound_edit(&mut f, info.rate))
+            .map_or(0, |e| e.lead);
+        if let Some(Some(first)) = starts.sounds.first_mut() {
+            *first -= lead as f64 / f64::from(info.rate.max(1));
+        }
+    }
+    Some(starts)
+}
+
 /// What Save writes for `path`, whose track `tracks.main` decodes as
 /// `info` (without ffmpeg only the first can be: `main` is then 0).
 pub fn plan(path: &Path, info: &Info, ff: Option<&Ffmpeg>, tracks: Tracks) -> Plan {
@@ -424,7 +444,7 @@ pub fn plan(path: &Path, info: &Info, ff: Option<&Ffmpeg>, tracks: Tracks) -> Pl
         .map(|(at, s)| MoreTrack::of(s, at, tracks.all, ff))
         .collect();
     // what is copied (a picture, other tracks, chapters) keeps its time
-    let starts = ff.starts(path);
+    let starts = starts(ff, path, info);
     let writer = |encoder: &str, same| Plan {
         writer: Writer::Ffmpeg {
             encoder: encoder.to_string(),
@@ -806,10 +826,10 @@ fn ffmpeg_args(
     // goes where its track's first sample was and the original stays
     // where it was, so a picture, the tracks copied and the chapters keep
     // their times to the sample
-    let at = |track: usize| -> Option<String> {
-        let st = starts.as_ref()?;
-        let t = st.sounds.get(track).copied().flatten().unwrap_or(st.file);
-        (t != 0.0).then(|| format!("{t:.6}"))
+    let time = |track: usize| -> f64 {
+        starts.as_ref().map_or(0.0, |st| {
+            st.sounds.get(track).copied().flatten().unwrap_or(st.file)
+        })
     };
     let file_at = starts
         .as_ref()
@@ -832,9 +852,6 @@ fn ffmpeg_args(
             layout,
         ],
     );
-    if let Some(t) = at(plan.main) {
-        add(&mut a, &["-itsoffset", &t]);
-    }
     add(&mut a, &["-i", "pipe:0"]);
     // the other cleaned tracks, each an input of its own (by slot)
     let mut input = Vec::with_capacity(more.len());
@@ -843,9 +860,6 @@ fn ffmpeg_args(
         match mixed.get(k).cloned().flatten().filter(|_| t.cleaned()) {
             Some(m) => {
                 let l = t.layout.clone().unwrap_or_else(|| layout_of(m.channels));
-                if let Some(s) = at(t.at) {
-                    add(&mut a, &["-itsoffset", &s]);
-                }
                 add(&mut a, &["-f", "f32le", "-ar", &m.rate.to_string()]);
                 add(&mut a, &[layout_option, &l, "-i"]);
                 a.push(m.file.into_os_string());
@@ -861,6 +875,14 @@ fn ffmpeg_args(
     }
     a.push("-i".into());
     a.push(original.as_os_str().to_owned());
+    if *video {
+        // `file_at` holds while the original's sound is used as well: in an
+        // MPEG-TS ffmpeg counts from the first moment of what is used, and
+        // would move a picture that begins after the sound. So that goes
+        // nowhere.
+        let sound = format!("{o}:a");
+        add(&mut a, &["-map", &sound, "-c", "copy", "-f", "null", "-"]);
+    }
     // the sound tracks in their order: the main one's mix, each other one
     // cleaned, or the original's own
     let total = 1 + more.len();
@@ -927,13 +949,24 @@ fn ffmpeg_args(
         "mp4" | "m4a" | "m4v" | "m4b" | "mov" | "3gp"
     );
     let primed = |e: &str| e == "aac" && !edit_list;
+    // what a cleaned track goes through before its encoder (its time is
+    // set here: from version 8 on ffmpeg takes no -itsoffset for raw sound)
+    let filter = |track: usize, e: &str, rate: u32| -> Vec<OsString> {
+        let mut steps = Vec::new();
+        if primed(e) {
+            steps.push("atrim=start_sample=1024".to_string());
+        }
+        let moved = (time(track) * f64::from(rate)).round() as i64;
+        if moved != 0 {
+            steps.push(format!("asetpts=PTS{moved:+}"));
+        }
+        if steps.is_empty() {
+            return Vec::new();
+        }
+        vec![format!("-filter:a:{track}").into(), steps.join(",").into()]
+    };
     let m = plan.main;
-    if primed(encoder) {
-        add(
-            &mut a,
-            &[&format!("-filter:a:{m}"), "atrim=start_sample=1024"],
-        );
-    }
+    a.extend(filter(m, encoder, rate));
     add(&mut a, &[&format!("-c:a:{m}"), encoder]);
     if let Some(b) = bit_rate {
         add(&mut a, &[&format!("-b:a:{m}"), &b.to_string()]);
@@ -942,14 +975,9 @@ fn ffmpeg_args(
     add(&mut a, &d.iter().map(String::as_str).collect::<Vec<_>>());
     for (k, t) in more.iter().enumerate() {
         let n = t.at;
-        match (&t.encoder, input[k]) {
-            (Some(e), Some(_)) => {
-                if primed(e) {
-                    add(
-                        &mut a,
-                        &[&format!("-filter:a:{n}"), "atrim=start_sample=1024"],
-                    );
-                }
+        match (&t.encoder, mixed.get(k)) {
+            (Some(e), Some(Some(m))) => {
+                a.extend(filter(n, e, m.rate));
                 add(&mut a, &[&format!("-c:a:{n}"), e]);
                 if let Some(b) = t.bit_rate {
                     add(&mut a, &[&format!("-b:a:{n}"), &b.to_string()]);
@@ -1639,7 +1667,8 @@ mod tests {
             .filter(|w| w[0] == "-map")
             .map(|w| w[1].as_str())
             .collect();
-        assert_eq!(maps, ["1:v", "1:a:0", "0:a", "1:a:2", "1:s?"]);
+        assert_eq!(maps, ["1:a", "1:v", "1:a:0", "0:a", "1:a:2", "1:s?"]);
+        assert_eq!(a[at("null") + 1], "-", "the first goes nowhere");
         assert_eq!(a[at("-c:a:1") + 1], "aac");
         assert_eq!(a[at("-b:a:1") + 1], "96000");
         assert_eq!(a[at("-c:a:0") + 1], "copy");
@@ -1671,11 +1700,13 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(offsets, [("0.500000", "pipe:0"), ("-0.021000", "/o.mkv")]);
+        assert_eq!(offsets, [("-0.021000", "/o.mkv")]);
+        let filter = a.iter().find(|x| x.starts_with("atrim")).unwrap();
+        assert_eq!(filter, "atrim=start_sample=1024,asetpts=PTS+24000");
         // in an MP4 the edit list skips the delay: all of it is kept
         plan.ext = "m4a".into();
         let a = ffmpeg_args(&plan, 48_000, "-ch_layout", &[], Path::new("/o.m4a"));
-        assert!(!a.iter().any(|x| x == "-filter:a:1"));
+        assert!(!a.iter().any(|x| x.to_string_lossy().contains("atrim")));
     }
 
     #[test]

@@ -622,9 +622,10 @@ fn a_folder_is_cleaned_file_by_file() {
 }
 
 /// F10: a copy keeps every sample where the original has it, and its
-/// chapters too: AAC in Matroska (whose decoders keep the encoder's delay
-/// in front, the picture at zero), and an MP3 that starts late (its
-/// chapter at 15 s stays at 15 s).
+/// chapters too: AAC in Matroska (its encoder's delay lies before the
+/// picture's first moment), sound that begins after the picture or, as in a
+/// broadcast, before it, and an MP3 that starts late (its chapter at 3 s
+/// stays at 3 s). An encoder may add a moment of silence at the end.
 #[test]
 fn every_sample_and_chapter_keeps_its_time() {
     if !assets() {
@@ -645,28 +646,39 @@ fn every_sample_and_chapter_keeps_its_time() {
             .success();
         assert!(ok, "{args:?}");
     };
-    let tone = "aevalsrc=if(gte(t\\,0.5)\\,0.5*sin(2*PI*440*t)\\,0):d=20:s=48000";
-    run(&[
-        "-f",
-        "lavfi",
-        "-i",
-        tone,
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc=s=64x48:r=25:d=20",
-        "-c:a",
-        "aac",
-        "-c:v",
-        "mpeg4",
-        "talk.mkv",
-    ]);
-    let mut files = vec!["talk.mkv"];
+    let tone = "aevalsrc=if(gte(t\\,0.5)\\,0.5*sin(2*PI*440*t)\\,0):d=4:s=48000";
+    let picture = "testsrc=s=64x48:r=25:d=4";
+    let video = |sound: &str, late: &str, name: &str| {
+        run(&[
+            "-itsoffset",
+            sound,
+            "-f",
+            "lavfi",
+            "-i",
+            tone,
+            "-itsoffset",
+            late,
+            "-f",
+            "lavfi",
+            "-i",
+            picture,
+            "-c:a",
+            "aac",
+            "-c:v",
+            "mpeg4",
+            name,
+        ]);
+    };
+    let mut files = vec!["talk.mkv", "late.mkv", "late.mp4", "early.ts"];
+    video("0", "0", "talk.mkv");
+    video("0.7", "0", "late.mkv");
+    video("0.7", "0", "late.mp4");
+    video("0", "0.7", "early.ts");
     if ff.has_encoder("libmp3lame") {
         std::fs::write(
             dir.join("chapters.txt"),
-            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=15000\ntitle=One\n\
-             [CHAPTER]\nTIMEBASE=1/1000\nSTART=15000\nEND=20000\ntitle=Two\n",
+            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=3000\ntitle=One\n\
+             [CHAPTER]\nTIMEBASE=1/1000\nSTART=3000\nEND=4000\ntitle=Two\n",
         )
         .unwrap();
         run(&[
@@ -690,8 +702,23 @@ fn every_sample_and_chapter_keeps_its_time() {
     args.extend(["--strength", "gentle"]);
     let out = clean(&dir, &args);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    // how many samples it decodes to, and where the tone begins
-    let samples = |f: &str| {
+    let probe = |f: &str, streams: &str, what: &str| {
+        let o = Command::new(ff.ffprobe.as_ref().unwrap())
+            .args(["-v", "error", "-select_streams", streams])
+            .args(["-show_entries", what, "-of", "csv=p=0"])
+            .arg(dir.join(f))
+            .output()
+            .unwrap();
+        text(&o.stdout)
+    };
+    // (an MPEG-TS lists a stream twice)
+    let start = |f: &str, streams: &str| -> Option<f64> {
+        let said = probe(f, streams, "stream=start_time");
+        said.lines().next()?.trim_end_matches(',').parse().ok()
+    };
+    // when the tone begins, when it ends and when the sound does, in
+    // seconds from the picture's first moment (none: the file's zero)
+    let times = |f: &str| {
         let o = Command::new(&ff.ffmpeg)
             .args(["-v", "error", "-i"])
             .arg(dir.join(f))
@@ -705,35 +732,36 @@ fn every_sample_and_chapter_keeps_its_time() {
             .iter()
             .map(|b| f32::from_le_bytes(*b))
             .collect();
-        (x.len(), x.iter().position(|v| v.abs() > 0.05).unwrap())
+        let loud = |v: &f32| v.abs() > 0.05;
+        let start = start(f, "a:0").unwrap() - start(f, "v:0").unwrap_or(0.0);
+        [
+            x.iter().position(loud).unwrap(),
+            x.iter().rposition(loud).unwrap(),
+            x.len(),
+        ]
+        .map(|i| start + i as f64 / 48_000.0)
     };
-    let probe = |f: &str, what: &str| {
-        let o = Command::new(ff.ffprobe.as_ref().unwrap())
-            .args(["-v", "error", "-show_entries", what, "-of", "csv=p=0"])
-            .arg(dir.join(f))
-            .output()
-            .unwrap();
-        text(&o.stdout)
-    };
+    // Matroska counts milliseconds
+    const NEAR: f64 = 0.0015;
     for f in files {
-        let copy = f.replace("talk.", "talk (cleaned).");
-        let (n, at) = samples(f);
-        let (cn, cat) = samples(&copy);
-        assert_eq!(cn, n, "{f}: as many samples");
-        assert!(
-            cat.abs_diff(at) < 16,
-            "{f}: the tone at {at}, in the copy at {cat}"
-        );
-        assert_eq!(
-            probe(&copy, "chapter=start_time"),
-            probe(f, "chapter=start_time"),
-            "{f}"
-        );
-        assert_eq!(
-            probe(&copy, "stream=start_time"),
-            probe(f, "stream=start_time"),
-            "{f}"
-        );
+        let (stem, ext) = f.split_once('.').unwrap();
+        let copy = format!("{stem} (cleaned).{ext}");
+        let (was, is) = (times(f), times(&copy));
+        let said = format!("{f}: {was:.4?}, the copy {is:.4?}");
+        assert!((is[0] - was[0]).abs() < NEAR, "at its place, {said}");
+        assert!(is[1] - is[0] > 3.5 - NEAR, "the whole tone, {said}");
+        // an encoder adds a packet or two at most
+        assert!(is[2] - is[1] < 0.05, "no more than it, {said}");
+        for (streams, what) in [("v", "stream=start_time"), ("a", "chapter=start_time")] {
+            // (ffmpeg begins every MPEG-TS it writes 1.4 s later)
+            if ext != "ts" {
+                assert_eq!(
+                    probe(&copy, streams, what),
+                    probe(f, streams, what),
+                    "{f}: {what}"
+                );
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(dir);
 }
