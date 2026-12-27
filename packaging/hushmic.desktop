@@ -2,9 +2,11 @@
 Type=Application
 Name=HushMic
 Comment=Real-time microphone noise suppression
-# Flag-less: starts the tray AND opens the window (or asks a running
-# instance to open it). Autostart entries use `hushmic --tray` (silent).
+Comment[de]=Rauschunterdrückung in Echtzeit für Ihr Mikrofon
+# Opens the window (a running HushMic's, if there is one). Login uses --tray.
 Exec=hushmic
 Icon=hushmic
 Terminal=false
 Categories=AudioVideo;Audio;
+Keywords=microphone;noise cancellation;denoise;voice;call;meeting;recording;
+Keywords[de]=Mikrofon;Rauschen;Geräusche;Rauschunterdrückung;Noise Cancelling;Stimme;Anruf;Besprechung;Meeting;Aufnahme;
