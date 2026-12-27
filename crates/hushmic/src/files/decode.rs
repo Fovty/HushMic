@@ -633,6 +633,27 @@ impl Drop for Ffmpeg {
     }
 }
 
+/// Whether an Ogg ends with another sound than it begins with (a radio
+/// recording, files joined): symphonia reads only the first. It also lists
+/// the tracks of one by their serial numbers, not in their order.
+fn joined_ogg(path: &Path, tracks: &[symphonia::core::formats::Track]) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let mut end = Vec::new();
+    // the last page: no page is longer than 65,307 bytes
+    let read = File::open(path).and_then(|mut f| {
+        let len = f.metadata()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(1 << 17)))?;
+        f.read_to_end(&mut end)
+    });
+    let last = end.windows(4).rposition(|w| w == b"OggS");
+    let serial = last.and_then(|i| end.get(i + 14..i + 18));
+    read.is_ok()
+        && serial.is_some_and(|s| {
+            let s = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+            !tracks.iter().any(|t| t.id == s)
+        })
+}
+
 fn open_native(path: &Path, container: Container) -> Result<Decoder, DecodeError> {
     open_native_with(path, container, true)
 }
@@ -690,6 +711,7 @@ fn open_native_with(
         .make(&params, &DecoderOptions::default())
         .map_err(|e| DecodeError::Unsupported(format!("{codec}: {e}")))?;
     let track_id = track.id;
+    let joined = container == Container::Ogg && joined_ogg(path, &tracks);
     let time_base = params.time_base;
     let index_needed = time_base.is_some_and(|tb| {
         let r = params.sample_rate.unwrap_or(0) as u64;
@@ -779,7 +801,8 @@ fn open_native_with(
             via: Via::Native,
             full_rate: None,
             tracks: sound.len().max(1),
-            first_track: sound.first().is_some_and(|t| t.id == track_id),
+            first_track: sound.first().is_some_and(|t| t.id == track_id)
+                && (container != Container::Ogg || (sound.len() == 1 && !joined)),
         },
         path: path.to_path_buf(),
         src: Source::Native(Box::new(native)),
