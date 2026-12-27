@@ -34,6 +34,25 @@ modules:
       - -Dsession-managers=[]
       - -Dsndfile=enabled
       - -Dpw-cat=enabled
+      - -Drlimits-install=false
+      - -Daudiotestsrc=disabled
+      - -Dvideotestsrc=disabled
+      - -Dvideoconvert=disabled
+    # unused; HushMic does need the pw-* tools and client.conf
+    cleanup:
+      - /bin/pipewire-*
+      - /bin/spa-*
+      - /lib/pipewire-0.3/libpipewire-module-netjack2-*
+      - /lib/pipewire-0.3/libpipewire-module-protocol-pulse.so
+      - /lib/pipewire-0.3/libpipewire-module-rtp-*
+      - /lib/pipewire-0.3/libpipewire-module-vban-*
+      - /lib/spa-0.2/libspa.so
+      - /share/locale
+      - /share/pipewire/client.conf.avail
+      - /share/pipewire/filter-chain*
+      - /share/pipewire/jack.conf
+      - /share/pipewire/minimal.conf
+      - /share/pipewire/pipewire*
     sources:
       - type: git
         url: https://gitlab.freedesktop.org/pipewire/pipewire.git
