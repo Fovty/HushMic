@@ -10,6 +10,7 @@ use crate::ui::text::{self, TextBlock};
 /// The project's pages the window links to.
 pub mod url {
     pub const WEBSITE: &str = "https://hushmic.org";
+    pub const PACKAGES: &str = "https://hushmic.org/#install";
     pub const ISSUES: &str = "https://github.com/Fovty/hushmic/issues";
     pub const TROUBLESHOOTING: &str =
         "https://github.com/Fovty/hushmic/blob/main/docs/troubleshooting.md";

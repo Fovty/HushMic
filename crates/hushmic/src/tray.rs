@@ -1344,6 +1344,7 @@ mod tests {
             (Scenario::Reconnecting, Some(TrayNotice::Reconnecting)),
             (Scenario::NeedsAttention, Some(TrayNotice::Attention)),
             (Scenario::OldProcessor, Some(TrayNotice::Attention)),
+            (Scenario::OldHost, Some(TrayNotice::Attention)),
             (Scenario::PipewireUnreachable, Some(TrayNotice::Attention)),
             (
                 Scenario::MicUnplugged,

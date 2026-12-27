@@ -101,21 +101,27 @@ fn files_engine(
     }
 }
 
-/// Notification summary for enable/watchdog failures (the body carries the
-/// actionable enable() error).
-fn fail_summary() -> String {
-    match Paths::resolve().fits_processor() {
-        true => tr!("notify-chain-failed-summary"),
-        false => tr!("notify-processor-title-win"),
+/// Notification summary for enable/watchdog failures ([`fail_body`] has what
+/// to do about them).
+fn fail_summary(controller: &Controller) -> String {
+    if !controller.paths().fits_processor() {
+        tr!("notify-processor-title-win")
+    } else if controller.old_host().is_some() {
+        tr!("notify-old-pipewire-title")
+    } else {
+        tr!("notify-chain-failed-summary")
     }
 }
 
-/// Its body: the enable() error, which says what helps. (Nothing does for
-/// an old processor: that is said in the user's language.)
-fn fail_body(e: &str) -> String {
-    match Paths::resolve().fits_processor() {
-        true => e.to_string(),
-        false => tr!("notify-processor-body-win"),
+/// Its body: the enable() error, which says what helps. Where HushMic can't
+/// run at all, that is said in the user's language.
+fn fail_body(controller: &Controller, e: &str) -> String {
+    if !controller.paths().fits_processor() {
+        tr!("notify-processor-body-win")
+    } else if let Some(version) = controller.old_host() {
+        tr!("live-old-pipewire-body", version = version)
+    } else {
+        e.to_string()
     }
 }
 
@@ -1233,8 +1239,8 @@ fn apply_config(
             notify::send_problem(
                 notify::Problem::Failure,
                 "dialog-error",
-                &fail_summary(),
-                &fail_body(e),
+                &fail_summary(controller),
+                &fail_body(controller, e),
             );
         }
         errors.push(format!("the microphone could not restart: {e}"));
@@ -1689,6 +1695,7 @@ fn app_state(
         tray: tray_host(handle),
         pipewire_reachable: w.pw_failures < 2,
         live_capture: None,
+        old_host: controller.old_host(),
         ui: &w.ui,
         desktop: w.desktop,
         fault: (!controller.paths().fits_processor()).then_some(&Fault::Processor),
@@ -2721,8 +2728,8 @@ fn main() {
                     notify::send_problem(
                         notify::Problem::Failure,
                         "dialog-error",
-                        &fail_summary(),
-                        &fail_body(&e.to_string()),
+                        &fail_summary(&controller),
+                        &fail_body(&controller, &e.to_string()),
                     );
                 }
             }
@@ -4028,8 +4035,8 @@ fn main() {
                         notify::send_problem(
                             notify::Problem::Failure,
                             "dialog-error",
-                            &fail_summary(),
-                            &fail_body(e),
+                            &fail_summary(&controller),
+                            &fail_body(&controller, e),
                         );
                     }
                 } else if !cfg.enabled {
@@ -4679,8 +4686,8 @@ fn main() {
                                     notify::send_problem(
                                         notify::Problem::Failure,
                                         "dialog-error",
-                                        &fail_summary(),
-                                        &fail_body(&e.to_string()),
+                                        &fail_summary(&controller),
+                                        &fail_body(&controller, &e.to_string()),
                                     );
                                 }
                                 false
@@ -4856,8 +4863,8 @@ fn main() {
                                     notify::send_problem(
                                         notify::Problem::Failure,
                                         "dialog-error",
-                                        &fail_summary(),
-                                        &fail_body(&e.to_string()),
+                                        &fail_summary(&controller),
+                                        &fail_body(&controller, &e.to_string()),
                                     );
                                 }
                             }
@@ -5035,8 +5042,8 @@ fn main() {
                                         notify::send_problem(
                                             notify::Problem::Failure,
                                             "dialog-error",
-                                            &fail_summary(),
-                                            &fail_body(&e.to_string()),
+                                            &fail_summary(&controller),
+                                            &fail_body(&controller, &e.to_string()),
                                         );
                                     }
                                 }
@@ -5108,8 +5115,8 @@ fn main() {
                                 notify::send_problem(
                                     notify::Problem::Failure,
                                     "dialog-error",
-                                    &fail_summary(),
-                                    &fail_body(&e),
+                                    &fail_summary(&controller),
+                                    &fail_body(&controller, &e),
                                 );
                             }
                         }

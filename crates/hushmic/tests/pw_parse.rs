@@ -2,7 +2,7 @@ use hushmic::pipewire;
 use hushmic::pipewire::{
     chain_pins_quantum, merge_dump_batches, parse_core_version, parse_metadata_number,
     parse_metadata_value, parse_node_id, parse_pwdump_nodes, pw_version_at_least,
-    resolve_effective_mic,
+    resolve_effective_mic, too_old_for_flatpak,
 };
 
 /// A trimmed `pw-dump` array: a Device (not a Node), our virtual source, a real
@@ -168,6 +168,16 @@ fn pw_version_parse_and_compare() {
 }
 
 #[test]
+fn the_flatpak_needs_a_newer_pipewire_than_debian_12_has() {
+    for old in ["0.3.48", "0.3.65", "0.3.71"] {
+        assert!(too_old_for_flatpak(old), "{old}");
+    }
+    for fits in ["0.3.72", "1.0.5", "1.6.12"] {
+        assert!(!too_old_for_flatpak(fits), "{fits}");
+    }
+}
+
+#[test]
 fn node_id_resolves_name_to_numeric_target() {
     // pw-record --target needs a NUMERIC id on old pw-cat; resolve by node.name.
     assert_eq!(parse_node_id(PWDUMP, "hushmic_source"), Some(39));
@@ -227,6 +237,16 @@ fn extracts_the_daemon_version_from_the_core_object() {
     // and the parsed triple feeds the same comparator the probe uses
     assert!(!pw_version_at_least("0.3.48", (0, 3, 64)));
     assert!(pw_version_at_least("1.6.2", (0, 3, 64)));
+    // a Flatpak's pw-dump 1.6 on Debian 12: no info of the core, only of
+    // the modules the daemon loaded
+    let sandboxed = r#"[
+      { "id": 0, "type": "PipeWire:Interface:Core", "version": 3,
+        "props": { "core.name": "pipewire-0", "object.serial": 0 } },
+      { "id": 1, "type": "PipeWire:Interface:Module",
+        "info": { "name": "libpipewire-module-rt",
+                  "props": { "module.version": "0.3.65", "object.id": 1 } } }
+    ]"#;
+    assert_eq!(parse_core_version(sandboxed).as_deref(), Some("0.3.65"));
     // garbage/missing core: unknown, caller stays optimistic
     assert_eq!(parse_core_version("[]"), None);
     assert_eq!(parse_core_version("not json"), None);

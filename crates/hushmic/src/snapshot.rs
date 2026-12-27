@@ -201,6 +201,7 @@ pub struct Facts<'a> {
     pub tray: TrayHost,
     pub pipewire_reachable: bool,
     pub live_capture: Option<bool>,
+    pub old_host: Option<&'a str>,
     pub ui: &'a UiState,
     /// What the desktop said about its look (the settings portal).
     pub desktop: Look,
@@ -410,6 +411,7 @@ pub fn build(f: &Facts) -> AppState {
         pipewire: PipeWireState {
             reachable: f.pipewire_reachable,
             live_capture: f.live_capture,
+            too_old: f.old_host.map(str::to_string),
         },
         ui: f.ui.clone(),
         desktop: desktop_look(cfg, f.desktop),
@@ -639,6 +641,7 @@ mod tests {
             tray: TrayHost::Registered,
             pipewire_reachable: true,
             live_capture: Some(true),
+            old_host: None,
             ui,
             desktop: Look::default(),
             fault: None,

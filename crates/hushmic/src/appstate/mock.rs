@@ -40,6 +40,8 @@ pub enum Scenario {
     /// HushMic without ONNX Runtime (the Flatpak) on a processor without
     /// AVX2: no engine runs.
     OldProcessor,
+    /// The Flatpak on a system with a PipeWire too old for it.
+    OldHost,
     /// Not on the board: the watchdog is bringing the node back.
     Reconnecting,
     // App-Shortcuts ("Keys set" is every scenario above)
@@ -60,7 +62,7 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 27] = [
+    pub const ALL: [Scenario; 28] = [
         Scenario::OnInCall,
         Scenario::OnNoApp,
         Scenario::MicSilent,
@@ -77,6 +79,7 @@ impl Scenario {
         Scenario::Off,
         Scenario::NeedsAttention,
         Scenario::OldProcessor,
+        Scenario::OldHost,
         Scenario::Reconnecting,
         Scenario::ShortcutsNotSetUp,
         Scenario::KeysNotReported,
@@ -109,6 +112,7 @@ impl Scenario {
             Scenario::Off => "off",
             Scenario::NeedsAttention => "needs-attention",
             Scenario::OldProcessor => "old-processor",
+            Scenario::OldHost => "old-host",
             Scenario::Reconnecting => "reconnecting",
             Scenario::ShortcutsNotSetUp => "shortcuts-not-set-up",
             Scenario::KeysNotReported => "keys-not-reported",
@@ -257,6 +261,7 @@ fn base() -> AppState {
         pipewire: PipeWireState {
             reachable: true,
             live_capture: Some(true),
+            too_old: None,
         },
         ui: UiState {
             page: Page::Live,
@@ -576,6 +581,13 @@ pub fn state(sc: Scenario) -> AppState {
             s.engine.error = Some("this processor lacks AVX2 or FMA".into());
             s.engine.fault = Some(Fault::Processor);
             s.engine.native_only = true;
+            s.apps.using.clear();
+        }
+        Scenario::OldHost => {
+            s.engine.phase = Phase::Down;
+            s.engine.tier = None;
+            s.engine.error = Some("this system has PipeWire 0.3.65".into());
+            s.pipewire.too_old = Some("0.3.65".into());
             s.apps.using.clear();
         }
         Scenario::Reconnecting => {

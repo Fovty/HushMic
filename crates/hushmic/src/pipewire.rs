@@ -2118,23 +2118,35 @@ pub fn description_of<'a>(sources: &'a [Source], name: &str) -> Option<&'a str> 
 ///
 /// What must be versioned here is the HOST side (its session manager
 /// interprets the key). Outside a sandbox `pipewire --version` is the host;
-/// inside a Flatpak that binary is the BUNDLED daemon — always modern, even
-/// against an old host session — so there the version comes from the daemon's
-/// own Core object in a `pw-dump` snapshot instead.
+/// a Flatpak does not start on one that old ([`old_host`]).
 pub fn supports_target_object() -> bool {
     if crate::sandbox::is_flatpak() {
-        return match pw_dump_within(CALL_BUDGET)
-            .as_deref()
-            .and_then(parse_core_version)
-        {
-            Some(v) => pw_version_at_least(&v, (0, 3, 64)),
-            None => true, // probe failed -> same optimistic default as below
-        };
+        return true;
     }
     match Command::new("pipewire").arg("--version").output() {
         Ok(o) => pw_version_at_least(&String::from_utf8_lossy(&o.stdout), (0, 3, 64)),
         Err(_) => true,
     }
+}
+
+/// The oldest PipeWire on the system that the one in the Flatpak works with.
+/// With a server before it the Flatpak's nodes appear and stay silent: such a
+/// server tells the rate in another field, and names a link only after the
+/// link's buffers.
+const FLATPAK_NEEDS: (u32, u32, u32) = (0, 3, 72);
+
+/// In a Flatpak: the PipeWire of this system, when it is too old for the one
+/// HushMic brings along. The other packages run the system's own.
+pub fn old_host() -> Option<String> {
+    if !crate::sandbox::is_flatpak() {
+        return None;
+    }
+    let version = parse_core_version(&pw_dump_within(CALL_BUDGET)?)?;
+    too_old_for_flatpak(&version).then_some(version)
+}
+
+pub fn too_old_for_flatpak(version: &str) -> bool {
+    !pw_version_at_least(version, FLATPAK_NEEDS)
 }
 
 /// The WirePlumber on this system, (major, minor, micro), from
@@ -2246,23 +2258,20 @@ pub fn chain_reported_latency() -> Option<u32> {
 }
 
 /// The HOST daemon's version from a `pw-dump` snapshot: the
-/// `PipeWire:Interface:Core` object's `info.version`. This is the daemon
-/// being talked to, regardless of which pw-* binaries do the talking. Pure.
+/// `PipeWire:Interface:Core` object's `info.version`, or that of the
+/// modules it loaded (a Flatpak's newer `pw-dump` gets no `info` of a
+/// 0.3.65 daemon). This is the daemon being talked to, regardless of which
+/// pw-* binaries do the talking. Pure.
 pub fn parse_core_version(stdout: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(stdout).ok()?;
-    for o in v.as_array()? {
-        if o.get("type").and_then(|t| t.as_str()) != Some("PipeWire:Interface:Core") {
-            continue;
-        }
-        if let Some(ver) = o
-            .get("info")
-            .and_then(|i| i.get("version"))
-            .and_then(|s| s.as_str())
-        {
-            return Some(ver.to_string());
-        }
-    }
-    None
+    let of = |kind: &str, at: &str| {
+        v.as_array()?
+            .iter()
+            .filter(|o| o.get("type").and_then(|t| t.as_str()) == Some(kind))
+            .find_map(|o| Some(o.pointer(at)?.as_str()?.to_string()))
+    };
+    of("PipeWire:Interface:Core", "/info/version")
+        .or_else(|| of("PipeWire:Interface:Module", "/info/props/module.version"))
 }
 
 /// Parse the first `X.Y.Z` version triple out of `pipewire --version` output

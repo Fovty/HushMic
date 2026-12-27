@@ -23,6 +23,8 @@ pub struct Report {
     pub install_type: String,
     /// None = pw-dump/daemon unreachable (problem).
     pub pw_version: Option<String>,
+    /// A Flatpak, and that version is too old for it (problem).
+    pub pw_too_old: bool,
     pub pw_target_object: bool,
     pub config_path: String,
     pub enabled: bool,
@@ -206,6 +208,9 @@ pub fn collect() -> Report {
         Ok(None)
     );
     let backend = crate::shortcuts::detect_backend(std::time::Duration::ZERO);
+    let pw_version = dump
+        .as_deref()
+        .and_then(crate::pipewire::parse_core_version);
     Report {
         version: env!("CARGO_PKG_VERSION").into(),
         install_type: install_type(
@@ -213,9 +218,10 @@ pub fn collect() -> Report {
             crate::sandbox::is_flatpak(),
             prefix.as_ref().and_then(|p| p.to_str()),
         ),
-        pw_version: dump
-            .as_deref()
-            .and_then(crate::pipewire::parse_core_version),
+        pw_too_old: pw_version.as_deref().is_some_and(|v| {
+            crate::sandbox::is_flatpak() && crate::pipewire::too_old_for_flatpak(v)
+        }),
+        pw_version,
         pw_target_object: crate::pipewire::supports_target_object(),
         config_path: crate::config::Config::path().display().to_string(),
         enabled: cfg.enabled,
@@ -373,6 +379,14 @@ pub fn render(r: &Report) -> (String, usize) {
     line(&mut out, false, format!("version: {}", r.version));
     line(&mut out, false, format!("install: {}", r.install_type));
     match &r.pw_version {
+        Some(v) if r.pw_too_old => line(
+            &mut out,
+            true,
+            format!(
+                "pipewire: {v}, too old for the Flatpak, which needs 0.3.72 or newer: use \
+                 another package of HushMic"
+            ),
+        ),
         Some(v) => line(
             &mut out,
             false,
@@ -1426,6 +1440,7 @@ mod tests {
             version: "0.3.0".into(),
             install_type: "prefix install (/usr/local)".into(),
             pw_version: Some("1.2.0".into()),
+            pw_too_old: false,
             pw_target_object: true,
             config_path: "/home/u/.config/hushmic/config.toml".into(),
             enabled: true,
@@ -2195,6 +2210,18 @@ mod tests {
         assert_eq!(problems, 1, "{text}");
         assert!(text.contains("libonnxruntime.so (MISSING)\n"), "{text}");
         assert!(text.contains("this processor lacks AVX2"), "{text}");
+    }
+
+    #[test]
+    fn a_pipewire_too_old_for_the_flatpak_is_a_problem() {
+        let mut r = healthy();
+        r.pw_version = Some("0.3.65".into());
+        assert_eq!(render(&r).1, 0);
+        r.pw_too_old = true;
+        let (text, problems) = render(&r);
+        assert_eq!(problems, 1, "{text}");
+        let line = text.lines().find(|l| l.contains("pipewire: ")).unwrap();
+        assert!(line.starts_with("!!") && line.contains("0.3.65, too old for the Flatpak"));
     }
 
     #[test]

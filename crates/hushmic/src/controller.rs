@@ -1191,6 +1191,8 @@ pub fn spawn_chain(paths: &Paths, spec: &SpawnSpec) -> std::io::Result<SpawnedCh
 /// system default source so it can be restored on teardown.
 pub struct Controller {
     paths: Paths,
+    /// See [`Controller::old_host`].
+    old_host: Option<String>,
     child: Option<Child>,
     prior_default: Option<String>,
     /// The device a chain that follows the default captures from, as the
@@ -1353,6 +1355,7 @@ impl Controller {
     pub fn new(paths: Paths) -> Self {
         Controller {
             paths,
+            old_host: None,
             child: None,
             prior_default: None,
             in_use: None,
@@ -1847,6 +1850,12 @@ impl Controller {
         &self.paths
     }
 
+    /// The PipeWire here that the last enable() found too old for the
+    /// Flatpak ([`pipewire::old_host`]).
+    pub fn old_host(&self) -> Option<&str> {
+        self.old_host.as_deref()
+    }
+
     /// True only if a spawned child is still alive (reaps it on exit).
     pub fn is_running(&mut self) -> bool {
         match self.child.as_mut() {
@@ -1940,6 +1949,16 @@ impl Controller {
         let (eff_model, eff_attn) = (profile.model.clone(), profile.attn_limit);
         let eff_gate = profile.gate_db();
 
+        self.old_host = pipewire::old_host();
+        if let Some(v) = &self.old_host {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!(
+                    "this system has PipeWire {v}, and the Flatpak needs 0.3.72 or newer: \
+                     use another package of HushMic"
+                ),
+            ));
+        }
         // The model checked is the EFFECTIVE one — the profile the conf will
         // actually name.
         check_assets(&self.paths, &eff_model)?;

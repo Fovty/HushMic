@@ -35,6 +35,8 @@ pub fn stopped(s: &AppState) -> bool {
 pub enum NoEngine {
     /// Not on this computer's processor.
     Processor,
+    /// Flatpak: not with this system's PipeWire.
+    OldHost,
 }
 
 pub fn no_engine(s: &AppState) -> Option<NoEngine> {
@@ -43,7 +45,7 @@ pub fn no_engine(s: &AppState) -> Option<NoEngine> {
     }
     match &s.engine.fault {
         Some(Fault::Processor) => Some(NoEngine::Processor),
-        None => None,
+        None => s.pipewire.too_old.is_some().then_some(NoEngine::OldHost),
     }
 }
 
@@ -109,6 +111,7 @@ mod tests {
             (Scenario::PipewireUnreachable, "Stopped", MarkState::Error),
             (Scenario::NeedsAttention, "Stopped", MarkState::Error),
             (Scenario::OldProcessor, "Stopped", MarkState::Error),
+            (Scenario::OldHost, "Stopped", MarkState::Error),
             (Scenario::Off, "Off", MarkState::Off),
         ];
         for (sc, word, mark) in cases {

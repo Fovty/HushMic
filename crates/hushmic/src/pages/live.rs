@@ -792,6 +792,7 @@ impl LivePage {
                     Fix::Diagnostics => cx.diag.start(),
                     Fix::ChooseMic => self.open_mic_list(&ctx),
                     Fix::AlwaysLight => cx.send(Action::SetModel(Model::Light)),
+                    Fix::Packages => util::open_url(util::url::PACKAGES),
                 }
             }
         }
@@ -832,6 +833,7 @@ fn notice_plan(
             Fix::Diagnostics => cx.diag.label(),
             Fix::ChooseMic => tr!("live-mic-choose"),
             Fix::AlwaysLight => tr!("live-always-light"),
+            Fix::Packages => tr!("live-other-packages"),
         };
         let lw = text::width(ctx, &label, Type::LINK).ceil().min(tw);
         if lx > 0.0 && lx + lw > tw {
@@ -1255,6 +1257,8 @@ enum Fix {
     Diagnostics,
     ChooseMic,
     AlwaysLight,
+    /// The other packages of HushMic, on its website.
+    Packages,
 }
 
 /// The page's one problem: its words (a lead in medium ink that runs into
@@ -1304,12 +1308,22 @@ impl Problem {
     }
 }
 
-/// No engine here can run, and nothing helps.
-fn runs_nowhere(s: &AppState) -> Option<Problem> {
-    let (lead, body) = match no_engine(s)? {
-        NoEngine::Processor => (tr!("live-processor-win"), tr!("live-processor-body-win")),
+/// HushMic can't run on this computer, and no try helps.
+fn cant_run(s: &AppState) -> Option<Problem> {
+    let p = |lead, body, fixes: &[Fix]| Problem::new(Tone::Error, lead, body, fixes);
+    let p = match no_engine(s)? {
+        NoEngine::Processor => p(
+            tr!("live-processor-win"),
+            tr!("live-processor-body-win"),
+            &[],
+        ),
+        NoEngine::OldHost => {
+            let version = s.pipewire.too_old.clone().unwrap_or_default();
+            let body = tr!("live-old-pipewire-body", version = version);
+            p(tr!("live-old-pipewire"), body, &[Fix::Packages])
+        }
     };
-    Some(Problem::new(Tone::Error, lead, body, &[]).told(crate::notify::Problem::Failure))
+    Some(p.told(crate::notify::Problem::Failure))
 }
 
 /// The page's one problem, the most important first: HushMic
@@ -1320,7 +1334,7 @@ fn runs_nowhere(s: &AppState) -> Option<Problem> {
 fn problem(s: &AppState, silent: bool, level: Option<&LevelShow>) -> Option<Problem> {
     use crate::notify::Problem as N;
     use Fix::*;
-    if let Some(p) = runs_nowhere(s) {
+    if let Some(p) = cant_run(s) {
         return Some(p);
     }
     let mic = mic_name(s);
@@ -1893,7 +1907,7 @@ pub fn picture_name(s: &AppState) -> String {
 
 /// HushMic can't work: the attention block's title and body (first run).
 fn attention_words(s: &AppState) -> (String, String) {
-    if let Some(p) = runs_nowhere(s) {
+    if let Some(p) = cant_run(s) {
         (p.lead, p.body)
     } else if !s.pipewire.reachable {
         (tr!("live-pipewire-title"), tr!("live-pipewire-body"))
@@ -1911,13 +1925,13 @@ pub(super) fn attention(ui: &mut Ui, cx: &mut Cx<'_>, x: f32, y: f32, w: f32) ->
 }
 
 /// The laid-out attention block: the title, body, Try again and Copy
-/// diagnostics, the troubleshooting guide. Only the words where nothing
-/// helps ([`runs_nowhere`]).
+/// diagnostics, the troubleshooting guide. Where no try helps
+/// ([`cant_run`]), the words, and what does help.
 struct Attention {
     w: f32,
-    helps: bool,
     title: Option<TextBlock>,
     body: TextBlock,
+    cant_run: Option<Vec<Fix>>,
     try_label: String,
     diag_label: String,
     buttons_wrap: bool,
@@ -1936,9 +1950,9 @@ impl Attention {
         let buttons_wrap = try_w + 8.0 + diag_w > w;
         Attention {
             w,
-            helps: no_engine(cx.state).is_none(),
             title,
             body,
+            cant_run: cant_run(cx.state).map(|p| p.fixes),
             try_label,
             diag_label,
             buttons_wrap,
@@ -1951,7 +1965,17 @@ impl Attention {
             y = text_at(ui, title, pos2(x, y)).bottom() + 14.0;
         }
         y = text_at(ui, self.body, pos2(x, y)).bottom();
-        if !self.helps {
+        if let Some(fixes) = self.cant_run {
+            if fixes.contains(&Fix::Packages) {
+                y += 14.0 + 4.0;
+                let label = tr!("live-other-packages");
+                let b = Button::primary(&label);
+                let at = rect(x, y, b.width(&ctx), 40.0);
+                if util::put(ui, at, "takeover-packages", b).clicked() {
+                    util::open_url(util::url::PACKAGES);
+                }
+                y += 40.0;
+            }
             return y;
         }
         y += 14.0 + 4.0;
@@ -2181,6 +2205,7 @@ mod tests {
             ("pipewire", state(Scenario::PipewireUnreachable), None, true),
             ("stopped", state(Scenario::NeedsAttention), None, true),
             ("processor", state(Scenario::OldProcessor), None, true),
+            ("old-host", state(Scenario::OldHost), None, true),
             ("flapping", with(|s| s.engine.flapping = true), None, true),
             ("off", state(Scenario::Off), None, false),
             ("starting", state(Scenario::Starting), None, false),
@@ -4043,6 +4068,14 @@ mod tests {
         assert_eq!(old.notify, Some(crate::notify::Problem::Failure));
         s.mode = Mode::Off;
         assert_eq!(problem(&s, false, None).unwrap().tone, Tone::Info);
+        // a PipeWire too old for the Flatpak: the other packages help
+        let old = problem(&state(Scenario::OldHost), true, None).unwrap();
+        assert_eq!(
+            old.lead,
+            "PipeWire on this system is too old for the Flatpak."
+        );
+        assert!(old.body.contains("this system has 0.3.65."), "{}", old.body);
+        assert_eq!((old.tone, old.fixes), (Tone::Error, vec![Fix::Packages]));
         // a silent microphone outranks the step-down and Bypass
         let mut s = state(Scenario::LightForNow);
         let silent = problem(&s, true, None).unwrap();
@@ -4275,6 +4308,7 @@ mod tests {
                 state(Scenario::PipewireUnreachable),
                 state(Scenario::NeedsAttention),
                 state(Scenario::OldProcessor),
+                state(Scenario::OldHost),
                 state(Scenario::Off),
             ] {
                 let w = testing::window(s.clone(), Page::Live, size);

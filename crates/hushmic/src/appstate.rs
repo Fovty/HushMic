@@ -665,6 +665,10 @@ pub struct PipeWireState {
     /// PipeWire can stream a capture to a pipe (old PipeWire cannot: no
     /// live level in first run). None = not known yet.
     pub live_capture: Option<bool>,
+    /// This system's version, too old for the PipeWire that a Flatpak
+    /// brings along.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_old: Option<String>,
 }
 
 impl Default for PipeWireState {
@@ -672,6 +676,7 @@ impl Default for PipeWireState {
         PipeWireState {
             reachable: true,
             live_capture: None,
+            too_old: None,
         }
     }
 }

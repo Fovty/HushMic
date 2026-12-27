@@ -1459,20 +1459,26 @@ mod tests {
                 assert!(w.link.sent().contains(&Action::Retry), "{sc:?} step {step}");
             }
         }
-        // no try helps a processor
+        // no try helps a processor, or a PipeWire too old for the Flatpak
         crate::i18n::pin_english();
-        for step in [1, 2, 3] {
-            let mut s = state(Scenario::OldProcessor);
-            s.ui.first_run_step = Some(step);
-            let w = testing::window(s, Page::FirstRun, egui::vec2(960.0, 900.0));
-            let said = w
-                .harness
-                .query_by_label_contains("can’t run on this processor");
-            assert!(said.is_some(), "step {step}");
-            assert!(
-                w.harness.query_by_label("Try again").is_none(),
-                "step {step}"
-            );
+        for (sc, words, button) in [
+            (Scenario::OldProcessor, "can’t run on this processor", None),
+            (
+                Scenario::OldHost,
+                "is too old for the Flatpak",
+                Some("Other packages"),
+            ),
+        ] {
+            for step in [1, 2, 3] {
+                let mut s = state(sc);
+                s.ui.first_run_step = Some(step);
+                let w = testing::window(s, Page::FirstRun, egui::vec2(960.0, 900.0));
+                let has = |label: &str| w.harness.query_by_label(label).is_some();
+                let said = w.harness.query_by_label_contains(words);
+                assert!(said.is_some(), "{sc:?} step {step}");
+                assert!(!has("Try again"), "{sc:?} step {step}");
+                assert!(button.is_none_or(has), "{sc:?} step {step}");
+            }
         }
     }
 
