@@ -125,6 +125,23 @@ pub fn pin_english() {
     LazyLock::force(&LOADER);
 }
 
+/// A number with one decimal, as the window's language writes it: "0.3",
+/// "0,3".
+pub fn one_decimal(x: f64) -> String {
+    use i18n_embed::LanguageLoader;
+    decimal(x, LOADER.current_language().language.as_str())
+}
+
+/// Of the languages there are, only English has a point there.
+fn decimal(x: f64, language: &str) -> String {
+    let x = format!("{x:.1}");
+    if language == "en" {
+        x
+    } else {
+        x.replace('.', ",")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +182,12 @@ mod tests {
             let lang = path.split('/').next().unwrap();
             assert_eq!(offered(lang) == lang, done, "{lang}");
         }
+    }
+
+    #[test]
+    fn a_decimal_has_the_languages_own_mark() {
+        assert_eq!(decimal(0.31, "en"), "0.3");
+        assert_eq!(decimal(12.0, "de"), "12,0");
     }
 
     #[test]

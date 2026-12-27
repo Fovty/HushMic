@@ -1447,7 +1447,7 @@ fn attention(r: &Row, a: &Reason) -> (String, String, String) {
         ),
         Reason::Cache { bytes: Some(b) } => {
             // GB with one decimal, at least 0.1
-            let gb = format!("{:.1}", (*b as f64 / 1e9).max(0.1));
+            let gb = crate::i18n::one_decimal((*b as f64 / 1e9).max(0.1));
             (
                 tr!("files-title-cache", gb = gb.clone()),
                 tr!("files-help-cache"),
