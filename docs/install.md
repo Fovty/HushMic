@@ -4,14 +4,16 @@ The [README](../README.md#install) has the install commands. This page covers th
 
 ## Debian and Ubuntu
 
-Double-clicking the downloaded `.deb` opens it in the software center on most desktops. If the installer window does nothing (on Kubuntu it can sit there), use the two commands from the README instead. apt may end with a line starting `N: Download is performed unsandboxed as root`; that is harmless, the package is installed.
+The commands in the README add HushMic's apt repository, so new versions come with your system's other updates. If you installed a downloaded `.deb` before, run them too; your settings stay. To get nothing from there any more, remove the file they add: `sudo rm /etc/apt/sources.list.d/hushmic.sources`.
+
+Or download [hushmic_amd64.deb](https://github.com/Fovty/hushmic/releases/latest/download/hushmic_amd64.deb) and install every new version yourself. Double-clicking it opens it in the software center on most desktops. If the installer window does nothing (on Kubuntu it can sit there), run `sudo apt install ./hushmic_amd64.deb` in the folder it is in. apt may end with a line starting `N: Download is performed unsandboxed as root`; that is harmless, the package is installed.
 
 ## Ubuntu 22.04
 
-Stock 22.04 still ships `pipewire-media-session`, and apt refuses the deb with a conflict against `wireplumber`. Install both in one command; the trailing minus removes the old session manager:
+Stock 22.04, and Mint 21 with it, still ships `pipewire-media-session`, and apt refuses HushMic with a conflict against `wireplumber`. Install both in one command; the trailing minus removes the old session manager:
 
 ```bash
-sudo apt install ./hushmic_amd64.deb wireplumber pipewire-media-session-
+sudo apt install hushmic wireplumber pipewire-media-session-
 ```
 
 The desktop keeps PulseAudio as its sound server after that. Switch your session to PipeWire, as yourself (not with sudo), then log out and back in:
@@ -85,7 +87,7 @@ A plain `cargo build` opens Opus recordings (Ogg, WebM, MKV) only through `ffmpe
 
 ## Upgrading
 
-Install the new package or AppImage over the old one, or run the install script again. The config in `~/.config/hushmic` is kept. If the systemd unit is enabled, restart it afterwards: `systemctl --user restart hushmic.service`.
+From the apt repository, the AUR or COPR, a new version comes with your system's updates. Otherwise install the new package or AppImage over the old one, or run the install script again. HushMic can keep running: it stays the old version until you start it again. The config in `~/.config/hushmic` is kept. If the systemd unit is enabled, restart it afterwards: `systemctl --user restart hushmic.service`.
 
 What HushMic generates and nobody edits (the two PipeWire configs it runs, the note of your previous default microphone, the filter-chain log) lives in `~/.local/state/hushmic` (`$XDG_STATE_HOME`). Versions before 1.0 wrote the configs into `~/.config/hushmic`; the first start moves them.
 

@@ -59,9 +59,9 @@ curl -fsSL https://raw.githubusercontent.com/Fovty/hushmic/main/scripts/install.
 Or use a package:
 
 ```bash
-# Debian, Ubuntu
-curl -fsSLO https://github.com/Fovty/hushmic/releases/latest/download/hushmic_amd64.deb
-sudo apt install ./hushmic_amd64.deb
+# Debian, Ubuntu, Mint
+sudo wget -NP /etc/apt/sources.list.d https://apt.hushmic.org/hushmic.sources
+sudo apt update && sudo apt install hushmic
 
 # Arch (AUR)
 yay -S hushmic-bin
