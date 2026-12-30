@@ -68,10 +68,13 @@ yay -S hushmic-bin
 
 # Fedora (COPR)
 sudo dnf copr enable fovty/hushmic && sudo dnf install hushmic
+
+# Flathub
+flatpak install flathub io.github.fovty.HushMic
 ```
 
 <details>
-<summary>NixOS, AppImage, Flatpak, from source</summary>
+<summary>NixOS, AppImage, from source</summary>
 
 ```bash
 # NixOS (flake, builds from source)
@@ -88,7 +91,7 @@ git clone https://github.com/Fovty/hushmic && cd hushmic
 
 </details>
 
-Ubuntu 22.04, Flatpak, custom prefixes, upgrading and uninstalling: [docs/install.md](docs/install.md).
+Ubuntu 22.04, custom prefixes, upgrading and uninstalling: [docs/install.md](docs/install.md).
 
 Then start HushMic from your application menu and choose **HushMic** as the microphone in your app; the first start walks you through it. More in [docs/usage.md](docs/usage.md), and in [docs/troubleshooting.md](docs/troubleshooting.md) when something is off.
 

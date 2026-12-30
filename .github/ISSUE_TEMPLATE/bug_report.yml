@@ -29,7 +29,7 @@ body:
         - Fedora COPR
         - NixOS flake
         - AppImage
-        - Flatpak (built from the manifest)
+        - Flatpak (Flathub)
         - Built from source
         - Other
     validations:

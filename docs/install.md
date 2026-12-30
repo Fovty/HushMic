@@ -70,7 +70,11 @@ Keep the file at a stable path before turning on autostart or generating a syste
 
 ## Flatpak
 
-There is no Flathub listing yet. [packaging/flatpak/README.md](../packaging/flatpak/README.md) explains how to build and install the manifest with `flatpak-builder`. The host needs PipeWire 0.3.72 or newer (Debian 12 and Ubuntu 22.04 have an older one; the other packages work there) and an Intel or AMD processor with AVX2 and FMA (most since 2015): the Flatpak has only the native engine, not ONNX Runtime. It is for x86-64 only: that engine is C and assembly for it, and there is no ARM version yet. Do not run a native install and the Flatpak at the same time; both would create `hushmic_source`.
+```bash
+flatpak install flathub io.github.fovty.HushMic
+```
+
+It needs PipeWire 0.3.72 or newer (not Debian 12 or Ubuntu 22.04) and a processor with AVX2 and FMA. Don't run it beside another install of HushMic.
 
 ## Building from source
 
@@ -87,7 +91,7 @@ A plain `cargo build` opens Opus recordings (Ogg, WebM, MKV) only through `ffmpe
 
 ## Upgrading
 
-From the apt repository, the AUR or COPR, a new version comes with your system's updates. Otherwise install the new package or AppImage over the old one, or run the install script again. HushMic can keep running: it stays the old version until you start it again. The config in `~/.config/hushmic` is kept. If the systemd unit is enabled, restart it afterwards: `systemctl --user restart hushmic.service`.
+From the apt repository, the AUR, COPR or Flathub, a new version comes with your system's updates. Otherwise install the new package or AppImage over the old one, or run the install script again. HushMic can keep running: it stays the old version until you start it again. The config in `~/.config/hushmic` is kept. If the systemd unit is enabled, restart it afterwards: `systemctl --user restart hushmic.service`.
 
 What HushMic generates and nobody edits (the two PipeWire configs it runs, the note of your previous default microphone, the filter-chain log) lives in `~/.local/state/hushmic` (`$XDG_STATE_HOME`). Versions before 1.0 wrote the configs into `~/.config/hushmic`; the first start moves them.
 
