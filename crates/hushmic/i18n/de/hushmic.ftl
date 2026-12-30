@@ -28,6 +28,7 @@ tray-status-cleaning = { $count ->
    *[other] { $count } Dateien werden bereinigt…
 }
 tray-open = HushMic öffnen
+tray-update = HushMic { $version } herunterladen
 tray-mode-suppress = Rauschunterdrückung
 tray-mode-bypass = Rauschunterdrückung aus
 tray-mode-mute = Stumm
@@ -51,6 +52,9 @@ rail-speakers = Lautsprecher
 rail-files = Dateien
 rail-settings = Einstellungen
 rail-more = Mehr
+rail-update = { $version } laden
+update-out = HushMic { $version } ist da
+update-download = Herunterladen
 rail-turn-off = HushMic ausschalten
 rail-quit = HushMic beenden
 rail-turn-off-about-tray = HushMic bleibt im Infobereich
@@ -137,6 +141,7 @@ live-pic-live-unfiltered = Die Rauschunterdrückung ist vorübergehend pausiert:
 live-pic-live-muted = Stumm: Ihr Mikrofon live, Apps hören nichts.
 live-pic-starting = HushMic startet.
 live-pic-off = HushMic ist aus.
+live-pic-stopped = HushMic bekommt keinen Ton von Ihrem Mikrofon.
 live-pic-mic = Mikrofon: { $mic }
 live-app-none = Gerade keine App
 live-app-anon = Eine App
@@ -331,8 +336,6 @@ files-title-engine-files = Ein Teil von HushMic fehlt oder ist beschädigt.
 files-help-engine-files = Es wurde nichts geschrieben. Installieren Sie HushMic neu und versuchen Sie es noch einmal.
 files-title-processor-win = HushMic läuft auf diesem Prozessor nicht.
 files-help-processor-win = Das Modell von HushMic braucht die Befehlssätze AVX2 und FMA.
-files-title-engine-files-win = Ein Teil von HushMic fehlt oder ist beschädigt.
-files-help-engine-files-win = Es wurde nichts geschrieben. Installieren Sie HushMic neu und versuchen Sie es noch einmal.
 files-title-stopped = Die Bereinigung ist vor dem Ende abgebrochen.
 files-help-stopped = Es wurde nichts geschrieben. Versuchen Sie es noch einmal.
 files-help-stopped-again = Sie ist wieder abgebrochen. Starten Sie HushMic neu und versuchen Sie es dann noch einmal.
@@ -422,6 +425,8 @@ files-track = Tonspur { $n }
 files-track-titled = Tonspur { $n } · { $title }
 files-track-change = Die Tonspur, die bereinigt wird
 files-tracks-dropped = Nur die erste von { $count } Tonspuren bleibt erhalten. Installieren Sie ffmpeg, um alle zu behalten.
+files-sound-only = Von diesem Video wird nur der Ton gespeichert, nicht das Bild. Installieren Sie ffmpeg, um das Bild zu behalten.
+files-sound-only-tracks = Gespeichert wird nur die erste von { $count } Tonspuren, ohne das Bild. Installieren Sie ffmpeg, um alles zu behalten.
 files-saving = Wird gespeichert
 files-percent = { $n }{"\u2009"}%
 files-about-minutes = etwa{"\u00A0"}{ $n }{"\u00A0"}min
@@ -503,6 +508,7 @@ sc-mute-note = „Stumm“ gilt nur für das HushMic-Mikrofon. Apps, die Ihr Mik
 set-title = Einstellungen
 set-general = Allgemein
 set-autostart = HushMic beim Anmelden starten
+set-updates = Über neue Versionen informieren
 set-notifications = Benachrichtigungen
 set-notifications-cap = Wenn Sie etwas tun müssen und wenn Ihr Mikrofon wieder da ist.
 set-apps = Apps
@@ -567,9 +573,12 @@ set-terminal = HushMic im Terminal nutzen
 set-headless = Ohne Fenster ausführen
 set-about = Info
 set-version = Version { $version } · Rauschunterdrückung in Echtzeit für Linux
+set-up-to-date = Aktuell
+set-whats-new = Neu in { $version }
 set-website = Website
 set-report = Problem melden
 set-licenses = Lizenzen
+set-support = Unterstützen
 set-credits = Modell: DPDFNet · Schriften: Geist und Geist Mono (SIL Open Font License) · Symbole: Lucide (ISC) · Übersetzt auf Weblate
 set-licenses-title = Lizenzen
 set-licenses-close = Schließen
@@ -615,73 +624,36 @@ fr-apps-sub = Öffnen Sie in Zoom, Google Meet, Teams oder einer anderen App die
 fr-apps-example = Zoom · Audio
 fr-apps-example-cap = In Zoom sieht das so aus.
 fr-apps-example-name = In Zoom sieht das so aus: Mikrofon, HushMic.
-fr-apps-default-cap = Schalten Sie das ein, wenn Sie nicht sicher sind. Zoom, Meet und Teams nutzen HushMic dann automatisch.
+fr-apps-default-cap = Im Zweifel einschalten: Zoom, Meet und Teams nutzen HushMic dann automatisch.
 fr-apps-waiting = Wartet, bis eine App HushMic nutzt…
 fr-apps-using = { $app } nutzt HushMic.
 fr-apps-using-anon = Eine App nutzt HushMic.
 
 ## Windows: what only Windows has, and what the texts above get wrong there
 
-way-usb-win = HushMic-Mikrofon (empfohlen)
-way-cable-win = VB-CABLE
-way-cable-missing-win = VB-CABLE ist nicht installiert.
-way-cable-missing-body-win = Dieses virtuelle Kabel bringt Ihre Stimme zu Ihren Apps. Laden Sie es herunter, entpacken Sie es und führen Sie VBCABLE_Setup_x64 als Administrator aus. HushMic macht dann von selbst weiter. Der Neustart, den das Setup verlangt, kann warten.
-way-cable-get-win = VB-CABLE herunterladen
-way-cable-bundled-body-win = Dieses virtuelle Kabel bringt Ihre Stimme zu Ihren Apps. Wählen Sie „Ja“, wenn Windows Sie um Erlaubnis bittet. HushMic macht dann von selbst weiter.
-way-cable-install-win = VB-CABLE installieren
-way-cable-old-win = VB-CABLE { $version } ist zu alt.
-way-cable-old-body-win = Versionen vor 3.5.2.0 haben eine Sicherheitslücke. Laden Sie die neue herunter, entpacken Sie sie und führen Sie VBCABLE_Setup_x64 als Administrator aus.
-way-cable-get-new-win = Neue Version herunterladen
-way-cable-old-bundled-body-win = Versionen vor 3.5.2.0 haben eine Sicherheitslücke. HushMic hat eine neuere mitgebracht.
-way-cable-install-new-win = Neue Version installieren
-way-cable-off-win = VB-CABLE ist in Windows deaktiviert.
-way-cable-off-body-win = HushMic kann es aktivieren. Hilft das nicht, aktivieren Sie „VB-Audio Virtual Cable“ im Geräte-Manager.
-way-cable-switch-on-win = VB-CABLE aktivieren
-way-cable-taken-win = { $app } nutzt VB-CABLE exklusiv.
-way-cable-taken-anon-win = Eine andere App nutzt VB-CABLE exklusiv.
-way-cable-taken-body-win = Schließen Sie die App oder wählen Sie dort eine andere Ausgabe. HushMic macht dann von selbst weiter.
-way-cable-shared-win = { $app } spielt auch Ton über VB-CABLE ab.
-way-cable-shared-anon-win = Eine andere App spielt auch Ton über VB-CABLE ab.
-way-cable-shared-body-win = Wenn Sie Ihren Bildschirm mit Ton teilen, ist Ihre Stimme auch darüber zu hören, selbst wenn Sie im Anruf stumm sind.
-way-cable-refused-win = Windows gibt HushMic keinen exklusiven Zugriff auf VB-CABLE.
-way-cable-refused-body-win = Wenn Sie Ihren Bildschirm mit Ton teilen, ist Ihre Stimme auch darüber zu hören, selbst wenn Sie im Anruf stumm sind. Um das zu ändern, öffnen Sie in Windows Einstellungen › System › Sound › Weitere Soundeinstellungen › CABLE Input › Eigenschaften › Erweitert und schalten Sie „Anwendungen haben alleinige Kontrolle über das Gerät“ ein.
-way-usb-missing-win = Das HushMic-Mikrofon ist noch nicht installiert.
-way-usb-missing-body-win = Wählen Sie „Ja“, wenn Windows Sie um Erlaubnis bittet. HushMic macht dann von selbst weiter.
-way-usb-install-win = Mikrofon installieren
-way-usb-old-win = Der Treiber des HushMic-Mikrofons ist zu alt.
-way-usb-old-body-win = Ein anderes Programm hat ihn mitgebracht (usbip-win2 { $version }). Aktualisieren Sie dieses Programm oder nutzen Sie VB-CABLE.
-way-usb-new-win = Der Treiber des HushMic-Mikrofons ist zu neu für diese Version von HushMic.
-way-usb-new-body-win = Ein anderes Programm hat ihn mitgebracht (usbip-win2 { $version }). Suchen Sie nach einer neuen Version von HushMic oder nutzen Sie stattdessen VB-CABLE.
-way-use-cable-win = VB-CABLE nutzen
-way-usb-off-win = Der Treiber des HushMic-Mikrofons ist in Windows deaktiviert.
-way-usb-off-body-win = Aktivieren Sie „USBip 3.X Emulated Host Controller“ im Geräte-Manager.
-way-usb-mic-off-win = Das HushMic-Mikrofon ist in Windows deaktiviert.
-way-usb-mic-off-body-win = Öffnen Sie „Mikrofon (HushMic)“ in den Soundeinstellungen und wählen Sie „Zulassen“.
+way-missing-win = Das HushMic-Mikrofon ist noch nicht installiert.
+way-missing-body-win = Wählen Sie „Ja“, wenn Windows Sie um Erlaubnis bittet. HushMic macht dann von selbst weiter.
+way-install-win = Mikrofon installieren
+way-old-win = Der Treiber des HushMic-Mikrofons ist zu alt.
+way-old-body-win = Ein anderes Programm hat ihn mitgebracht (usbip-win2 { $version }). Aktualisieren Sie dieses Programm.
+way-new-win = Der Treiber des HushMic-Mikrofons ist zu neu für diese Version von HushMic.
+way-new-body-win = Ein anderes Programm hat ihn mitgebracht (usbip-win2 { $version }). Suchen Sie nach einer neuen Version von HushMic.
+way-mic-off-win = Das HushMic-Mikrofon ist in Windows deaktiviert.
+way-mic-off-body-win = Öffnen Sie „Mikrofon (HushMic)“ in den Soundeinstellungen und wählen Sie „Zulassen“.
 way-sound-settings-win = Soundeinstellungen öffnen
-way-cable-stuck-win = Windows kann VB-CABLE nicht starten.
-way-usb-stuck-win = Windows kann den Treiber des HushMic-Mikrofons nicht starten.
-way-stuck-body-win = Starten Sie Windows neu. Hilft das nicht, installieren Sie den Treiber neu. Der Geräte-Manager meldet Code{"\u00A0"}{ $problem }.
-way-cable-setup-win = VB-CABLE wird installiert…
-way-usb-setup-win = Das HushMic-Mikrofon wird installiert…
+way-setup-win = Das HushMic-Mikrofon wird installiert…
 way-setup-body-win = Wählen Sie „Ja“, wenn Windows Sie um Erlaubnis bittet. HushMic macht dann von selbst weiter.
-way-cable-removal-win = VB-CABLE wird entfernt…
-way-usb-removal-win = Das HushMic-Mikrofon wird entfernt…
+way-removal-win = Das HushMic-Mikrofon wird entfernt…
 way-removal-body-win = Wählen Sie „Ja“, wenn Windows Sie um Erlaubnis bittet.
 way-restart-win = Starten Sie Windows neu, um den Vorgang abzuschließen.
-way-restart-cable-body-win = VB-CABLE geht erst danach.
-way-restart-usb-body-win = Vor dem Neustart geht das HushMic-Mikrofon nicht.
+way-restart-body-win = Vor dem Neustart geht das HushMic-Mikrofon nicht.
 way-declined-body-win = Windows hat keine Erlaubnis bekommen. Versuchen Sie es noch einmal und wählen Sie „Ja“.
-way-cable-wrong-body-win = Die Dateien tragen nicht die Signatur des Herstellers. Deshalb hat HushMic sie nicht ausgeführt. Laden Sie VB-CABLE beim Hersteller herunter.
-way-usb-wrong-body-win = Die Dateien tragen nicht die Signatur des Herstellers. Deshalb hat HushMic sie nicht installiert. Laden Sie HushMic neu herunter und installieren Sie es.
+way-failed-body-win = Das Setup hat nicht funktioniert. Starten Sie Windows neu und versuchen Sie es dann noch einmal.
+way-wrong-body-win = Die Dateien des Treibers fehlen oder sind beschädigt. Laden Sie HushMic neu herunter und installieren Sie es.
 way-get-hushmic-win = HushMic herunterladen
-way-setup-failed-body-win = Das Setup ist fertig, aber das Gerät ist nicht da. Starten Sie Windows neu und versuchen Sie es dann noch einmal.
-way-setup-failed-old-body-win = Das Setup ist fertig, aber die alte Version ist noch da. Starten Sie Windows neu und versuchen Sie es dann noch einmal.
-way-setup-failed-stuck-body-win = Das Setup ist fertig, aber es hat nicht geholfen. Starten Sie Windows neu und versuchen Sie es dann noch einmal.
-way-cable-broken-win = HushMic kann keinen Ton über VB-CABLE abspielen.
-way-usb-broken-win = Das HushMic-Mikrofon startet nicht.
+way-broken-win = Das HushMic-Mikrofon startet nicht.
 way-broken-body-win = HushMic versucht es weiter. Die Diagnose zeigt, woran{"\u00A0"}es{"\u00A0"}liegt.
 live-title-unheard-win = Ihre Apps hören HushMic nicht.
-live-pic-stopped-win = HushMic bekommt keinen Ton von Ihrem Mikrofon.
 live-sound-gone-win = HushMic erreicht den Audiodienst von Windows nicht.
 live-sound-gone-body-win = Es macht von selbst weiter, sobald der Dienst wieder läuft. Dauert das lange, starten Sie Windows neu.
 mic-st-sound-gone-win = Abspielen geht wieder, sobald der Audiodienst von Windows zurück ist.
@@ -702,25 +674,16 @@ live-mic-none-body-win = Schließen Sie eines an. HushMic macht dann von selbst 
 live-mic-failed-win = HushMic kann { $mic } nicht nutzen.
 live-mic-failed-body-win = Ziehen Sie es ab und schließen Sie es wieder an, oder wählen Sie ein anderes Mikrofon.
 quit-ask-body-win = { $count ->
-    [one] Die App hört dann nichts von Ihnen, bis HushMic wieder läuft.
-   *[other] Die Apps hören dann nichts von Ihnen, bis HushMic wieder läuft.
-}
-off-ask-body-win = { $count ->
-    [one] Die App hört dann nichts von Ihnen, bis HushMic wieder eingeschaltet ist.
-   *[other] Die Apps hören dann nichts von Ihnen, bis HushMic wieder eingeschaltet ist.
-}
-quit-ask-usb-body-win = { $count ->
     [one] Beim Beenden verschwindet das HushMic-Mikrofon. Die App hört dann nichts oder ein anderes Mikrofon, mit allen Geräuschen.
    *[other] Beim Beenden verschwindet das HushMic-Mikrofon. Die Apps hören dann nichts oder ein anderes Mikrofon, mit allen Geräuschen.
 }
-off-ask-usb-body-win = { $count ->
+off-ask-body-win = { $count ->
     [one] Beim Ausschalten verschwindet das HushMic-Mikrofon. Die App hört dann nichts oder ein anderes Mikrofon, mit allen Geräuschen.
    *[other] Beim Ausschalten verschwindet das HushMic-Mikrofon. Die Apps hören dann nichts oder ein anderes Mikrofon, mit allen Geräuschen.
 }
 fr-mic-input-win = Der Audioeingang Ihres Computers
-fr-apps-sub-win = Öffnen Sie in Zoom, Google Meet, Teams oder einer anderen App die Audioeinstellungen und wählen Sie „{ $device }“ als Mikrofon.
+fr-apps-sub-win = Öffnen Sie in Discord, Zoom, Teams oder einer anderen App die Audioeinstellungen und wählen Sie „{ $device }“ als Mikrofon.
 fr-apps-example-name-win = In Zoom sieht das so aus: Mikrofon, { $device }.
-fr-apps-waiting-cable-win = Wartet auf VB-CABLE…
 sc-key-win = { $key ->
     [Ctrl] Strg
     [Shift] Umschalt
@@ -793,28 +756,10 @@ sc-types-win = { $keys } schreibt auf Ihrer Tastatur { $char }. Wählen Sie ande
 sc-unknown-win = Diese Taste kann HushMic nicht nutzen. Wählen Sie eine andere.
 sc-no-hold-win = Die Pause-Taste lässt sich nicht gedrückt halten. Wählen Sie eine andere.
 sc-admin-note-win = Ist ein Fenster im Vordergrund, das als Administrator läuft, erkennt HushMic nur Tasten mit Strg, Alt oder der Windows-Taste. Das Loslassen erkennt es dort nicht: Push-to-Talk geht nicht, und bei Push-to-Mute bleiben Sie stumm, bis Sie die Taste noch einmal drücken.
-sc-mute-note-win = „Stumm“ gilt nur für { $device }. Apps, die Ihr Mikrofon direkt nutzen, hören Ihre Stimme.
 set-autostart-win = HushMic beim Anmelden starten
 set-autostart-blocked-win = Windows verhindert den Autostart von HushMic.
 set-autostart-blocked-body-win = Schalten Sie HushMic unter Einstellungen › Apps › Autostart ein.
 set-autostart-open-win = Autostart-Einstellungen öffnen
-set-way-win = Mikrofon für Ihre Apps
-set-way-cap-win = Wählen Sie in Ihren Apps „{ $device }“ als Mikrofon.
-set-way-usb-cap-win = Ihre Apps sehen ein Mikrofon namens HushMic.
-set-way-usb-how-win = Installation mit einem Klick.
-set-way-cable-cap-win = Falls das HushMic-Mikrofon auf Ihrem PC nicht funktioniert.
-set-way-cable-how-win = Installation von Hand.
-way-st-ready-win = Installiert
-way-st-missing-win = Nicht installiert
-way-st-setup-win = Wird installiert…
-way-st-removal-win = Wird entfernt…
-way-st-restart-win = Neustart nötig
-way-st-old-win = Zu alt
-way-st-new-win = Zu neu
-way-st-off-win = Deaktiviert
-way-st-stuck-win = Startet nicht
-set-cable-shared-win = VB-CABLE für den Ton anderer Apps offen lassen
-set-cable-shared-cap-win = Für Musik oder ein Soundboard, das auch VB-CABLE nutzt. Ihre Stimme kommt dann etwas später an. Wenn Sie Ihren Bildschirm mit Ton teilen, ist sie auch darüber zu hören, selbst wenn Sie im Anruf stumm sind.
 set-raw-win = Mikrofon ohne die Effekte von Windows nutzen
 set-raw-cap-win = Treiber können Ihre Stimme verändern, bevor HushMic sie hört. Schalten Sie das ein, wenn sie dünn klingt oder Wörter fehlen. Gilt für das gerade genutzte Mikrofon.
 set-mic-sound-raw-win = { $sound } · Ohne Effekte
@@ -826,7 +771,6 @@ files-sound-only-win = Von diesem Video wird nur der Ton gespeichert, nicht das 
 files-sound-only-tracks-win = Gespeichert wird nur die erste von { $count } Tonspuren, ohne das Bild. Um alles zu behalten, installieren Sie ffmpeg (winget install Gyan.FFmpeg) und fügen Sie die Datei noch einmal hinzu.
 files-tracks-dropped-win = Nur die erste von { $count } Tonspuren bleibt erhalten. Um alle zu behalten, installieren Sie ffmpeg (winget install Gyan.FFmpeg) und fügen Sie die Datei noch einmal hinzu.
 set-version-win = Version { $version } · Rauschunterdrückung in Echtzeit für Windows (Beta)
-set-credits-cable-win = VB-CABLE is a donationware, all participations are welcome. The origin of VB-CABLE : www.vb-cable.com.
 set-credits-usbip-win = Treiber des HushMic-Mikrofons: usbip-win2 (BSD 2-Clause)
 notify-closed-body-win = Sie öffnen es wieder über den Infobereich oder das Startmenü.
 notify-closed-body-tray-win = Sie öffnen es wieder über den Infobereich.
@@ -861,6 +805,7 @@ notify-speakers-failed-summary = HushMic konnte HushMic Speakers nicht starten
 notify-speakers-failed-body = Der Start schlägt immer wieder fehl. `hushmic --doctor` zeigt mehr.
 notify-speakers-running-again-summary = HushMic Speakers läuft wieder
 notify-speakers-running-again-body = Was Sie hören, wird wieder bereinigt.
+notify-update-body = Sie haben { $version }.
 notify-direct-off-summary = HushMic ist aus
 notify-direct-quit-summary = HushMic ist beendet
 notify-direct-body = { $count ->
@@ -888,6 +833,8 @@ notify-shortcuts-body = HushMic kann die Tastenkürzel auf diesem Desktop nicht 
 notify-closed-summary = HushMic läuft weiter
 notify-closed-body = Sie öffnen es wieder über den Infobereich oder Ihr App-Menü.
 notify-settings-unsaved-summary = HushMic konnte Ihre Einstellungen nicht speichern
+notify-settings-unread-title = HushMic konnte Ihre Einstellungen nicht lesen
+notify-settings-unread-body = Alle Einstellungen stehen wieder auf den Standardwerten, auch Ihre Tastenkürzel. Die alten liegen in der Datei config.toml.bad.
 notify-files-ready = { $count ->
     [one] 1 Aufnahme ist fertig.
    *[other] { $count } Aufnahmen sind fertig.
@@ -935,11 +882,9 @@ setup-in-use = Ein anderes Programm benutzt Dateien von HushMic. Schließen Sie 
 setup-blocked = HushMic ist installiert, aber Windows hat es nicht starten lassen. Vielleicht hat es ein Virenscanner oder eine Regel auf diesem PC blockiert.
 setup-remove-settings = Auch meine Einstellungen löschen
 setup-remove-usb = Auch den Treiber des HushMic-Mikrofons entfernen
-setup-remove-cable = Auch VB-CABLE entfernen
-setup-remove-rights = Windows fragt nach, bevor ein Treiber entfernt wird.
-setup-drivers-stay = Die Treiber, die HushMic installiert hat, bleiben auf diesem PC: hushmic.exe fehlt oder ist gesperrt, und nur damit lassen sie sich entfernen. Installieren Sie dafür zuerst HushMic noch einmal.
+setup-remove-rights = Windows fragt nach, bevor der Treiber entfernt wird.
+setup-driver-stays = Der Treiber des HushMic-Mikrofons bleibt auf diesem PC: hushmic.exe fehlt oder ist gesperrt, und nur damit lässt er sich entfernen. Installieren Sie dafür zuerst HushMic noch einmal.
 setup-usb-stays = Der Treiber des HushMic-Mikrofons wurde nicht entfernt. Noch einmal versuchen? Mit „Nein“ bleibt er auf diesem PC.
-setup-cable-stays = VB-CABLE wurde nicht entfernt. Noch einmal versuchen? Mit „Nein“ bleibt es auf diesem PC.
 
 ## The last 10 seconds
 
@@ -957,14 +902,7 @@ miccheck-level-silent = Kein Ton
 ## Windows: the desktop notifications
 
 notify-some-app-win = Eine andere App
-notify-settings-unread-title-win = HushMic konnte Ihre Einstellungen nicht lesen
-notify-settings-unread-body-win = Alle Einstellungen stehen wieder auf den Standardwerten, auch Ihre Tastenkürzel. Die alten liegen in der Datei config.toml.bad.
 notify-unheard-title-win = Ihre Apps hören HushMic nicht
-notify-cable-missing-body-win = VB-CABLE ist nicht installiert. Öffnen Sie HushMic, um es einzurichten.
-notify-cable-old-body-win = VB-CABLE { $version } ist zu alt. Öffnen Sie HushMic, um die neue Version zu bekommen.
-notify-cable-off-body-win = VB-CABLE ist in Windows deaktiviert. Öffnen Sie HushMic, um es zu aktivieren.
-notify-cable-stuck-body-win = Windows kann VB-CABLE nicht starten. Öffnen Sie HushMic, dort steht, was hilft.
-notify-cable-taken-body-win = { $app } nutzt VB-CABLE exklusiv. HushMic macht weiter, sobald es wieder frei ist.
 notify-restart-body-win = Starten Sie Windows neu, um den Vorgang abzuschließen.
 notify-usb-missing-body-win = Das HushMic-Mikrofon ist nicht installiert. Öffnen Sie HushMic, um es zu installieren.
 notify-usb-unfit-body-win = HushMic kann den Treiber seines Mikrofons nicht nutzen. Öffnen Sie HushMic, dort steht, was hilft.
@@ -983,29 +921,17 @@ notify-sound-gone-body-win = Es macht von selbst weiter, sobald der Dienst wiede
 notify-processor-title-win = HushMic läuft auf diesem Prozessor nicht
 notify-processor-body-win = Das Modell von HushMic braucht die Befehlssätze AVX2 und FMA.
 notify-engine-failed-title-win = Die HushMic-Engine startet nicht
-notify-engine-failed-body-win = Solange sie nicht läuft, hören Ihre Apps nichts von Ihnen. Vielleicht hilft es, HushMic neu zu installieren.
 notify-crashing-title-win = Der Ton von HushMic bricht immer wieder ab
 notify-crashing-body-win = HushMic hat ihn jedes Mal neu gestartet. Bleibt es dabei, öffnen Sie HushMic und kopieren Sie die Diagnose.
 notify-running-again-body-win = Ihre Stimme kommt wieder bei Ihren Apps an.
 notify-running-again-muted-body-win = Sie sind weiterhin stumm.
-notify-off-body-win = { $count ->
-    [one] { $apps } hört nichts von Ihnen, bis HushMic wieder eingeschaltet ist.
-   *[other] { $apps } hören nichts von Ihnen, bis HushMic wieder eingeschaltet ist.
-}
-notify-quit-body-win = { $count ->
-    [one] { $apps } hört nichts von Ihnen, bis HushMic wieder läuft.
-   *[other] { $apps } hören nichts von Ihnen, bis HushMic wieder läuft.
-}
 notify-unplugged-body-win = { $count ->
     [one] Das HushMic-Mikrofon ist nicht mehr da. { $apps } hört jetzt nichts oder ein anderes Mikrofon, mit allen Geräuschen.
    *[other] Das HushMic-Mikrofon ist nicht mehr da. { $apps } hören jetzt nichts oder ein anderes Mikrofon, mit allen Geräuschen.
 }
+notify-mic-switched-body-win = HushMic bereinigt jetzt { $new } (vorher { $old }).
 notify-moved-title-win = Wählen Sie in Ihren Apps „{ $device }“
 notify-moved-body-win = { $count ->
-    [one] { $apps } hört bis dahin nichts von Ihnen.
-   *[other] { $apps } hören bis dahin nichts von Ihnen.
-}
-notify-moved-usb-body-win = { $count ->
     [one] { $apps } hört bis dahin nichts oder ein anderes Mikrofon, mit allen Geräuschen.
    *[other] { $apps } hören bis dahin nichts oder ein anderes Mikrofon, mit allen Geräuschen.
 }
