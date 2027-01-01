@@ -18,7 +18,7 @@ well. The format is plain text:
 
 ```ftl
 tray-quit-hushmic = Quit HushMic
-set-version = Version { $version } · Real-time noise suppression for Linux
+set-version = Version { $version } · Remove noise from your microphone
 ```
 
 Keep placeables like `{ $version }` unchanged; translate everything around

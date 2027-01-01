@@ -535,12 +535,12 @@ set-tray = Infobereich
 set-tray-show = Symbol im Infobereich anzeigen
 set-tray-show-cap = Gilt ab dem nächsten Start von HushMic.
 set-tray-icon = Symbol
-set-tray-icon-cap = „Automatisch“ nimmt unter KDE und GNOME das einfarbige Symbol, das sich der Farbe der Leiste anpasst, und sonst das farbige.
+set-tray-icon-cap = „Automatisch“ ist unter KDE und GNOME einfarbig.
 set-tray-icon-auto = Automatisch
 set-tray-icon-color = Farbig
 set-tray-icon-mono = Einfarbig
 set-no-tray-title = Dieser Desktop hat keinen Infobereich.
-set-no-tray-body = Unter GNOME fügt die Erweiterung „AppIndicator and KStatusNotifierItem Support“ einen hinzu. HushMic läuft auch ohne.
+set-no-tray-body = Unter GNOME fügt die Erweiterung „AppIndicator and KStatusNotifierItem Support“ einen hinzu.
 set-mics = Mikrofone
 set-mics-cap = HushMic merkt sich Stärke, Modell und Noise Gate für jedes Mikrofon. Für alle ohne eigene Einstellungen gilt „Andere Mikrofone“.
 set-mic-sound = { $strength } · { $model }
@@ -572,7 +572,7 @@ set-engine-onnx = ONNX Runtime
 set-terminal = HushMic im Terminal nutzen
 set-headless = Ohne Fenster ausführen
 set-about = Info
-set-version = Version { $version } · Rauschunterdrückung in Echtzeit für Linux
+set-version = Version { $version } · Entfernt Hintergrundgeräusche aus Ihrem Mikrofon
 set-up-to-date = Aktuell
 set-whats-new = Neu in { $version }
 set-website = Website
@@ -634,6 +634,7 @@ fr-apps-using-anon = Eine App nutzt HushMic.
 way-missing-win = Das HushMic-Mikrofon ist noch nicht installiert.
 way-missing-body-win = Wählen Sie „Ja“, wenn Windows Sie um Erlaubnis bittet. HushMic macht dann von selbst weiter.
 way-install-win = Mikrofon installieren
+way-level-good-win = Pegel gut
 way-old-win = Der Treiber des HushMic-Mikrofons ist zu alt.
 way-old-body-win = Ein anderes Programm hat ihn mitgebracht (usbip-win2 { $version }). Aktualisieren Sie dieses Programm.
 way-new-win = Der Treiber des HushMic-Mikrofons ist zu neu für diese Version von HushMic.
@@ -676,10 +677,6 @@ live-mic-failed-body-win = Ziehen Sie es ab und schließen Sie es wieder an, ode
 quit-ask-body-win = { $count ->
     [one] Beim Beenden verschwindet das HushMic-Mikrofon. Die App hört dann nichts oder ein anderes Mikrofon, mit allen Geräuschen.
    *[other] Beim Beenden verschwindet das HushMic-Mikrofon. Die Apps hören dann nichts oder ein anderes Mikrofon, mit allen Geräuschen.
-}
-off-ask-body-win = { $count ->
-    [one] Beim Ausschalten verschwindet das HushMic-Mikrofon. Die App hört dann nichts oder ein anderes Mikrofon, mit allen Geräuschen.
-   *[other] Beim Ausschalten verschwindet das HushMic-Mikrofon. Die Apps hören dann nichts oder ein anderes Mikrofon, mit allen Geräuschen.
 }
 fr-mic-input-win = Der Audioeingang Ihres Computers
 fr-apps-sub-win = Öffnen Sie in Discord, Zoom, Teams oder einer anderen App die Audioeinstellungen und wählen Sie „{ $device }“ als Mikrofon.
@@ -755,7 +752,7 @@ sc-not-allowed-win = Nehmen Sie Strg, Alt oder die Windows-Taste dazu. Allein ge
 sc-types-win = { $keys } schreibt auf Ihrer Tastatur { $char }. Wählen Sie andere Tasten.
 sc-unknown-win = Diese Taste kann HushMic nicht nutzen. Wählen Sie eine andere.
 sc-no-hold-win = Die Pause-Taste lässt sich nicht gedrückt halten. Wählen Sie eine andere.
-sc-admin-note-win = Ist ein Fenster im Vordergrund, das als Administrator läuft, erkennt HushMic nur Tasten mit Strg, Alt oder der Windows-Taste. Das Loslassen erkennt es dort nicht: Push-to-Talk geht nicht, und bei Push-to-Mute bleiben Sie stumm, bis Sie die Taste noch einmal drücken.
+sc-admin-note-win = In Fenstern, die als Administrator laufen, gehen nur Tasten mit Strg, Alt oder der Windows-Taste, Push-to-Talk gar nicht.
 set-autostart-win = HushMic beim Anmelden starten
 set-autostart-blocked-win = Windows verhindert den Autostart von HushMic.
 set-autostart-blocked-body-win = Schalten Sie HushMic unter Einstellungen › Apps › Autostart ein.
@@ -764,13 +761,13 @@ set-raw-win = Mikrofon ohne die Effekte von Windows nutzen
 set-raw-cap-win = Treiber können Ihre Stimme verändern, bevor HushMic sie hört. Schalten Sie das ein, wenn sie dünn klingt oder Wörter fehlen. Gilt für das gerade genutzte Mikrofon.
 set-mic-sound-raw-win = { $sound } · Ohne Effekte
 set-mics-cap-win = HushMic merkt sich Stärke, Modell und Noise Gate für jedes Mikrofon, und ob es ohne Effekte genutzt wird. Für alle ohne eigene Einstellungen gilt „Andere Mikrofone“.
-set-tray-icon-cap-win = „Automatisch“ nimmt bei dunkler Taskleiste das farbige Symbol, bei heller das einfarbige.
+set-tray-icon-cap-win = „Automatisch“ ist auf heller Taskleiste einfarbig.
 set-files-open-with-help-win = Der Explorer bietet HushMic für Audio- und Videodateien auch unter „Öffnen mit“ an.
 files-reduced-tip-win = Mit verringerter Qualität bereinigt. Für volle Qualität installieren Sie ffmpeg (winget install Gyan.FFmpeg) und fügen Sie die Datei noch einmal hinzu.
 files-sound-only-win = Von diesem Video wird nur der Ton gespeichert, nicht das Bild. Um das Bild zu behalten, installieren Sie ffmpeg (winget install Gyan.FFmpeg) und fügen Sie die Datei noch einmal hinzu.
 files-sound-only-tracks-win = Gespeichert wird nur die erste von { $count } Tonspuren, ohne das Bild. Um alles zu behalten, installieren Sie ffmpeg (winget install Gyan.FFmpeg) und fügen Sie die Datei noch einmal hinzu.
 files-tracks-dropped-win = Nur die erste von { $count } Tonspuren bleibt erhalten. Um alle zu behalten, installieren Sie ffmpeg (winget install Gyan.FFmpeg) und fügen Sie die Datei noch einmal hinzu.
-set-version-win = Version { $version } · Rauschunterdrückung in Echtzeit für Windows (Beta)
+set-version-win = Version { $version } (Beta) · Entfernt Hintergrundgeräusche aus Ihrem Mikrofon
 set-credits-usbip-win = Treiber des HushMic-Mikrofons: usbip-win2 (BSD 2-Clause)
 notify-closed-body-win = Sie öffnen es wieder über den Infobereich oder das Startmenü.
 notify-closed-body-tray-win = Sie öffnen es wieder über den Infobereich.
@@ -821,7 +818,7 @@ notify-your-mic = Ihr Mikrofon
 notify-mic-stuck-summary = HushMic bekommt keine Verbindung zu Ihrem Mikrofon
 notify-mic-stuck-body = PipeWire verbindet dieses Mikrofon nicht mit HushMic, auch nach drei Versuchen nicht. Ziehen Sie es ab und schließen Sie es wieder an, oder wählen Sie im Fenster von HushMic ein anderes Mikrofon.
 notify-reroute-summary = Eine andere App übernimmt Ihr Mikrofon
-notify-reroute-body = Ein laufendes Audioprogramm (EasyEffects?) leitet den Eingang von HushMic immer wieder auf sich um. Schalten Sie in EasyEffects „Alle Eingänge verarbeiten“ aus (oder schließen Sie hushmic_input dort aus) und starten Sie HushMic dann neu.
+notify-reroute-body = Ein laufendes Audioprogramm (EasyEffects?) leitet den Eingang von HushMic immer wieder auf sich um. Schalten Sie in EasyEffects „Alle Eingänge verarbeiten“ aus (oder schließen Sie hushmic_input dort aus).
 notify-default-released-summary = HushMic ist nicht mehr das Standardmikrofon
 notify-default-released-open = Apps nutzen jetzt direkt { $device }. Öffnen Sie in HushMic Einstellungen{"\u00A0"}› Apps, um HushMic wieder zum Standard zu machen.
 notify-mic-fallback-body = { $mic } wurde getrennt. Vorerst springt { $standin } ein.
@@ -869,6 +866,7 @@ notify-autostart-denied-body = Der Desktop hat den Autostart von HushMic abgeleh
 ## Windows: HushMic's setup and its uninstaller
 
 setup-update = Das Setup ersetzt HushMic { $installed } durch Version { $version }. Ihre Einstellungen bleiben, wie sie sind.
+setup-microphone = Das HushMic-Mikrofon wird installiert. Wählen Sie „Ja“, wenn Windows fragt.
 setup-start = HushMic starten
 setup-old-windows = HushMic braucht Windows 11, Version 24H2 oder neuer. Auf diesem PC läuft eine ältere Version von Windows.
 setup-other-processor = HushMic läuft auf diesem PC nicht. Es braucht einen Prozessor von Intel oder AMD (x64).

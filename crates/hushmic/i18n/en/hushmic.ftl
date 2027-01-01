@@ -5,10 +5,10 @@
 ### (its side bar, HushMic's state in a word, the start), live-, mic- and
 ### miccheck- (Live and its last 10 seconds), files-, speakers-, sc-
 ### (Shortcuts), set- (Settings), way- (on Windows, how the cleaned voice
-### reaches the apps), fr- (First run), quit- and off- (the questions
-### before Quit and Turn off), strength-, model-, copy- and name- (words
-### several places share). Diagnostics, logs and CLI output are not
-### localized on purpose: bug reports must be readable upstream.
+### reaches the apps), fr- (First run), quit- (the question before Quit),
+### strength-, model-, copy- and name- (words several places share).
+### Diagnostics, logs and CLI output are not localized on purpose: bug
+### reports must be readable upstream.
 
 ## Tray icon title and menu
 
@@ -58,7 +58,6 @@ tray-update = Get HushMic { $version }
 tray-mode-suppress = Noise suppression
 tray-mode-bypass = Noise suppression off
 tray-mode-mute = Mute
-tray-mode-off = Turn off HushMic
 
 tray-microphone = Microphone
 tray-system-default = System default
@@ -83,7 +82,7 @@ tray-quit-hushmic = Quit HushMic
 ## minimum width (about 40 English characters). "HushMic" is the product
 ## name: keep it as-is.
 
-# The rail: the page links, the state words for the Mark and the More menu.
+# The rail: the page links and the state words for the Mark.
 # The page list's name for screen readers.
 rail-sections = Sections
 rail-live = Live
@@ -91,23 +90,17 @@ rail-live = Live
 rail-speakers = Speakers
 rail-files = Files
 rail-settings = Settings
-rail-more = More
-# Over More while a new version is out; opens the website. Keep it short.
+# Over Settings while a new version is out; opens the website. Keep it short.
 rail-update = Get { $version }
 # Its tooltip, and the notification about it with the button there.
 update-out = HushMic { $version } is out
 update-download = Download
-rail-turn-off = Turn off HushMic
+# The button beside Settings' title.
 rail-quit = Quit HushMic
-# The line under Turn off HushMic in the More menu: how it differs from
-# Quit HushMic. -tray while HushMic has a tray icon, -running without.
-rail-turn-off-about-tray = Keeps HushMic in the tray
-rail-turn-off-about-running = Keeps HushMic running
-# The More menu's keyboard shortcut, at the right of Quit HushMic: the
-# keys as this desktop names them.
+# Its tooltip: the keys as this desktop names them.
 rail-quit-key = Ctrl+Q
 # Quit asks first while an app is using HushMic or files clean (Ctrl+Q,
-# More › Quit HushMic, the tray's Quit): one sheet over the page. Its body
+# Settings, the tray's Quit): one sheet over the page. Its body
 # starts with who uses HushMic (fr-apps-using, live-sub-apps-two, …).
 quit-ask-title = Quit HushMic?
 # $count is the number of apps using HushMic.
@@ -115,20 +108,6 @@ quit-ask-body = { $count ->
     [one] Quitting removes the HushMic microphone from it. Your call will hear your microphone directly, with the noise.
    *[other] Quitting removes the HushMic microphone from them. They will hear your microphone directly, with the noise.
 }
-# More › Turn off HushMic, or Off in the tray, while an app is using
-# HushMic: the same sheet. Its body starts with who uses HushMic.
-off-ask-title = Turn off HushMic?
-# $count is the number of apps using HushMic.
-off-ask-body = { $count ->
-    [one] Turning it off removes the HushMic microphone from it. Your call will hear your microphone directly, with the noise.
-   *[other] Turning it off removes the HushMic microphone from them. They will hear your microphone directly, with the noise.
-}
-off-ask-turn-off = Turn off
-# The last line of the Quit and Turn off questions: how the two differ.
-# -tray while HushMic has a tray icon, -running without.
-quit-ask-means = Quit closes HushMic completely.
-off-ask-means-tray = Turn off keeps HushMic in the tray, so you can turn it back on.
-off-ask-means-running = Turn off keeps HushMic running, so you can turn it back on.
 # $count is the number of files Quit would stop; files-sub-quit follows.
 quit-ask-files = { $count ->
     [one] 1 file is still cleaning.
@@ -167,12 +146,10 @@ live-sub-apps-two = { $app1 } and { $app2 } are using HushMic.
 live-sub-apps-many = { $count } apps are using HushMic.
 # $mic is the microphone's name, e.g. "RODE NT-USB".
 live-title-silent = No sound from { $mic }.
-# The same title when the microphone’s name doesn’t fit on its line (the notice names it).
+# The same title when the microphone’s name doesn’t fit on its line (the picture names it).
 live-title-silent-plain = No sound from your microphone.
-# The title while the chosen microphone ($mic) is unplugged and HushMic
-# uses $device meanwhile.
-live-title-fallback = Using { $device }. { $mic } is unplugged.
-# The same title when the microphone’s name doesn’t fit on its line (the notice names it).
+# The title while the chosen microphone is unplugged and HushMic uses
+# another one meanwhile (the notice names both).
 live-title-fallback-plain = Using another microphone.
 # Live's notice about a silent microphone, with the link under it
 # (Choose a microphone).
@@ -278,7 +255,7 @@ live-mic-remembered = Strength is remembered for each microphone.
 live-mic-unplugged-title = { $mic } is unplugged.
 live-mic-unplugged-body = Using { $device } until it’s back.
 live-mic-absent-title = { $mic } is unplugged.
-# The same title when the microphone’s name doesn’t fit on its line (the notice names it).
+# The same title when the microphone’s name doesn’t fit on its line (the picture names it).
 live-mic-absent-title-plain = Your microphone is unplugged.
 live-mic-absent-body = Plug it back in, or choose another microphone.
 # A link under a notice.
@@ -287,7 +264,7 @@ live-mic-choose = Choose a microphone
 # connects nothing to it. $mic is the microphone’s name; the notice has
 # the link Choose a microphone under these words.
 live-mic-stuck-title = { $mic } isn’t connecting.
-# The same title when the microphone’s name doesn’t fit on its line (the notice names it).
+# The same title when the microphone’s name doesn’t fit on its line (the picture names it).
 live-mic-stuck-title-plain = Your microphone isn’t connecting.
 live-mic-stuck-body = Unplug it and plug it back in.
 live-mic-rerouted-title = Another app keeps taking this microphone.
@@ -851,12 +828,12 @@ set-tray = Tray
 set-tray-show = Show tray icon
 set-tray-show-cap = Takes effect the next time HushMic starts.
 set-tray-icon = Tray icon
-set-tray-icon-cap = Auto uses the monochrome icon on KDE and GNOME, which recolor it to match your panel, and the color icon elsewhere.
+set-tray-icon-cap = Auto is monochrome on KDE and GNOME.
 set-tray-icon-auto = Auto
 set-tray-icon-color = Color
 set-tray-icon-mono = Monochrome
 set-no-tray-title = No tray on this desktop.
-set-no-tray-body = On GNOME, the AppIndicator and KStatusNotifierItem Support extension adds one. HushMic keeps running without it.
+set-no-tray-body = On GNOME, the AppIndicator and KStatusNotifierItem Support extension adds one.
 set-mics = Microphones
 set-mics-cap = Each microphone keeps its own strength, model and noise gate. The others share these.
 # A microphone's own settings, e.g. "Maximum · Quality".
@@ -900,7 +877,7 @@ set-engine-onnx = ONNX Runtime
 set-terminal = Use HushMic from a terminal
 set-headless = Run without a window
 set-about = About
-set-version = Version { $version } · Real-time noise suppression for Linux
+set-version = Version { $version } · Remove noise from your microphone
 # About, beside the version: there is no newer one.
 set-up-to-date = Up to date
 # About, while a new version is out: its release notes.
@@ -959,7 +936,6 @@ fr-hear-off-sub = Turn it on to hear it work.
 fr-hear-pic = Your voice goes through to your apps; the background noise stays behind.
 # Step 2: plays the last 10 seconds, cleaned, until Stop (mic-stop).
 fr-hear-play = Play the last 10 seconds
-fr-hear-later-live = Later, Live lets you replay the last 10 seconds and hear your original microphone at the same word.
 fr-apps-title = Use HushMic in your apps.
 fr-apps-sub = In Zoom, Google Meet, Teams or any call or recording app, open its audio settings and pick HushMic as the microphone.
 # A picture of Zoom's audio settings (not a control), with its caption.
@@ -968,7 +944,6 @@ fr-apps-example-cap = In Zoom it looks like this.
 fr-apps-example-name = In Zoom it looks like this: Microphone, HushMic.
 # The switch under the example is set-default-mic, as in Settings › Apps.
 fr-apps-default-cap = Turn this on if you’re not sure. Zoom, Meet and Teams then use HushMic automatically.
-fr-apps-waiting = Waiting for an app to use HushMic…
 # $app is the app's own name, e.g. "Firefox".
 fr-apps-using = { $app } is using HushMic.
 fr-apps-using-anon = An app is using HushMic.
@@ -984,6 +959,9 @@ fr-apps-using-anon = An app is using HushMic.
 way-missing-win = The HushMic microphone isn’t installed yet.
 way-missing-body-win = Choose Yes when Windows asks for your permission. HushMic then goes on by itself.
 way-install-win = Install microphone
+# Beside the microphone's picture instead of "Sounds good", while no app gets
+# the sound yet: only how loud the microphone is can be judged.
+way-level-good-win = Good level
 # Another program brought the driver (usbip-win2) in a version HushMic
 # can't use, and HushMic doesn't replace it.
 way-old-win = The driver of the HushMic microphone is too old.
@@ -1037,19 +1015,16 @@ live-mic-denied-open-win = Open privacy settings
 live-mic-taken-win = { $app } has taken { $mic } for itself.
 live-mic-taken-anon-win = Another app has taken { $mic } for itself.
 live-mic-taken-body-win = Close it, or choose another microphone. HushMic then goes on by itself.
+# The next two: also on Linux.
 live-mic-none-win = There is no microphone.
 live-mic-none-body-win = Plug one in. HushMic then goes on by itself.
 live-mic-failed-win = { $mic } doesn’t open.
 live-mic-failed-body-win = Unplug it and plug it back in, or choose another microphone.
 
-# Quit and Turn off while an app uses HushMic: its microphone is unplugged.
+# Quit while an app uses HushMic: its microphone is unplugged.
 quit-ask-body-win = { $count ->
     [one] Quitting removes the HushMic microphone from it. It then hears nothing, or another microphone with the noise.
    *[other] Quitting removes the HushMic microphone from them. They then hear nothing, or another microphone with the noise.
-}
-off-ask-body-win = { $count ->
-    [one] Turning it off removes the HushMic microphone from it. It then hears nothing, or another microphone with the noise.
-   *[other] Turning it off removes the HushMic microphone from them. They then hear nothing, or another microphone with the noise.
 }
 
 # First run, step 1: what the computer's sound chip has besides microphones,
@@ -1098,7 +1073,7 @@ sc-unknown-win = HushMic can’t use this key. Choose another one.
 # The key Pause ("Pause/Break"), for an action that lasts while its key is held.
 sc-no-hold-win = Pause can’t be held down. Choose another key.
 # The names of the two hold actions as in sc-push-to-talk, sc-push-to-mute.
-sc-admin-note-win = While a window that runs as administrator is in front, only keys with Ctrl, Alt or the Windows key reach HushMic. It can’t see you let go of them: Push to talk doesn’t work there, and Push to mute stays muted until you press its key again.
+sc-admin-note-win = In windows that run as administrator, only keys with Ctrl, Alt or the Windows key work, and Push to talk doesn’t.
 
 set-autostart-win = Start HushMic when you sign in
 set-autostart-blocked-win = Windows keeps HushMic from starting.
@@ -1110,14 +1085,14 @@ set-raw-cap-win = Drivers can change your voice before HushMic hears it. Turn th
 # effects: "Maximum · Quality · No effects".
 set-mic-sound-raw-win = { $sound } · No effects
 set-mics-cap-win = Each microphone keeps its own strength, model and noise gate, and whether it is taken without effects. The others share these.
-set-tray-icon-cap-win = Auto uses the color icon on a dark taskbar and the monochrome one on a light taskbar.
+set-tray-icon-cap-win = Auto is monochrome on a light taskbar.
 set-files-open-with-help-win = File Explorer also offers HushMic under “Open with” for audio and video files.
 # "winget install Gyan.FFmpeg" is a command: keep it as it is.
 files-reduced-tip-win = Cleaned at reduced quality. For full quality, install ffmpeg (winget install Gyan.FFmpeg) and add the file again.
 files-sound-only-win = Only the sound of this video is saved, not its picture. To keep the picture, install ffmpeg (winget install Gyan.FFmpeg) and add the file again.
 files-sound-only-tracks-win = Only the first of { $count } sound tracks is saved, and not the picture. To keep everything, install ffmpeg (winget install Gyan.FFmpeg) and add the file again.
 files-tracks-dropped-win = Only the first of { $count } sound tracks is kept. To keep them all, install ffmpeg (winget install Gyan.FFmpeg) and add the file again.
-set-version-win = Version { $version } · Real-time noise suppression for Windows (beta)
+set-version-win = Version { $version } (beta) · Remove noise from your microphone
 set-credits-usbip-win = Driver of the HushMic microphone: usbip-win2 (BSD 2-Clause)
 
 # The notification about the window that was closed for the first time.
@@ -1187,7 +1162,7 @@ notify-your-mic = your microphone
 notify-mic-stuck-summary = HushMic's microphone isn't connecting
 notify-mic-stuck-body = PipeWire doesn't connect this microphone to HushMic, even after three restarts. Unplug it and plug it back in, or choose another microphone in HushMic's window.
 notify-reroute-summary = Another app is re-routing HushMic's microphone
-notify-reroute-body = A running audio tool (EasyEffects?) keeps redirecting HushMic's input to itself. In EasyEffects, disable "Process All Input Streams" (or exclude hushmic_input), then restart HushMic.
+notify-reroute-body = A running audio tool (EasyEffects?) keeps redirecting HushMic's input to itself. In EasyEffects, disable "Process All Input Streams" (or exclude hushmic_input).
 
 # The user (or another app) switched the system default microphone away
 # from HushMic while "Use HushMic as the default microphone" was on; $device is
@@ -1269,6 +1244,8 @@ notify-autostart-denied-body = The desktop denied HushMic's autostart request. Y
 # Above the folder while HushMic is installed already. $installed and
 # $version are versions, e.g. "1.1.0".
 setup-update = Setup replaces HushMic { $installed } with version { $version }. Your settings stay as they are.
+# Over the progress bar, while Windows asks for the permission.
+setup-microphone = Installing the HushMic microphone. Choose Yes when Windows asks.
 # The box on the last page.
 setup-start = Start HushMic
 # HushMic can't be installed: the PC does not have what it needs.
@@ -1365,3 +1342,23 @@ notify-moved-body-win = { $count ->
     [one] { $apps } hears nothing until then, or another microphone with the noise.
    *[other] { $apps } hear nothing until then, or another microphone with the noise.
 }
+
+## These go with 1.2.0: no need to translate them.
+
+tray-mode-off = Turn off HushMic
+rail-more = More
+rail-turn-off = Turn off HushMic
+rail-turn-off-about-tray = Keeps HushMic in the tray
+rail-turn-off-about-running = Keeps HushMic running
+off-ask-title = Turn off HushMic?
+off-ask-body = { $count ->
+    [one] Turning it off removes the HushMic microphone from it. Your call will hear your microphone directly, with the noise.
+   *[other] Turning it off removes the HushMic microphone from them. They will hear your microphone directly, with the noise.
+}
+off-ask-turn-off = Turn off
+quit-ask-means = Quit closes HushMic completely.
+off-ask-means-tray = Turn off keeps HushMic in the tray, so you can turn it back on.
+off-ask-means-running = Turn off keeps HushMic running, so you can turn it back on.
+live-title-fallback = Using { $device }. { $mic } is unplugged.
+fr-hear-later-live = Later, Live lets you replay the last 10 seconds and hear your original microphone at the same word.
+fr-apps-waiting = Waiting for an app to use HushMic…
